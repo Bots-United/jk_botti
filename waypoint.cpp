@@ -198,6 +198,8 @@ void WaypointInit(void)
    if (g_waypoint_paths)
       WaypointFree();  // must free previously allocated path memory
 
+   WaypointSlowFloydsStop();
+
    shortest_path = NULL;
    from_to = NULL;
    wp_matrix_initialized = FALSE;
@@ -2960,6 +2962,8 @@ static void WaypointRouteInitBuildDirectPaths(unsigned int array_size)
 
 static void WaypointRouteInit(qboolean ForceRebuild)
 {
+   WaypointSlowFloydsStop();
+
    wp_matrix_initialized = FALSE;
    wp_matrix_save_on_mapend = FALSE;
 

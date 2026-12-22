@@ -2784,6 +2784,31 @@ static int test_WaypointSlowFloydsHelpers(void)
    ASSERT_INT(WaypointSlowFloydsState(), -1);
    PASS();
 
+   TEST("map change without .wpt stops running calculation");
+   reset_waypoint_state();
+   for (int i = 0; i < 40; i++)
+      setup_waypoint(i, Vector(100 * i, 0, 0), 0, 0);
+   for (int i = 0; i < 39; i++)
+      setup_path(i, i + 1);
+   g_waypoint_paths = TRUE;
+   WaypointRouteInit(TRUE);
+   WaypointSlowFloyds();
+   WaypointSlowFloyds();
+   ASSERT_INT(WaypointSlowFloydsState(), 1);
+   WaypointInit();
+   gpGlobals->mapname = (string_t)(long)"no_such_map";
+   ASSERT_INT(WaypointLoad(NULL), FALSE);
+   ASSERT_INT(WaypointSlowFloydsState(), -1);
+   ASSERT_INT(WaypointSlowFloyds(), -1);
+   PASS();
+
+   TEST("WaypointRouteInit without waypoints stops running calculation");
+   reset_waypoint_state();
+   slow_floyds.state = 1;
+   WaypointRouteInit(FALSE);
+   ASSERT_INT(WaypointSlowFloydsState(), -1);
+   PASS();
+
    return 0;
 }
 
