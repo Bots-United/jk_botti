@@ -4294,21 +4294,24 @@ static int test_BotDoStrafe_combat_battle_strafe(void)
    return 0;
 }
 
-static int test_BotDoStrafe_combat_optimal_dist(void)
+static float combat_optimal_dist_move_direction(int weapon_id, float enemy_distance, float opt_distance)
 {
-   TEST("BotDoStrafe: combat keep_optimal_dist -> back up");
    setup_engine_funcs();
 
    edict_t *e = mock_alloc_edict();
    edict_t *enemy = mock_alloc_edict();
-   enemy->v.origin = Vector(50, 0, 0); // close to bot
+   enemy->v.origin = Vector(enemy_distance, 0, 0);
    enemy->v.flags = FL_CLIENT;
 
    bot_t bot;
    setup_alive_bot(bot, e);
    bot.pBotEnemy = enemy;
-   bot.current_weapon_index = 0;
-   bot.current_opt_distance = 200.0f; // preferred distance > actual
+   bot.current_weapon_index = -1;
+   for (int i = 0; weapon_select[i].iId; i++)
+      if (weapon_select[i].iId == weapon_id)
+         bot.current_weapon_index = i;
+   bot.current_opt_distance = opt_distance;
+   bot.f_move_direction = 0;
    e->v.v_angle = Vector(0, 0, 0);
 
    for (int i = 0; i < 5; i++)
@@ -4322,11 +4325,23 @@ static int test_BotDoStrafe_combat_optimal_dist(void)
 
    BotDoStrafe(bot);
 
-   ASSERT_TRUE(bot.f_strafe_time > gpGlobals->time);
-   // Enemy close, keep_optimal_dist -> move_direction = -1 (back up)
-   ASSERT_FLOAT(bot.f_move_direction, -1.0f);
+   return bot.current_weapon_index != -1 ? bot.f_move_direction : 0.0f;
+}
 
+static int test_BotDoStrafe_combat_optimal_dist(void)
+{
+   TEST("BotDoStrafe: gun, enemy closer than optimal -> back up");
+   ASSERT_FLOAT(combat_optimal_dist_move_direction(VALVE_WEAPON_SHOTGUN, 50.0f, 200.0f), -1.0f);
    PASS();
+
+   TEST("BotDoStrafe: gun, enemy farther than optimal -> advance");
+   ASSERT_FLOAT(combat_optimal_dist_move_direction(VALVE_WEAPON_SHOTGUN, 800.0f, 200.0f), 1.0f);
+   PASS();
+
+   TEST("BotDoStrafe: melee, enemy farther than optimal -> advance");
+   ASSERT_FLOAT(combat_optimal_dist_move_direction(VALVE_WEAPON_CROWBAR, 50.0f, 1.0f), 1.0f);
+   PASS();
+
    return 0;
 }
 

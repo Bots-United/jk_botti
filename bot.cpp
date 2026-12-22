@@ -2240,7 +2240,7 @@ static void BotDoStrafeCombat_SelectDirection(bot_t &pBot)
 
          if(RANDOM_LONG2(1, 100) <= skill_settings[pBot.bot_skill].keep_optimal_dist || isMelee)
          {
-            if((UTIL_GetOriginWithExtent(pBot, pBot.pBotEnemy) - pEdict->v.origin).Length() < pBot.current_opt_distance || !isMelee)
+            if((UTIL_GetOriginWithExtent(pBot, pBot.pBotEnemy) - pEdict->v.origin).Length() < pBot.current_opt_distance)
                pBot.f_move_direction = -1;
             else
                pBot.f_move_direction = 1;
