@@ -4439,9 +4439,288 @@ static int test_WaypointInlineWrappers(void)
 // main
 // ============================================================
 
+// ============================================================
+// Tests: connecting water waypoints to land
+// ============================================================
+
+// World made of open boxes, everything else is solid. Water below z=0.
+typedef struct { float mins[3]; float maxs[3]; } open_box_t;
+
+static const open_box_t *pool_boxes;
+static int pool_num_boxes;
+
+static qboolean pool_is_open(const float *p, float half_width, float half_height)
+{
+   for (int i = 0; i < pool_num_boxes; i++)
+   {
+      const open_box_t &b = pool_boxes[i];
+
+      if (p[0] - half_width >= b.mins[0] && p[0] + half_width <= b.maxs[0] &&
+          p[1] - half_width >= b.mins[1] && p[1] + half_width <= b.maxs[1] &&
+          p[2] - half_height >= b.mins[2] && p[2] + half_height <= b.maxs[2])
+         return TRUE;
+   }
+
+   return FALSE;
+}
+
+static void pool_trace(const float *v1, const float *v2, float half_width, float half_height, TraceResult *ptr)
+{
+   Vector src(v1[0], v1[1], v1[2]);
+   Vector delta = Vector(v2[0], v2[1], v2[2]) - src;
+   int steps = (int)(delta.Length() / 2.0f) + 1;
+
+   memset(ptr, 0, sizeof(*ptr));
+   ptr->flFraction = 1.0f;
+   ptr->vecEndPos = src + delta;
+
+   for (int i = 0; i <= steps; i++)
+   {
+      Vector pos = src + delta * ((float)i / steps);
+
+      if (pool_is_open((const float *)pos, half_width, half_height))
+         continue;
+
+      ptr->fStartSolid = (i == 0);
+      ptr->flFraction = (i == 0) ? 0.0f : (float)(i - 1) / steps;
+      ptr->vecEndPos = src + delta * ptr->flFraction;
+      ptr->vecPlaneNormal = Vector(0, 0, 1);
+      return;
+   }
+}
+
+static void pool_trace_hull(const float *v1, const float *v2, int fNoMonsters, int hullNumber,
+                            edict_t *pentToSkip, TraceResult *ptr)
+{
+   (void)fNoMonsters; (void)pentToSkip;
+   if (hullNumber == point_hull)
+      pool_trace(v1, v2, 0.0f, 0.0f, ptr);
+   else
+      pool_trace(v1, v2, 16.0f, (hullNumber == head_hull) ? 18.0f : 36.0f, ptr);
+}
+
+static void pool_trace_line(const float *v1, const float *v2, int fNoMonsters, int hullNumber,
+                            edict_t *pentToSkip, TraceResult *ptr)
+{
+   (void)fNoMonsters; (void)hullNumber; (void)pentToSkip;
+   pool_trace(v1, v2, 0.0f, 0.0f, ptr);
+}
+
+static int pool_contents(const float *p)
+{
+   if (!pool_is_open(p, 0.0f, 0.0f))
+      return CONTENTS_SOLID;
+   return (p[2] < 0.0f) ? CONTENTS_WATER : CONTENTS_EMPTY;
+}
+
+static void setup_pool(const open_box_t *boxes, int count)
+{
+   reset_waypoint_state();
+   gpGlobals->mapname = (string_t)(long)"testmap";
+   pool_boxes = boxes;
+   pool_num_boxes = count;
+   mock_trace_hull_fn = pool_trace_hull;
+   mock_trace_line_fn = pool_trace_line;
+   mock_point_contents_fn = pool_contents;
+}
+
+// flooded tunnel with corner, opens to shaft next to room that has floor at z=8
+static const open_box_t tunnel_to_room[] = {
+   { {-50, -50, -100}, {50, 350, -20} },
+   { {-50, 250, -100}, {300, 350, -20} },
+   { {200, -100, -100}, {300, 350, 200} },
+   { {200, -100, 8}, {900, 100, 200} },
+};
+
+static void setup_room_waypoints(void)
+{
+   setup_waypoint(0, Vector(0, 0, -60), 0, 0);
+   setup_waypoint(1, Vector(500, 0, 44), 0, 0);
+   setup_waypoint(2, Vector(700, 0, 44), 0, 0);
+   setup_path(1, 2);
+   setup_path(2, 1);
+}
+
+static qboolean waypoint_route_exists(int src, int dest)
+{
+   static qboolean visited[MAX_WAYPOINTS];
+
+   WaypointVisitRoutes(src, visited);
+   return visited[dest];
+}
+
+static int test_WaypointConnectWater(void)
+{
+   printf("WaypointConnectWater:\n");
+
+   TEST("route is added through bends to land");
+   setup_pool(tunnel_to_room, 4);
+   setup_room_waypoints();
+   ASSERT_FALSE(waypoint_route_exists(0, 1));
+   WaypointAddSpawnObjects();
+   ASSERT_TRUE(num_waypoints > 3);
+   ASSERT_TRUE(waypoint_route_exists(0, 1));
+   ASSERT_TRUE(g_waypoint_updated);
+   ASSERT_INT(WaypointSlowFloydsState(), 0);
+   {
+      // last one is on the edge of the pool, others are in water
+      int last = num_waypoints - 1;
+      ASSERT_INT(POINT_CONTENTS(waypoints[last].origin), CONTENTS_EMPTY);
+      ASSERT_TRUE(waypoints[last].origin.z >= 26.0f);
+      for (int i = 3; i < last; i++)
+         ASSERT_INT(POINT_CONTENTS(waypoints[i].origin), CONTENTS_WATER);
+
+      for (int i = 0; i < num_waypoints; i++)
+      {
+         int path_index = -1, next;
+         while ((next = WaypointFindPath(path_index, i)) != -1)
+            ASSERT_TRUE((waypoints[i].origin - waypoints[next].origin).Length() <= REACHABLE_RANGE);
+      }
+   }
+   PASS();
+
+   TEST("checked only once after loading waypoints");
+   {
+      int count = num_waypoints;
+      num_waypoints = 3;
+      memset(&paths[0], 0, sizeof(paths[0]));
+      WaypointAddSpawnObjects();
+      ASSERT_INT(num_waypoints, 3);
+      ASSERT_TRUE(count > 3);
+   }
+   PASS();
+
+   TEST("low tunnel gets crouch waypoints");
+   {
+      static const open_box_t low_tunnel[] = {
+         { {-50, -50, -100}, {50, 350, -60} },
+         { {-50, 250, -100}, {300, 350, -60} },
+         { {200, -100, -100}, {300, 350, 200} },
+         { {200, -100, 8}, {900, 100, 200} },
+      };
+      setup_pool(low_tunnel, 4);
+      setup_room_waypoints();
+      waypoints[0].origin.z = -80;
+      WaypointAddSpawnObjects();
+      ASSERT_TRUE(waypoint_route_exists(0, 1));
+      ASSERT_TRUE(waypoints[3].flags & W_FL_CROUCH);
+   }
+   PASS();
+
+   TEST("route ends to water waypoint that already leads to land");
+   setup_pool(tunnel_to_room, 4);
+   setup_room_waypoints();
+   setup_waypoint(3, Vector(250, 300, -60), 0, 0);
+   setup_path(3, 1);
+   WaypointAddSpawnObjects();
+   ASSERT_TRUE(waypoint_route_exists(0, 3));
+   for (int i = 4; i < num_waypoints; i++)
+      ASSERT_INT(POINT_CONTENTS(waypoints[i].origin), CONTENTS_WATER);
+   PASS();
+
+   TEST("nothing added when water waypoint has route to land");
+   setup_pool(tunnel_to_room, 4);
+   setup_room_waypoints();
+   setup_path(0, 1);
+   WaypointAddSpawnObjects();
+   ASSERT_INT(num_waypoints, 3);
+   ASSERT_FALSE(g_waypoint_updated);
+   PASS();
+
+   TEST("closed pool and too high edge are left alone");
+   {
+      static const open_box_t closed_pool[] = {
+         { {-100, -100, -100}, {100, 100, 200} },
+         { {100, -100, 60}, {900, 100, 200} },
+      };
+      setup_pool(closed_pool, 2);
+      setup_waypoint(0, Vector(-50, 0, -60), 0, 0);
+      setup_waypoint(1, Vector(50, 0, -60), 0, 0);
+      setup_waypoint(2, Vector(300, 0, 96), 0, 0);
+      setup_waypoint(3, Vector(0, 0, 0), W_FL_DELETED, 0);
+      setup_waypoint(4, Vector(40, 40, -60), W_FL_AIMING, 0);
+      setup_path(0, 1);
+      WaypointAddSpawnObjects();
+      ASSERT_INT(num_waypoints, 5);
+      ASSERT_FALSE(g_waypoint_updated);
+   }
+   PASS();
+
+   TEST("no-op without autowaypointing, water or land");
+   setup_pool(tunnel_to_room, 4);
+   setup_room_waypoints();
+   g_auto_waypoint = FALSE;
+   WaypointAddSpawnObjects();
+   ASSERT_INT(num_waypoints, 3);
+   g_auto_waypoint = TRUE;
+   waypoints[0].flags = W_FL_DELETED;
+   WaypointAddSpawnObjects();
+   ASSERT_INT(num_waypoints, 3);
+   setup_pool(tunnel_to_room, 4);
+   setup_waypoint(0, Vector(0, 0, -60), 0, 0);
+   WaypointAddSpawnObjects();
+   ASSERT_INT(num_waypoints, 1);
+   PASS();
+
+   TEST("stops when out of free waypoints");
+   setup_pool(tunnel_to_room, 4);
+   setup_room_waypoints();
+   for (int i = 3; i < MAX_WAYPOINTS; i++)
+      setup_waypoint(i, Vector(0, 0, 0), W_FL_AIMING, 0);
+   WaypointAddSpawnObjects();
+   ASSERT_INT(num_waypoints, MAX_WAYPOINTS);
+   PASS();
+
+   return 0;
+}
+
+static int test_swim_search_limits(void)
+{
+   printf("Swim search limits:\n");
+
+   swim_search_t swim;
+   swim.nodes = (swim_node_t *)calloc(SWIM_MAX_NODES, sizeof(swim_node_t));
+   swim.hash = (int *)calloc(SWIM_HASH_SIZE, sizeof(int));
+   swim.num_nodes = 0;
+   swim.v_origin = Vector(0, 0, 0);
+
+   TEST("same position is added only once");
+   ASSERT_TRUE(SwimAddNode(swim, 0, 0, 0, -1));
+   ASSERT_FALSE(SwimAddNode(swim, 0, 0, 0, -1));
+   ASSERT_INT(swim.num_nodes, 1);
+   PASS();
+
+   TEST("too long route is rejected");
+   {
+      static const open_box_t solid[] = { { {0, 0, 0}, {0, 0, 0} } };
+      swim_route_t route;
+
+      setup_pool(solid, 1);
+      for (int i = 1; i <= SWIM_MAX_ROUTE; i++)
+         SwimAddNode(swim, i, 0, 0, i - 1);
+      route.has_bank = FALSE;
+      route.origin[0] = Vector(0, 0, 0);
+      ASSERT_FALSE(SwimBuildRoute(swim, swim.num_nodes - 1, route));
+   }
+   PASS();
+
+   TEST("full search does not accept new positions");
+   swim.num_nodes = SWIM_MAX_NODES;
+   ASSERT_FALSE(SwimAddNode(swim, 0, 0, 1000, 0));
+   ASSERT_INT(swim.num_nodes, SWIM_MAX_NODES);
+   PASS();
+
+   free(swim.nodes);
+   free(swim.hash);
+   return 0;
+}
+
 int main()
 {
    int rc = 0;
+
+   rc |= test_WaypointConnectWater();
+   rc |= test_swim_search_limits();
 
    rc |= test_WaypointIsRouteValid();
    rc |= test_WaypointFree();
