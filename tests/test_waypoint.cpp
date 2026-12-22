@@ -4715,6 +4715,272 @@ static int test_swim_search_limits(void)
    return 0;
 }
 
+// ============================================================
+// Tests: ladders
+// ============================================================
+
+// room with floor at z=10, upper floor at z=170 behind the ladder that is at x=0
+static const open_box_t ladder_room[] = {
+   { {-400, -100, 10}, {0, 100, 300} },
+   { {-100, -100, 170}, {400, 100, 300} },
+};
+
+static edict_t *setup_ladder_room(void)
+{
+   setup_pool(ladder_room, 2);
+   setup_waypoint(0, Vector(-200, 0, 46), 0, 0);
+   setup_waypoint(1, Vector(200, 0, 206), 0, 0);
+   return mock_alloc_ladder(Vector(-4, -16, 10), Vector(0, 16, 170));
+}
+
+static qboolean ladder_has_route(int from, int to)
+{
+   static qboolean visited[MAX_WAYPOINTS];
+
+   WaypointVisitRoutes(from, visited);
+   return visited[to];
+}
+
+static int count_ladder_waypoints(void)
+{
+   int count = 0;
+   for (int i = 0; i < num_waypoints; i++)
+      if (WaypointIsNavigable(i) && (waypoints[i].flags & W_FL_LADDER))
+         count++;
+   return count;
+}
+
+static int test_WaypointConnectLadders(void)
+{
+   printf("WaypointConnectLadders:\n");
+
+   edict_t *pLadder;
+
+   TEST("ladder without waypoints connects floors both ways");
+   setup_ladder_room();
+   ASSERT_FALSE(ladder_has_route(0, 1));
+   WaypointAddSpawnObjects();
+   ASSERT_INT(count_ladder_waypoints(), 4);
+   ASSERT_TRUE(ladder_has_route(0, 1));
+   ASSERT_TRUE(ladder_has_route(1, 0));
+   ASSERT_TRUE(g_waypoint_updated);
+   for (int i = 0; i < num_waypoints; i++)
+      if (waypoints[i].flags & W_FL_LADDER)
+      {
+         ASSERT_FLOAT_NEAR(waypoints[i].origin.x, -20.0f, 0.1f);
+         ASSERT_FLOAT_NEAR(waypoints[i].origin.y, 0.0f, 0.1f);
+      }
+   PASS();
+
+   TEST("nothing more is added on next map load");
+   {
+      int count = num_waypoints;
+      WaypointAddSpawnObjects();
+      ASSERT_INT(num_waypoints, count);
+      g_ladders_checked = FALSE;
+      g_waypoint_updated = FALSE;
+      WaypointAddSpawnObjects();
+      ASSERT_INT(num_waypoints, count);
+      ASSERT_FALSE(g_waypoint_updated);
+   }
+   PASS();
+
+   TEST("existing ladder waypoints get connected to upper floor");
+   setup_ladder_room();
+   setup_waypoint(2, Vector(-20, 0, 46), W_FL_LADDER, 0);
+   setup_waypoint(3, Vector(-20, 0, 110), W_FL_LADDER, 0);
+   setup_waypoint(4, Vector(-20, 0, 170), W_FL_LADDER, 0);
+   setup_waypoint(5, Vector(50, 0, 206), 0, 0);
+   for (int i = 0; i < 6; i++)
+      WaypointMakePathsWith(i);
+   ASSERT_FALSE(ladder_has_route(0, 1));
+   WaypointAddSpawnObjects();
+   ASSERT_INT(num_waypoints, 6);
+   ASSERT_TRUE(ladder_has_route(0, 1));
+   ASSERT_TRUE(ladder_has_route(1, 0));
+   PASS();
+
+   TEST("missing ladder flag is set only for waypoints off the floor");
+   setup_ladder_room();
+   setup_waypoint(2, Vector(-20, 0, 46), 0, 0);
+   setup_waypoint(3, Vector(-20, 0, 110), 0, 0);
+   setup_waypoint(4, Vector(-20, 0, 180), W_FL_CROUCH, 0);
+   setup_waypoint(5, Vector(-20, 0, 110), W_FL_AIMING, 0);
+   WaypointAddSpawnObjects();
+   ASSERT_INT(waypoints[2].flags, 0);
+   ASSERT_INT(waypoints[3].flags, W_FL_LADDER);
+   ASSERT_INT(waypoints[4].flags, W_FL_CROUCH | W_FL_LADDER);
+   ASSERT_INT(waypoints[5].flags, W_FL_AIMING);
+   ASSERT_TRUE(ladder_has_route(1, 3));
+   PASS();
+
+   TEST("floor beside the ladder and ladder rising above it");
+   pLadder = setup_ladder_room();
+   pLadder->v.absmax.z = 260;
+   pLadder->v.size.z = 250;
+   WaypointAddSpawnObjects();
+   ASSERT_TRUE(ladder_has_route(0, 1));
+   ASSERT_TRUE(ladder_has_route(1, 0));
+   PASS();
+
+   TEST("ladder without room for climber is skipped");
+   pLadder = setup_ladder_room();
+   pLadder->v.absmin = Vector(1000, 1000, 10);
+   pLadder->v.absmax = Vector(1004, 1032, 170);
+   WaypointAddSpawnObjects();
+   ASSERT_INT(num_waypoints, 2);
+   PASS();
+
+   TEST("no-op without autowaypointing, paths or waypoints");
+   setup_ladder_room();
+   g_auto_waypoint = FALSE;
+   WaypointAddSpawnObjects();
+   ASSERT_INT(num_waypoints, 2);
+   g_auto_waypoint = TRUE;
+   g_path_waypoint_enable = FALSE;
+   WaypointAddSpawnObjects();
+   ASSERT_INT(num_waypoints, 2);
+   g_path_waypoint_enable = TRUE;
+   num_waypoints = 0;
+   WaypointAddSpawnObjects();
+   ASSERT_INT(num_waypoints, 0);
+   PASS();
+
+   TEST("stops when out of free waypoints");
+   setup_ladder_room();
+   for (int i = 2; i < MAX_WAYPOINTS - 1; i++)
+      setup_waypoint(i, Vector(0, 0, 0), W_FL_AIMING, 0);
+   WaypointAddSpawnObjects();
+   ASSERT_INT(num_waypoints, MAX_WAYPOINTS);
+   ASSERT_INT(count_ladder_waypoints(), 1);
+   PASS();
+
+   return 0;
+}
+
+static int test_ladder_geometry(void)
+{
+   printf("Ladder geometry:\n");
+
+   TEST("climber stands clear of vertical ladder");
+   {
+      ladder_side_t side;
+      ASSERT_TRUE(LadderFindSide(setup_ladder_room(), side));
+      ASSERT_FLOAT_NEAR(side.v_out.x, -1.0f, 0.001f);
+      Vector v_origin = LadderClimbOrigin(side, 100.0f);
+      ASSERT_FLOAT_NEAR(v_origin.x, -20.0f, 0.01f);
+      ASSERT_FLOAT_NEAR(v_origin.z, 100.0f, 0.01f);
+   }
+   PASS();
+
+   TEST("climber follows tilted ladder");
+   {
+      ladder_side_t side;
+      side.pEdict = NULL;
+      side.v_out = Vector(1, 0, 0);
+      side.v_normal = Vector(0.8f, 0, 0.6f);
+      side.v_hit = Vector(0, 0, 100);
+      Vector v_low = LadderClimbOrigin(side, 100.0f);
+      Vector v_high = LadderClimbOrigin(side, 180.0f);
+      ASSERT_FLOAT_NEAR(v_low.x, (16.0f * 0.8f + 36.0f * 0.6f) / 0.8f, 0.01f);
+      ASSERT_FLOAT_NEAR(v_low.x - v_high.x, 60.0f, 0.01f);
+      // lowest corner of player touches the surface
+      Vector v_corner = v_high - Vector(16, 0, 36);
+      ASSERT_FLOAT_NEAR(DotProduct(v_corner - side.v_hit, side.v_normal), 0.0f, 0.01f);
+   }
+   PASS();
+
+   return 0;
+}
+
+static void autoway_player_at(edict_t *pEntity, const Vector &v_origin, int movetype, int flags)
+{
+   gpGlobals->time += 0.1f;
+   pEntity->v.origin = v_origin;
+   pEntity->v.movetype = movetype;
+   pEntity->v.flags = flags;
+   WaypointAutowaypointing(g_engfuncs.pfnIndexOfEdict(pEntity) - 1, pEntity);
+}
+
+static int test_WaypointAutowayLadder(void)
+{
+   printf("WaypointAutowayLadder:\n");
+
+   edict_t *pEntity;
+
+   TEST("player climbing up connects floors both ways");
+   setup_ladder_room();
+   pEntity = mock_alloc_edict();
+   gpGlobals->time = 10.0f;
+   for (int x = -200; x <= -20; x += 20)
+      autoway_player_at(pEntity, Vector(x, 0, 46), MOVETYPE_WALK, FL_ONGROUND);
+   for (int z = 56; z <= 206; z += 15)
+      autoway_player_at(pEntity, Vector(-20, 0, z), MOVETYPE_FLY, 0);
+   for (int x = 10; x <= 200; x += 20)
+      autoway_player_at(pEntity, Vector(x, 0, 206), MOVETYPE_WALK, FL_ONGROUND);
+   ASSERT_TRUE(ladder_has_route(0, 1));
+   ASSERT_TRUE(ladder_has_route(1, 0));
+   ASSERT_TRUE(g_waypoint_updated);
+   PASS();
+
+   TEST("player climbing down connects floors both ways");
+   setup_ladder_room();
+   pEntity = mock_alloc_edict();
+   gpGlobals->time = 10.0f;
+   for (int x = 200; x >= 10; x -= 20)
+      autoway_player_at(pEntity, Vector(x, 0, 206), MOVETYPE_WALK, FL_ONGROUND);
+   for (int z = 200; z >= 50; z -= 15)
+      autoway_player_at(pEntity, Vector(-20, 0, z), MOVETYPE_FLY, 0);
+   for (int x = -20; x >= -200; x -= 20)
+      autoway_player_at(pEntity, Vector(x, 0, 46), MOVETYPE_WALK, FL_ONGROUND);
+   ASSERT_TRUE(ladder_has_route(0, 1));
+   ASSERT_TRUE(ladder_has_route(1, 0));
+   PASS();
+
+   TEST("no connection when falling, ducking or after a while");
+   setup_ladder_room();
+   pEntity = mock_alloc_edict();
+   setup_waypoint(2, Vector(-20, 0, 180), W_FL_LADDER, 0);
+   gpGlobals->time = 10.0f;
+   {
+      int idx = g_engfuncs.pfnIndexOfEdict(pEntity) - 1;
+      const Vector v_from[3] = { Vector(-20, 0, 206), Vector(-20, 0, 206), Vector(-20, 0, 206) };
+      const Vector v_to[3] = { Vector(-40, 0, 46), Vector(20, 0, 206), Vector(20, 0, 206) };
+
+      for (int i = 0; i < 3; i++)
+      {
+         players[idx].f_ladder_check_time = -1.0f;
+         pEntity->v.origin = v_from[i];
+         pEntity->v.movetype = MOVETYPE_FLY;
+         pEntity->v.flags = 0;
+         WaypointAutowayLadder(idx, pEntity);
+
+         // state is kept while in the air
+         pEntity->v.movetype = MOVETYPE_WALK;
+         WaypointAutowayLadder(idx, pEntity);
+         ASSERT_TRUE(players[idx].was_on_ladder);
+
+         gpGlobals->time += (i == 2) ? 1.0f : 0.1f;
+         pEntity->v.origin = v_to[i];
+         pEntity->v.flags = FL_ONGROUND | ((i == 1) ? FL_DUCKING : 0);
+         WaypointAutowayLadder(idx, pEntity);
+         ASSERT_INT(num_waypoints, 3);
+         ASSERT_FALSE(players[idx].was_on_ladder);
+      }
+   }
+   ASSERT_FALSE(g_waypoint_updated);
+   PASS();
+
+   TEST("no connection when out of free waypoints");
+   setup_ladder_room();
+   for (int i = 2; i < MAX_WAYPOINTS; i++)
+      setup_waypoint(i, Vector(0, 0, 0), W_FL_AIMING, 0);
+   ASSERT_FALSE(WaypointLinkLadder(Vector(-20, 0, 206), Vector(20, 0, 206), 0));
+   PASS();
+
+   return 0;
+}
+
 static int test_WaypointFindNearestLand(void)
 {
    printf("WaypointFindNearestLand:\n");
@@ -4788,6 +5054,9 @@ int main()
    rc |= test_WaypointFindNearestGoalItemFiltering();
    rc |= test_WaypointReachableWater();
    rc |= test_WaypointAutowayExtraBranches();
+   rc |= test_WaypointConnectLadders();
+   rc |= test_ladder_geometry();
+   rc |= test_WaypointAutowayLadder();
    rc |= test_WaypointSaveError();
    rc |= test_WaypointAddLiftExtra();
    rc |= test_WaypointInlineWrappers();

@@ -71,6 +71,7 @@ qboolean g_waypoint_testing = FALSE;
 float f_path_time = 0.0;
 int g_lifts_added = 0;
 static qboolean g_water_routes_checked = FALSE;
+static qboolean g_ladders_checked = FALSE;
 
 unsigned int route_num_waypoints;
 unsigned short *shortest_path = NULL;
@@ -218,7 +219,10 @@ void WaypointInit(void)
    num_waypoints = 0;
 
    for(i = 0; i < 32; i++)
+   {
       players[i].last_waypoint = -1;
+      players[i].f_ladder_check_time = -1.0;
+   }
 
    memset(&spawnpoints, 0, sizeof(spawnpoints));
    num_spawnpoints = 0;
@@ -228,6 +232,7 @@ void WaypointInit(void)
 
    g_lifts_added = 0;
    g_water_routes_checked = FALSE;
+   g_ladders_checked = FALSE;
 }
 
 
@@ -821,6 +826,347 @@ static int WaypointAddSwimRoute(int index, const swim_route_t &route)
 }
 
 
+#define LADDER_SPACING 64.0f
+#define LADDER_REACH   80.0f
+
+typedef struct
+{
+   edict_t *pEdict;
+   Vector v_out;     // horizontal direction from ladder towards climber
+   Vector v_normal;
+   Vector v_hit;     // point on ladder surface
+} ladder_side_t;
+
+
+static qboolean WaypointTouchesLadder(const Vector &v_origin, float half_height, const edict_t *pLadder)
+{
+   return v_origin.x + 17.0f >= pLadder->v.absmin.x && v_origin.x - 17.0f <= pLadder->v.absmax.x &&
+          v_origin.y + 17.0f >= pLadder->v.absmin.y && v_origin.y - 17.0f <= pLadder->v.absmax.y &&
+          v_origin.z + half_height >= pLadder->v.absmin.z && v_origin.z - half_height <= pLadder->v.absmax.z;
+}
+
+
+// Origin of player who is climbing at given height.
+static Vector LadderClimbOrigin(const ladder_side_t &side, float z)
+{
+   const Vector &n = side.v_normal;
+   float slope = DotProduct(n, side.v_out);
+   float out = (16.0f * (fabs(n.x) + fabs(n.y)) + 36.0f * fabs(n.z) - (z - side.v_hit.z) * n.z) / slope;
+   Vector v_origin = side.v_hit + side.v_out * out;
+
+   v_origin.z = z;
+   return v_origin;
+}
+
+
+// Climbable side is the widest one that has room for player.
+static qboolean LadderFindSide(edict_t *pLadder, ladder_side_t &best)
+{
+   static const float dirs[4][2] = { {1,0}, {-1,0}, {0,1}, {0,-1} };
+   const Vector v_center = VecBModelOrigin(pLadder);
+   const Vector v_size = pLadder->v.absmax - pLadder->v.absmin;
+   float best_score = 0.0f;
+
+   for (int i = 0; i < 4; i++)
+   {
+      ladder_side_t side;
+      TraceResult tr;
+
+      side.pEdict = pLadder;
+      side.v_out = Vector(dirs[i][0], dirs[i][1], 0);
+
+      g_engfuncs.pfnTraceModel(v_center + side.v_out * (v_size.x + v_size.y + 16.0f), v_center, point_hull, pLadder, &tr);
+      if (tr.flFraction >= 1.0f || tr.fStartSolid || DotProduct(tr.vecPlaneNormal, side.v_out) < 0.3f)
+         continue;
+
+      side.v_normal = tr.vecPlaneNormal;
+      side.v_hit = tr.vecEndPos;
+
+      int room = 0;
+      for (int j = 1; j <= 7; j++)
+      {
+         Vector v_origin = LadderClimbOrigin(side, pLadder->v.absmin.z + v_size.z * j / 8.0f);
+
+         if (SwimHullClear(v_origin, v_origin + Vector(0, 0, 1), human_hull))
+            room++;
+      }
+
+      float score = (dirs[i][0] != 0.0f ? v_size.y : v_size.x) * room;
+      if (room >= 4 && score > best_score)
+      {
+         best_score = score;
+         best = side;
+      }
+   }
+
+   return best_score > 0.0f;
+}
+
+
+// Look for floor beside the ladder, at most one waypoint spacing below climber.
+static qboolean LadderFindLanding(const ladder_side_t &side, const Vector &v_climber, Vector &v_landing)
+{
+   const Vector v_side(-side.v_out.y, side.v_out.x, 0);
+   const Vector dirs[4] = { -side.v_out, v_side, -v_side, side.v_out };
+
+   for (int i = 0; i < 4; i++)
+   {
+      for (float distance = 40.0f; distance <= 72.0f; distance += 32.0f)
+      {
+         TraceResult tr;
+         Vector v_dest = v_climber + dirs[i] * distance;
+
+         if (!SwimHullClear(v_climber, v_dest, human_hull))
+            break;
+
+         UTIL_TraceHull(v_dest, v_dest - Vector(0, 0, LADDER_SPACING), ignore_monsters, human_hull, NULL, &tr);
+
+         if (!tr.fAllSolid && !tr.fStartSolid && tr.flFraction < 1.0f && tr.vecPlaneNormal.z >= 0.7f)
+         {
+            v_landing = tr.vecEndPos;
+            return TRUE;
+         }
+      }
+   }
+
+   return FALSE;
+}
+
+
+static int WaypointAddAt(const Vector &v_origin, int flags, int previous)
+{
+   int index = WaypointFindFreeSlot();
+   if (index < 0)
+      return -1;
+
+   memset(&waypoints[index], 0, sizeof(waypoints[index]));
+   waypoints[index].origin = v_origin;
+   waypoints[index].flags = flags;
+   wp_display_time[index] = 0.0;
+   paths[index].last_idx_used = 0;
+
+   if (index == num_waypoints)
+      num_waypoints++;
+
+   WaypointMakePathsWith(index);
+
+   if (previous != -1)
+   {
+      WaypointAddPath(previous, index);
+      WaypointAddPath(index, previous);
+   }
+
+   return index;
+}
+
+
+static int WaypointFindLadder(const Vector &v_origin, float range)
+{
+   int index = -1;
+
+   for (int i = 0; i < num_waypoints; i++)
+   {
+      if (!WaypointIsNavigable(i) || !(waypoints[i].flags & W_FL_LADDER))
+         continue;
+
+      float distance = (waypoints[i].origin - v_origin).Length();
+
+      if (distance < range)
+      {
+         range = distance;
+         index = i;
+      }
+   }
+
+   return index;
+}
+
+
+// Is some waypoint on this part of ladder already connected with floor at given height?
+static qboolean WaypointLadderIsLinked(const Vector &v_ladder, const Vector &v_floor)
+{
+   for (int i = 0; i < num_waypoints; i++)
+   {
+      if (!WaypointIsNavigable(i) || !(waypoints[i].flags & W_FL_LADDER) ||
+          (waypoints[i].origin - v_ladder).Length() > LADDER_REACH)
+         continue;
+
+      for (int j = 0; j < paths[i].last_idx_used; j++)
+      {
+         int floor = paths[i].index[j];
+
+         if (floor == -1 || !WaypointIsNavigable(floor) || (waypoints[floor].flags & W_FL_LADDER) ||
+             fabs(waypoints[floor].origin.z - v_floor.z) > 40.0f)
+            continue;
+
+         for (int k = 0; k < paths[floor].last_idx_used; k++)
+            if (paths[floor].index[k] == i)
+               return TRUE;
+      }
+   }
+
+   return FALSE;
+}
+
+
+// Edge of the floor blocks normal reachability checks between ladder and floor next to it,
+// so these paths need to be added separately. Returns TRUE if link was missing.
+static qboolean WaypointLinkLadder(const Vector &v_ladder, const Vector &v_floor, int floor_flags)
+{
+   int floor = -1;
+   float floor_distance = LADDER_SPACING;
+
+   if (WaypointLadderIsLinked(v_ladder, v_floor))
+      return FALSE;
+
+   for (int i = 0; i < num_waypoints; i++)
+   {
+      if (!WaypointIsNavigable(i) || (waypoints[i].flags & (W_FL_LADDER | W_FL_LIFT_START | W_FL_LIFT_END)))
+         continue;
+
+      float distance = (waypoints[i].origin - v_floor).Length();
+
+      if (distance < floor_distance && WaypointReachable(v_floor, waypoints[i].origin, floor_flags | (waypoints[i].flags & W_FL_CROUCH)))
+      {
+         floor_distance = distance;
+         floor = i;
+      }
+   }
+
+   int ladder = WaypointFindLadder(v_ladder, LADDER_REACH);
+
+   if (ladder == -1)
+      ladder = WaypointAddAt(v_ladder, W_FL_LADDER, -1);
+   if (floor == -1)
+      floor = WaypointAddAt(v_floor, floor_flags, -1);
+   if (ladder == -1 || floor == -1)
+      return FALSE;
+
+   WaypointAddPath(ladder, floor);
+   WaypointAddPath(floor, ladder);
+   return TRUE;
+}
+
+
+static int WaypointAddLadder(const ladder_side_t &side)
+{
+   const edict_t *pLadder = side.pEdict;
+   TraceResult tr;
+   int added = 0;
+   int previous = -1;
+
+   // step on the floor when there is one below the ladder
+   float bottom = pLadder->v.absmin.z + 38.0f;
+   Vector v_bottom = LadderClimbOrigin(side, bottom);
+
+   UTIL_TraceHull(v_bottom, v_bottom - Vector(0, 0, 72), ignore_monsters, human_hull, NULL, &tr);
+   if (!tr.fAllSolid && !tr.fStartSolid && tr.flFraction < 1.0f)
+      bottom = tr.vecEndPos.z;
+
+   const float top = pLadder->v.absmax.z + 37.0f;
+   const int steps = (int)ceil((top - bottom) / LADDER_SPACING);
+
+   for (int i = 0; i <= steps; i++)
+   {
+      Vector v_origin = LadderClimbOrigin(side, bottom + (top - bottom) * i / steps);
+
+      if (!SwimHullClear(v_origin, v_origin + Vector(0, 0, 0.5f), human_hull))
+         continue;
+
+      int index = WaypointAddAt(v_origin, W_FL_LADDER, previous);
+      if (index == -1)
+         break;
+
+      previous = index;
+      added++;
+   }
+
+   return added;
+}
+
+
+static int WaypointAddLandings(const ladder_side_t &side)
+{
+   const edict_t *pLadder = side.pEdict;
+   float last_height = 99999.0f;
+   int linked = 0;
+
+   for (float z = pLadder->v.absmax.z + 37.0f; z > pLadder->v.absmin.z + 36.0f + LADDER_SPACING; z -= 16.0f)
+   {
+      Vector v_landing;
+      Vector v_climber = LadderClimbOrigin(side, z);
+
+      if (!SwimHullClear(v_climber, v_climber + Vector(0, 0, 0.5f), human_hull) || !LadderFindLanding(side, v_climber, v_landing))
+         continue;
+
+      // same floor was already found from above, floor below the ladder is not a landing
+      if (last_height - v_landing.z < 16.0f || v_landing.z < pLadder->v.absmin.z + 36.0f + 18.0f)
+         continue;
+
+      last_height = v_landing.z;
+      linked += WaypointLinkLadder(LadderClimbOrigin(side, v_landing.z), v_landing, 0);
+   }
+
+   return linked;
+}
+
+
+// Waypoint files can have ladders without waypoints or without connection to the floors beside them.
+static void WaypointConnectLadders(void)
+{
+   edict_t *pLadder = NULL;
+   int flagged = 0, added = 0, linked = 0;
+
+   if (g_ladders_checked || !g_auto_waypoint || !g_path_waypoint_enable || num_waypoints == 0)
+      return;
+
+   g_ladders_checked = TRUE;
+
+   while (!FNullEnt(pLadder = UTIL_FindEntityByClassname(pLadder, "func_ladder")))
+   {
+      ladder_side_t side;
+      qboolean found = FALSE;
+
+      for (int i = 0; i < num_waypoints; i++)
+      {
+         float half_height = (waypoints[i].flags & W_FL_CROUCH) ? 18.0f : 36.0f;
+
+         if (!WaypointIsNavigable(i) || !WaypointTouchesLadder(waypoints[i].origin, half_height, pLadder))
+            continue;
+
+         if (!(waypoints[i].flags & W_FL_LADDER))
+         {
+            // waypoint on the floor next to ladder is fine as it is
+            if (!SwimHullClear(waypoints[i].origin, waypoints[i].origin - Vector(0, 0, 12), (half_height < 36.0f) ? head_hull : human_hull))
+               continue;
+
+            waypoints[i].flags |= W_FL_LADDER;
+            WaypointMakePathsWith(i);
+            flagged++;
+         }
+
+         found = TRUE;
+      }
+
+      if (!LadderFindSide(pLadder, side))
+         continue;
+
+      if (!found)
+         added += WaypointAddLadder(side);
+
+      linked += WaypointAddLandings(side);
+   }
+
+   if (flagged || added || linked)
+   {
+      UTIL_ConsolePrintf("Ladders: added %d waypoints, connected %d landings, fixed flag of %d waypoints!\n", added, linked, flagged);
+
+      g_waypoint_updated = TRUE;
+      WaypointRouteInit(TRUE);
+   }
+}
+
+
 static void WaypointConnectWater(void)
 {
    static qboolean visited[MAX_WAYPOINTS];
@@ -987,6 +1333,7 @@ static void WaypointAddSpawnItems(void)
 void WaypointAddSpawnObjects(void)
 {
    WaypointAddSpawnItems();
+   WaypointConnectLadders();
    WaypointConnectWater();
 }
 
@@ -2828,6 +3175,46 @@ static qboolean WaypointAutowayCheckPathCut(edict_t *pEntity)
 }
 
 
+// Connect ladder with the floor where player gets on or off the ladder.
+static void WaypointAutowayLadder(int idx, edict_t *pEntity)
+{
+   player_t &player = players[idx];
+   qboolean on_ladder = (pEntity->v.movetype == MOVETYPE_FLY);
+
+   if (!on_ladder && !(pEntity->v.flags & FL_ONGROUND))
+      return;
+
+   if (on_ladder != player.was_on_ladder && player.f_ladder_check_time + 0.5f > gpGlobals->time)
+   {
+      const Vector &v_ladder = on_ladder ? pEntity->v.origin : player.v_ladder_check_origin;
+      const Vector &v_floor = on_ladder ? player.v_ladder_check_origin : pEntity->v.origin;
+
+      // no link when player fell or jumped off
+      if ((v_ladder - v_floor).Length() <= LADDER_SPACING && fabs(v_ladder.z - v_floor.z) <= 45.0f &&
+          !(pEntity->v.flags & FL_DUCKING))
+      {
+         if (SwimHullClear(v_ladder, v_ladder - Vector(0, 0, 40), human_hull))
+         {
+            if (WaypointLinkLadder(v_ladder, v_floor, 0))
+               g_waypoint_updated = TRUE;
+         }
+         else
+         {
+            // foot of the ladder is reachable from the floor around it, higher waypoints are not
+            Vector v_foot(v_ladder.x, v_ladder.y, v_floor.z);
+
+            if (WaypointFindLadder(v_foot, 14.0f) == -1 && WaypointAddAt(v_foot, W_FL_LADDER, -1) != -1)
+               g_waypoint_updated = TRUE;
+         }
+      }
+   }
+
+   player.was_on_ladder = on_ladder;
+   player.v_ladder_check_origin = pEntity->v.origin;
+   player.f_ladder_check_time = gpGlobals->time;
+}
+
+
 static void WaypointAutowaypointing(int idx, edict_t *pEntity)
 {
    float distance;
@@ -2843,6 +3230,8 @@ static void WaypointAutowaypointing(int idx, edict_t *pEntity)
    // moving with grapple (op4)
    if(pEntity->v.movetype == MOVETYPE_FLY && pEntity->v.flags & FL_IMMUNE_LAVA)
       return;
+
+   WaypointAutowayLadder(idx, pEntity);
 
    // more waypoints on ladders
    float target_distance = (pEntity->v.movetype == MOVETYPE_FLY) ? 65.0f : 200.0f;
