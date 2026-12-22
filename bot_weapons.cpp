@@ -770,11 +770,6 @@ qboolean BotIsWeakWeapon(int iId)
    return FALSE;
 }
 
-float BotCombatDisengageTime(const bot_t &pBot)
-{
-   return pBot.b_only_has_weak_weapons ? 1.0f : 3.0f;
-}
-
 qboolean BotHasOnlyWeakWeapons(bot_t &pBot)
 {
    // Check all carried fire weapons (including fire+zoom, fire+at_feet).
