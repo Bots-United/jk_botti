@@ -63,6 +63,7 @@ static int mock_WaypointFindPath_call = 0;
 static edict_t *mock_WaypointFindItem_result = NULL;
 static int mock_WaypointFindNearestGoal_result = -1;
 static int mock_WaypointFindRandomGoal_result = -1;
+static int mock_WaypointFindNearestLand_result = -1;
 
 // Override waypoint functions (non-weak, beats engine_mock's weak stubs)
 int WaypointFindNearest(const Vector &v_origin, const Vector &v_offset,
@@ -113,6 +114,18 @@ int WaypointFindNearestGoal(edict_t *pEntity, int src, int flags, int itemflags,
    (void)pEntity; (void)src; (void)flags; (void)itemflags; (void)exclude;
    (void)range; (void)pv_src;
    return mock_WaypointFindNearestGoal_result;
+}
+
+void BotRemoveEnemy(bot_t &pBot, qboolean b_keep_tracking, const char *reason)
+{
+   (void)b_keep_tracking; (void)reason;
+   pBot.pBotEnemy = NULL;
+}
+
+int WaypointFindNearestLand(int src)
+{
+   (void)src;
+   return mock_WaypointFindNearestLand_result;
 }
 
 int WaypointFindRandomGoal(int *out_indexes, int max_indexes, edict_t *pEntity,
@@ -220,6 +233,7 @@ static void reset_navigate_mocks(void)
    mock_WaypointFindItem_result = NULL;
    mock_WaypointFindNearestGoal_result = -1;
    mock_WaypointFindRandomGoal_result = -1;
+   mock_WaypointFindNearestLand_result = -1;
 
    mock_random_long_ret = 0;
    mock_random_float_ret = 0.0f;
@@ -5270,6 +5284,333 @@ static int test_update_bot_state_saves_prev_origin(void)
 // Main
 // ============================================================
 
+// ============================================================
+// Leaving water tests
+// ============================================================
+
+static int contents_water_below_zero(const float *origin)
+{
+   return (origin[2] < 0.0f) ? CONTENTS_WATER : CONTENTS_EMPTY;
+}
+
+// everything is clear except wall at x=20
+static void trace_wall_at_x20(const float *v1, const float *v2,
+                              int fNoMonsters, int hullNumber,
+                              edict_t *pentToSkip, TraceResult *ptr)
+{
+   trace_all_clear(v1, v2, fNoMonsters, hullNumber, pentToSkip, ptr);
+   if (v1[0] < 20.0f && v2[0] > 20.0f)
+      ptr->flFraction = 0.5f;
+}
+
+static edict_t *setup_swimming_bot(bot_t &bot)
+{
+   mock_reset();
+   reset_navigate_mocks();
+   mock_trace_hull_fn = trace_all_clear;
+   mock_point_contents_fn = contents_water_below_zero;
+   gpGlobals->time = 100.0f;
+
+   edict_t *pEdict = mock_alloc_edict();
+   setup_bot_for_test(bot, pEdict);
+   pEdict->v.origin = Vector(0, 0, -20);
+   bot.b_in_water = TRUE;
+
+   setup_waypoint(0, Vector(60, 0, -20));
+   setup_waypoint(1, Vector(100, 0, 40));
+   bot.curr_waypoint_index = 0;
+   bot.waypoint_origin = waypoints[0].origin;
+   bot.f_waypoint_time = gpGlobals->time;
+   mock_WaypointFindNearestLand_result = 1;
+   return pEdict;
+}
+
+static void set_leaving_water(bot_t &bot, int waypoint)
+{
+   bot.wpt_goal_type = WPT_GOAL_LEAVE_WATER;
+   bot.waypoint_goal = 1;
+   bot.curr_waypoint_index = waypoint;
+   bot.waypoint_origin = waypoints[waypoint].origin;
+}
+
+static int test_water_time_limit(void)
+{
+   bot_t bot;
+   edict_t *enemy;
+
+   TEST("BotCheckWaterTime: short swim keeps goal");
+   setup_swimming_bot(bot);
+   BotCheckWaterTime(bot);
+   ASSERT_FLOAT(bot.f_enter_water_time, 100.0f);
+   gpGlobals->time = 100.0f + BOT_MAX_WATER_TIME - 1.0f;
+   BotCheckWaterTime(bot);
+   ASSERT_FALSE(BotIsLeavingWater(bot));
+   PASS();
+
+   TEST("BotCheckWaterTime: long swim -> land becomes goal, enemy forgotten");
+   enemy = mock_alloc_edict();
+   bot.pBotEnemy = enemy;
+   bot.pBotPickupItem = enemy;
+   gpGlobals->time = 100.0f + BOT_MAX_WATER_TIME;
+   BotCheckWaterTime(bot);
+   ASSERT_TRUE(BotIsLeavingWater(bot));
+   ASSERT_INT(bot.waypoint_goal, 1);
+   ASSERT_PTR_NULL(bot.pBotEnemy);
+   ASSERT_PTR_NULL(bot.pBotPickupItem);
+   PASS();
+
+   TEST("BotCheckWaterTime: bobbing at surface does not end swim");
+   bot.b_in_water = FALSE;
+   gpGlobals->time += 1.0f;
+   BotCheckWaterTime(bot);
+   ASSERT_TRUE(BotIsLeavingWater(bot));
+   PASS();
+
+   TEST("BotCheckWaterTime: climbing ladder does not end swim");
+   bot.b_on_ladder = TRUE;
+   gpGlobals->time += 5.0f;
+   BotCheckWaterTime(bot);
+   ASSERT_TRUE(BotIsLeavingWater(bot));
+   PASS();
+
+   TEST("BotCheckWaterTime: on ground -> goal cleared");
+   bot.b_on_ladder = FALSE;
+   bot.b_on_ground = TRUE;
+   BotCheckWaterTime(bot);
+   ASSERT_FALSE(BotIsLeavingWater(bot));
+   ASSERT_INT(bot.waypoint_goal, -1);
+   ASSERT_INT(bot.wpt_goal_type, WPT_GOAL_NONE);
+   ASSERT_FLOAT(bot.f_enter_water_time, 0.0f);
+   PASS();
+
+   TEST("BotCheckWaterTime: gives up for a while when route fails");
+   setup_swimming_bot(bot);
+   bot.f_enter_water_time = 100.0f;
+   gpGlobals->time = 100.0f + BOT_MAX_WATER_TIME;
+   BotCheckWaterTime(bot);
+   ASSERT_TRUE(BotIsLeavingWater(bot));
+   gpGlobals->time += BOT_LEAVE_WATER_TIME;
+   BotCheckWaterTime(bot);
+   ASSERT_FALSE(BotIsLeavingWater(bot));
+   ASSERT_FLOAT(bot.f_enter_water_time, gpGlobals->time);
+   PASS();
+
+   TEST("BotCheckWaterTime: no way out or no waypoint -> no goal");
+   setup_swimming_bot(bot);
+   bot.f_enter_water_time = 50.0f;
+   gpGlobals->time = 50.0f + BOT_MAX_WATER_TIME;
+   mock_WaypointFindNearestLand_result = -1;
+   BotCheckWaterTime(bot);
+   ASSERT_FALSE(BotIsLeavingWater(bot));
+   mock_WaypointFindNearestLand_result = 1;
+   bot.curr_waypoint_index = -1;
+   BotCheckWaterTime(bot);
+   ASSERT_FALSE(BotIsLeavingWater(bot));
+   mock_WaypointFindNearest_result = 0;
+   BotCheckWaterTime(bot);
+   ASSERT_TRUE(BotIsLeavingWater(bot));
+   PASS();
+
+   return 0;
+}
+
+static int test_leave_water_goal_kept(void)
+{
+   bot_t bot;
+   edict_t *pEdict;
+
+   TEST("leaving water: goal kept with low health");
+   pEdict = setup_swimming_bot(bot);
+   set_leaving_water(bot, 0);
+   pEdict->v.health = 10;
+   BotEvaluateGoal(bot);
+   ASSERT_INT(bot.waypoint_goal, 1);
+   PASS();
+
+   TEST("leaving water: nearest surface waypoint does not replace route");
+   mock_WaypointFindNearest_result = 0;
+   ASSERT_FALSE(BotHeadTowardWaypointCheckUnderwaterExit(bot));
+   ASSERT_FLOAT(bot.f_exit_water_time, 0.0f);
+   PASS();
+
+   TEST("leaving water: route followed when enemy is set");
+   bot.pBotEnemy = mock_alloc_edict();
+   mock_WaypointRouteFromTo_result = 1;
+   ASSERT_TRUE(BotHeadTowardWaypointFindNextRoute(bot, FALSE));
+   ASSERT_INT(bot.waypoint_goal, 1);
+   ASSERT_INT(bot.wpt_goal_type, WPT_GOAL_LEAVE_WATER);
+   ASSERT_INT(bot.curr_waypoint_index, 1);
+   PASS();
+
+   return 0;
+}
+
+static int test_climb_out_of_water(void)
+{
+   bot_t bot;
+   edict_t *pEdict;
+
+   TEST("climb: jump from water at edge, then duck in the air");
+   pEdict = setup_swimming_bot(bot);
+   set_leaving_water(bot, 1);
+   mock_trace_hull_fn = trace_wall_at_x20;
+   BotClimbOutOfWater(bot);
+   ASSERT_INT(pEdict->v.button & (IN_JUMP | IN_DUCK), IN_JUMP);
+   pEdict->v.button = 0;
+   bot.b_in_water = FALSE;
+   BotClimbOutOfWater(bot);
+   ASSERT_INT(pEdict->v.button & (IN_JUMP | IN_DUCK), IN_DUCK);
+   PASS();
+
+   TEST("climb: nothing when no wall ahead");
+   pEdict->v.button = 0;
+   mock_trace_hull_fn = trace_all_clear;
+   BotClimbOutOfWater(bot);
+   ASSERT_INT(pEdict->v.button, 0);
+   PASS();
+
+   TEST("climb: only when waypoint is on land, higher and without ladder");
+   bot.b_in_water = TRUE;
+   ASSERT_TRUE(BotIsClimbingToLand(bot));
+   bot.b_on_ground = TRUE;
+   ASSERT_FALSE(BotIsClimbingToLand(bot));
+   bot.b_on_ground = FALSE;
+   waypoints[1].flags = W_FL_LADDER;
+   ASSERT_FALSE(BotIsClimbingToLand(bot));
+   waypoints[1].flags = 0;
+   bot.curr_waypoint_index = 0;
+   ASSERT_FALSE(BotIsClimbingToLand(bot));
+   mock_trace_hull_fn = trace_wall_at_x20;
+   BotClimbOutOfWater(bot);
+   ASSERT_INT(pEdict->v.button, 0);
+   PASS();
+
+   TEST("climb: hidden waypoint above edge is kept");
+   setup_swimming_bot(bot);
+   set_leaving_water(bot, 1);
+   mock_trace_hull_fn = trace_wall_at_x20;
+   mock_WaypointFindNearest_result = 0;
+   ASSERT_TRUE(BotHeadTowardWaypointCheckVisibility(bot));
+   ASSERT_INT(bot.curr_waypoint_index, 1);
+   PASS();
+
+   TEST("climb: swimming past land waypoint does not count as reaching it");
+   bot.prev_waypoint_distance = 10.0f;
+   ASSERT_FALSE(BotHeadTowardWaypointCalcTouching(bot));
+   bot.waypoint_goal = -1;
+   bot.prev_waypoint_distance = 10.0f;
+   ASSERT_TRUE(BotHeadTowardWaypointCalcTouching(bot));
+   PASS();
+
+   return 0;
+}
+
+static int test_slow_turn_in_water(void)
+{
+   bot_t bot;
+
+   TEST("leaving water: slow down for sharp turn only");
+   edict_t *pEdict = setup_swimming_bot(bot);
+   bot.f_move_speed = 320.0f;
+   pEdict->v.ideal_yaw = 90;
+   BotSlowDownInWaterTurn(bot);
+   ASSERT_FLOAT(bot.f_move_speed, 320.0f);
+   set_leaving_water(bot, 0);
+   pEdict->v.ideal_yaw = 20;
+   BotSlowDownInWaterTurn(bot);
+   ASSERT_FLOAT(bot.f_move_speed, 320.0f);
+   pEdict->v.ideal_yaw = 90;
+   BotSlowDownInWaterTurn(bot);
+   ASSERT_FLOAT(bot.f_move_speed, 50.0f);
+   ASSERT_TRUE(bot.b_not_maxspeed);
+   PASS();
+   return 0;
+}
+
+static int test_swim_to_ladder(void)
+{
+   bot_t bot;
+   edict_t *pEdict;
+
+   TEST("swim to ladder: horizontal distance counts, not passing by");
+   pEdict = setup_swimming_bot(bot);
+   setup_waypoint(2, Vector(40, 0, 60), W_FL_LADDER);
+   bot.curr_waypoint_index = 2;
+   bot.waypoint_origin = waypoints[2].origin;
+   bot.prev_waypoint_distance = 10.0f;
+   ASSERT_FALSE(BotHeadTowardWaypointCalcTouching(bot));
+   pEdict->v.origin = Vector(30, 0, -20);
+   ASSERT_TRUE(BotHeadTowardWaypointCalcTouching(bot));
+   PASS();
+
+   TEST("swim to ladder: level out first, then go up");
+   pEdict->v.origin = Vector(0, 0, -20);
+   BotHeadTowardWaypoint_UpdateViewAngles(bot);
+   ASSERT_FLOAT_NEAR(pEdict->v.idealpitch, 0.0f, 0.01f);
+   pEdict->v.origin = Vector(38, 0, -20);
+   BotHeadTowardWaypoint_UpdateViewAngles(bot);
+   ASSERT_TRUE(fabs(pEdict->v.idealpitch) > 45.0f);
+   PASS();
+
+   TEST("swim to ladder: lower ladder waypoint is not top of ladder");
+   waypoints[2].origin.z = -40;
+   BotHeadTowardWaypoint_DetectLadder(bot);
+   ASSERT_FALSE(bot.waypoint_top_of_ladder);
+   bot.b_in_water = FALSE;
+   BotHeadTowardWaypoint_DetectLadder(bot);
+   ASSERT_TRUE(bot.waypoint_top_of_ladder);
+   PASS();
+
+   return 0;
+}
+
+static int test_ladder_align_in_water(void)
+{
+   bot_t bot;
+   edict_t *pEdict;
+
+   TEST("ladder in water: move sideways to line up");
+   pEdict = setup_swimming_bot(bot);
+   setup_waypoint(2, Vector(16, -30, 60), W_FL_LADDER);
+   bot.curr_waypoint_index = 2;
+   bot.b_on_ladder = TRUE;
+   bot.ladder_dir = LADDER_UP;
+   BotOnLadder(bot, 10.0f);
+   ASSERT_INT(pEdict->v.button, IN_MOVERIGHT);
+   pEdict->v.button = 0;
+   waypoints[2].origin.y = 30;
+   BotOnLadder(bot, 10.0f);
+   ASSERT_INT(pEdict->v.button, IN_MOVELEFT);
+   PASS();
+
+   TEST("ladder in water: climb when side is blocked");
+   pEdict->v.button = 0;
+   mock_trace_hull_fn = [](const float *v1, const float *v2, int fNoMonsters, int hullNumber,
+                           edict_t *pentToSkip, TraceResult *ptr)
+   {
+      trace_all_clear(v1, v2, fNoMonsters, hullNumber, pentToSkip, ptr);
+      ptr->flFraction = 0.0f;
+   };
+   BotOnLadder(bot, 10.0f);
+   ASSERT_INT(pEdict->v.button, IN_FORWARD);
+   PASS();
+
+   TEST("ladder: climb when lined up or out of water");
+   mock_trace_hull_fn = trace_all_clear;
+   pEdict->v.button = 0;
+   waypoints[2].origin.y = 4;
+   BotOnLadder(bot, 10.0f);
+   ASSERT_INT(pEdict->v.button, IN_FORWARD);
+   pEdict->v.button = 0;
+   waypoints[2].origin.y = 30;
+   bot.b_in_water = FALSE;
+   BotOnLadder(bot, 10.0f);
+   ASSERT_INT(pEdict->v.button, IN_FORWARD);
+   PASS();
+
+   return 0;
+}
+
 int main(void)
 {
    int failures = 0;
@@ -5383,6 +5724,14 @@ int main(void)
    failures += test_underwater_no_waypoints_surface();
    failures += test_underwater_trace_blocked();
    failures += test_underwater_surface_is_water();
+
+   printf("=== Leaving water tests ===\n");
+   failures += test_water_time_limit();
+   failures += test_leave_water_goal_kept();
+   failures += test_climb_out_of_water();
+   failures += test_slow_turn_in_water();
+   failures += test_swim_to_ladder();
+   failures += test_ladder_align_in_water();
 
    printf("=== BotUseLift tests ===\n");
    failures += test_use_lift_button_press();

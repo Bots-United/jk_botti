@@ -73,6 +73,10 @@ typedef int BOOL;
 #define WPT_GOAL_LOCATION  8
 #define WPT_GOAL_TRACK_SOUND  9
 #define WPT_GOAL_ENEMY     10
+#define WPT_GOAL_LEAVE_WATER 11
+
+#define BOT_MAX_WATER_TIME 10.0f  // seconds in water before bot starts to look for way out
+#define BOT_LEAVE_WATER_TIME 30.0f  // seconds to try before giving up for a while
 
 // instant damage (from cbase.h)
 #define DMG_CRUSH       (1 << 0) // crushed by falling or moving object
@@ -202,6 +206,8 @@ typedef struct
    float f_strafe_direction;  // 0 = none, negative = left, positive = right
    float f_strafe_time;
    float f_exit_water_time;
+   float f_enter_water_time;         // when current swim started, 0 = not swimming
+   float f_last_water_time;
 
    Vector waypoint_origin;
    float f_waypoint_time;

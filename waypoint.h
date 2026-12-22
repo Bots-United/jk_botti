@@ -107,6 +107,7 @@ void WaypointSaveFloydsMatrix(void);
 int WaypointSlowFloydsState(void);
 int WaypointSlowFloyds(void);
 int WaypointFindRunawayPath(int runner, int enemy);
+int WaypointFindNearestLand(int src);
 
 #if _DEBUG
 void WaypointPrintInfo(edict_t *pEntity);

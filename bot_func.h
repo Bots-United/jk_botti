@@ -46,6 +46,8 @@ float BotChangeYaw( bot_t &pBot, float speed );
 qboolean BotUpdateTrackSoundGoal( bot_t &pBot );
 qboolean BotHeadTowardWaypoint( bot_t &pBot );
 void BotOnLadder( bot_t &pBot, float moved_distance );
+qboolean BotIsLeavingWater( const bot_t &pBot );
+void BotCheckWaterTime( bot_t &pBot );
 void BotUnderWater( bot_t &pBot );
 void BotUseLift( bot_t &pBot, float moved_distance );
 qboolean BotStuckInCorner( bot_t &pBot );

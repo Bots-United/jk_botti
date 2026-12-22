@@ -231,6 +231,8 @@ static void BotSpawnInit_BehaviorAndInventory( bot_t &pBot )
    pBot.f_move_direction = 1;
 
    pBot.f_exit_water_time = 0.0;
+   pBot.f_enter_water_time = 0.0;
+   pBot.f_last_water_time = 0.0;
 
    pBot.b_spray_logo = FALSE;
 
@@ -2200,7 +2202,7 @@ static void BotJustWanderAround(bot_t &pBot, float moved_distance)
    }
 
    // check if bot should look for items now or not...
-   if (pBot.f_find_item <= gpGlobals->time)
+   if (!BotIsLeavingWater(pBot) && pBot.f_find_item <= gpGlobals->time)
    {
       BotFindItem( pBot );  // see if there are any visible items
    }
@@ -2827,6 +2829,8 @@ static void BotThinkUpdatePhysicsState(bot_t &pBot)
    pBot.b_in_water = pEdict->v.waterlevel == 2 || pEdict->v.waterlevel == 3;
    pBot.b_ducking = (pEdict->v.flags & FL_DUCKING) == FL_DUCKING;
 
+   BotCheckWaterTime(pBot);
+
    pBot.b_low_health = BotLowHealth(pBot);
 
    BotUpdateHearingSensitivity(pBot);
@@ -2908,7 +2912,9 @@ static qboolean BotThinkHandleEnemy(bot_t &pBot)
    pBot.b_has_enough_ammo_for_good_weapon = !BotAllWeaponsRunningOutOfAmmo(pBot, TRUE);
    pBot.b_only_has_weak_weapons = BotHasOnlyWeakWeapons(pBot);
 
-   BotThinkHandleEnemy_FindAndAim(pBot);
+   // fighting would keep bot in water
+   if (!BotIsLeavingWater(pBot))
+      BotThinkHandleEnemy_FindAndAim(pBot);
 
    BotDetonateSatchel(pBot);
 
@@ -3050,7 +3056,7 @@ static void BotThinkAdjustSpeedForWaypoint(bot_t &pBot)
       if (waypoints[pBot.curr_waypoint_index].flags & W_FL_CROUCH)
       {
          // this might be duck-jump waypoint.. check if waypoint is at lower height than current bot origin
-         if(waypoints[pBot.curr_waypoint_index].origin.z < pEdict->v.origin.z)
+         if(pBot.b_in_water || waypoints[pBot.curr_waypoint_index].origin.z < pEdict->v.origin.z)
             pEdict->v.button |= IN_DUCK;  // duck down while moving forward
       }
 

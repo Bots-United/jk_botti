@@ -70,6 +70,7 @@ qboolean g_waypoint_updated = FALSE;
 qboolean g_waypoint_testing = FALSE;
 float f_path_time = 0.0;
 int g_lifts_added = 0;
+static qboolean g_water_routes_checked = FALSE;
 
 unsigned int route_num_waypoints;
 unsigned short *shortest_path = NULL;
@@ -226,6 +227,7 @@ void WaypointInit(void)
    block_list_endlist = 0;
 
    g_lifts_added = 0;
+   g_water_routes_checked = FALSE;
 }
 
 
@@ -490,7 +492,414 @@ void CollectMapSpawnItems(edict_t *pSpawn)
 
 
 //
-void WaypointAddSpawnObjects(void)
+// Swim search: connects water waypoints that have no route to land by flooding
+// the water with crouching hull until a well connected waypoint is found.
+//
+#define SWIM_GRID         16.0f
+#define SWIM_MAX_NODES    32768
+#define SWIM_HASH_SIZE    (SWIM_MAX_NODES * 2)
+#define SWIM_TARGET_RANGE 128.0f
+#define SWIM_MAX_ROUTE    64
+#define SWIM_BANK_HEIGHT  32.0f  // highest ledge above surface that can be climbed from water
+#define SWIM_SPACING      (REACHABLE_RANGE * 0.75f)
+
+typedef struct
+{
+   short x, y, z;
+   int parent;
+} swim_node_t;
+
+typedef struct
+{
+   swim_node_t *nodes;
+   int *hash;           // node index + 1, 0 = empty
+   int num_nodes;
+   Vector v_origin;     // position of node 0
+} swim_search_t;
+
+typedef struct
+{
+   Vector origin[SWIM_MAX_ROUTE];
+   int count;
+   int target;          // existing waypoint at the end of route
+   qboolean has_bank;   // last origin is on land next to water
+} swim_route_t;
+
+enum { ROUTE_UNKNOWN = 0, ROUTE_GOOD, ROUTE_TRAPPED };
+
+static unsigned char wpt_route_state[MAX_WAYPOINTS];
+static qboolean wpt_is_dry[MAX_WAYPOINTS];
+static int wpt_min_dry_count;
+
+
+static qboolean WaypointIsNavigable(int index)
+{
+   return !(waypoints[index].flags & (W_FL_DELETED | W_FL_AIMING));
+}
+
+
+// Follow paths from waypoint and mark visited. Returns number of dry waypoints found.
+static int WaypointVisitRoutes(int index, qboolean *visited)
+{
+   static short int queue[MAX_WAYPOINTS];
+   int head = 0, tail = 0, dry = 0;
+
+   memset(visited, 0, sizeof(qboolean) * MAX_WAYPOINTS);
+   visited[index] = TRUE;
+   queue[tail++] = index;
+
+   while (head < tail)
+   {
+      int current = queue[head++];
+      int path_index = -1;
+      int next;
+
+      dry += wpt_is_dry[current] ? 1 : 0;
+
+      while ((next = WaypointFindPath(path_index, current)) != -1)
+      {
+         if (next >= num_waypoints || visited[next] || !WaypointIsNavigable(next))
+            continue;
+
+         visited[next] = TRUE;
+         queue[tail++] = next;
+      }
+   }
+
+   return dry;
+}
+
+
+// Dry land on small disconnected ledge does not count as way out, so require
+// routes to reasonable part of the map.
+static qboolean WaypointHasRouteToLand(int index)
+{
+   static qboolean visited[MAX_WAYPOINTS];
+
+   if (wpt_route_state[index] == ROUTE_UNKNOWN)
+   {
+      qboolean good = WaypointVisitRoutes(index, visited) >= wpt_min_dry_count;
+
+      wpt_route_state[index] = good ? ROUTE_GOOD : ROUTE_TRAPPED;
+   }
+
+   return wpt_route_state[index] == ROUTE_GOOD;
+}
+
+
+static Vector SwimNodeOrigin(const swim_search_t &swim, int node)
+{
+   const swim_node_t &n = swim.nodes[node];
+
+   return swim.v_origin + Vector(n.x * SWIM_GRID, n.y * SWIM_GRID, n.z * SWIM_GRID);
+}
+
+
+// Returns FALSE if position is already known or search is full.
+static qboolean SwimAddNode(swim_search_t &swim, int x, int y, int z, int parent)
+{
+   unsigned int slot = ((unsigned int)x * 73856093u ^ (unsigned int)y * 19349663u ^ (unsigned int)z * 83492791u) % SWIM_HASH_SIZE;
+
+   while (swim.hash[slot] != 0)
+   {
+      const swim_node_t &n = swim.nodes[swim.hash[slot] - 1];
+
+      if (n.x == x && n.y == y && n.z == z)
+         return FALSE;
+
+      slot = (slot + 1) % SWIM_HASH_SIZE;
+   }
+
+   if (swim.num_nodes >= SWIM_MAX_NODES)
+      return FALSE;
+
+   swim_node_t &n = swim.nodes[swim.num_nodes++];
+   n.x = x;
+   n.y = y;
+   n.z = z;
+   n.parent = parent;
+   swim.hash[slot] = swim.num_nodes;
+
+   return TRUE;
+}
+
+
+static qboolean SwimHullClear(const Vector &v_src, const Vector &v_dest, int hull)
+{
+   TraceResult tr;
+
+   UTIL_TraceHull(v_src, v_dest, ignore_monsters, hull, NULL, &tr);
+
+   return !tr.fAllSolid && !tr.fStartSolid && tr.flFraction > 0.999999f;
+}
+
+
+static int SwimFindTarget(const Vector &v_src, int src_flags, float range)
+{
+   for (int i = 0; i < num_waypoints; i++)
+   {
+      if (!WaypointIsNavigable(i) || (waypoints[i].flags & W_FL_LIFT_END))
+         continue;
+
+      if ((waypoints[i].origin - v_src).Length() >= range || !WaypointHasRouteToLand(i))
+         continue;
+
+      if (WaypointReachable(v_src, waypoints[i].origin, src_flags | (waypoints[i].flags & W_FL_LADDER)))
+         return i;
+   }
+
+   return -1;
+}
+
+
+// Look for ledge that can be climbed from water surface at v_src.
+static int SwimFindBank(const Vector &v_src, Vector &v_bank)
+{
+   static const float dirs[8][2] = { {1,0}, {-1,0}, {0,1}, {0,-1}, {0.7f,0.7f}, {-0.7f,0.7f}, {0.7f,-0.7f}, {-0.7f,-0.7f} };
+   const float half_height = 18.0f;
+   Vector v_above = v_src + Vector(0, 0, SWIM_GRID + SWIM_BANK_HEIGHT + half_height);
+
+   if (!SwimHullClear(v_src, v_above, head_hull))
+      return -1;
+
+   for (int i = 0; i < 8; i++)
+   {
+      TraceResult tr;
+      Vector v_side = v_above + Vector(dirs[i][0], dirs[i][1], 0) * 48.0f;
+
+      if (!SwimHullClear(v_above, v_side, head_hull))
+         continue;
+
+      UTIL_TraceHull(v_side, v_side - Vector(0, 0, SWIM_BANK_HEIGHT + half_height * 2), ignore_monsters, head_hull, NULL, &tr);
+
+      if (tr.fAllSolid || tr.fStartSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z < 0.7f)
+         continue;
+
+      Vector v_feet = tr.vecEndPos - Vector(0, 0, half_height - 1);
+      if (POINT_CONTENTS(v_feet) != CONTENTS_EMPTY)
+         continue;
+
+      // waypoints are at origin of standing player when there is room to stand
+      v_bank = tr.vecEndPos;
+      if (SwimHullClear(v_bank, v_bank + Vector(0, 0, half_height * 2 + 1), head_hull))
+         v_bank.z += half_height;
+
+      int target = SwimFindTarget(v_bank, 0, REACHABLE_RANGE);
+      if (target != -1)
+         return target;
+   }
+
+   return -1;
+}
+
+
+// Reduce chain of search nodes to as few waypoints as possible.
+static qboolean SwimBuildRoute(const swim_search_t &swim, int last_node, swim_route_t &route)
+{
+   int *chain = (int *)malloc(sizeof(int) * swim.num_nodes);
+   int length = 0;
+   Vector v_bank = route.origin[0];
+   qboolean ok = TRUE;
+
+   if (!chain)
+      return FALSE;
+
+   for (int node = last_node; node != -1; node = swim.nodes[node].parent)
+      chain[length++] = node;
+
+   route.count = 0;
+
+   // chain is from the last node to the first
+   int current = length - 1;
+   while (current > 0)
+   {
+      Vector v_src = SwimNodeOrigin(swim, chain[current]);
+      int next = current - 1;
+
+      for (int i = current - 2; i >= 0; i--)
+      {
+         Vector v_dest = SwimNodeOrigin(swim, chain[i]);
+
+         if ((v_dest - v_src).Length() > SWIM_SPACING)
+            break;
+
+         if (SwimHullClear(v_src, v_dest, head_hull))
+            next = i;
+      }
+
+      if (route.count >= SWIM_MAX_ROUTE - 1)
+      {
+         ok = FALSE;
+         break;
+      }
+
+      route.origin[route.count++] = SwimNodeOrigin(swim, chain[next]);
+      current = next;
+   }
+
+   if (route.has_bank)
+      route.origin[route.count++] = v_bank;
+
+   free(chain);
+   return ok;
+}
+
+
+static qboolean SwimSearchRoute(swim_search_t &swim, int index, swim_route_t &route)
+{
+   static const int dirs[6][3] = { {1,0,0}, {-1,0,0}, {0,1,0}, {0,-1,0}, {0,0,1}, {0,0,-1} };
+
+   memset(swim.hash, 0, sizeof(int) * SWIM_HASH_SIZE);
+   swim.num_nodes = 0;
+   swim.v_origin = waypoints[index].origin;
+   SwimAddNode(swim, 0, 0, 0, -1);
+
+   for (int node = 0; node < swim.num_nodes; node++)
+   {
+      const swim_node_t current = swim.nodes[node];
+      Vector v_src = SwimNodeOrigin(swim, node);
+
+      route.has_bank = FALSE;
+      route.target = SwimFindTarget(v_src, 0, SWIM_TARGET_RANGE);
+
+      if (route.target == -1 && POINT_CONTENTS(v_src + Vector(0, 0, SWIM_GRID)) == CONTENTS_EMPTY)
+      {
+         route.target = SwimFindBank(v_src, route.origin[0]);
+         route.has_bank = (route.target != -1);
+      }
+
+      if (route.target != -1)
+         return SwimBuildRoute(swim, node, route);
+
+      for (int i = 0; i < 6; i++)
+      {
+         Vector v_dest = v_src + Vector(dirs[i][0], dirs[i][1], dirs[i][2]) * SWIM_GRID;
+
+         if (POINT_CONTENTS(v_dest) == CONTENTS_WATER && SwimHullClear(v_src, v_dest, head_hull))
+            SwimAddNode(swim, current.x + dirs[i][0], current.y + dirs[i][1], current.z + dirs[i][2], node);
+      }
+   }
+
+   return FALSE;
+}
+
+
+static int WaypointAddSwimRoute(int index, const swim_route_t &route)
+{
+   int previous = index;
+   int added = 0;
+
+   for (int i = 0; i < route.count; i++)
+   {
+      int current = WaypointFindFreeSlot();
+      if (current < 0)
+         return added;
+
+      memset(&waypoints[current], 0, sizeof(waypoints[current]));
+      waypoints[current].origin = route.origin[i];
+      wp_display_time[current] = 0.0;
+      paths[current].last_idx_used = 0;
+
+      if (!SwimHullClear(route.origin[i], route.origin[i] + Vector(0, 0, 1), human_hull))
+         waypoints[current].flags = W_FL_CROUCH;
+
+      if (current == num_waypoints)
+         num_waypoints++;
+
+      wpt_is_dry[current] = POINT_CONTENTS(waypoints[current].origin) != CONTENTS_WATER;
+
+      WaypointMakePathsWith(current);
+      WaypointAddPath(previous, current);
+
+      previous = current;
+      added++;
+   }
+
+   WaypointAddPath(previous, route.target);
+
+   return added;
+}
+
+
+static void WaypointConnectWater(void)
+{
+   static qboolean visited[MAX_WAYPOINTS];
+   static qboolean given_up[MAX_WAYPOINTS];
+   swim_search_t swim;
+   swim_route_t route;
+   int num_water = 0, num_dry = 0, added = 0, connected = 0, trapped = 0;
+   const int num_original = num_waypoints;
+
+   if (g_water_routes_checked || !g_auto_waypoint || !g_path_waypoint_enable)
+      return;
+
+   g_water_routes_checked = TRUE;
+
+   for (int i = 0; i < num_waypoints; i++)
+   {
+      wpt_is_dry[i] = FALSE;
+
+      if (!WaypointIsNavigable(i))
+         continue;
+
+      wpt_is_dry[i] = POINT_CONTENTS(waypoints[i].origin) != CONTENTS_WATER;
+
+      if (wpt_is_dry[i])
+         num_dry++;
+      else
+         num_water++;
+   }
+
+   if (num_water == 0 || num_dry == 0)
+      return;
+
+   wpt_min_dry_count = (num_dry + 9) / 10;
+   memset(wpt_route_state, ROUTE_UNKNOWN, sizeof(wpt_route_state));
+   memset(given_up, 0, sizeof(given_up));
+
+   swim.nodes = (swim_node_t *)malloc(sizeof(swim_node_t) * SWIM_MAX_NODES);
+   swim.hash = (int *)malloc(sizeof(int) * SWIM_HASH_SIZE);
+
+   for (int i = 0; i < num_original && swim.nodes && swim.hash; i++)
+   {
+      if (!WaypointIsNavigable(i) || wpt_is_dry[i] || WaypointHasRouteToLand(i))
+         continue;
+
+      trapped++;
+
+      if (given_up[i])
+         continue;
+
+      if (SwimSearchRoute(swim, i, route))
+      {
+         added += WaypointAddSwimRoute(i, route);
+         connected++;
+
+         memset(wpt_route_state, ROUTE_UNKNOWN, sizeof(wpt_route_state));
+         continue;
+      }
+
+      // waypoints reached from here are in the same closed pool
+      WaypointVisitRoutes(i, visited);
+      for (int j = 0; j < num_waypoints; j++)
+         given_up[j] |= visited[j];
+   }
+
+   free(swim.nodes);
+   free(swim.hash);
+
+   if (trapped)
+      UTIL_ConsolePrintf("Water waypoints without route to land: found %d, added %d waypoints for %d routes!\n", trapped, added, connected);
+
+   if (connected)
+   {
+      g_waypoint_updated = TRUE;
+      WaypointRouteInit(TRUE);
+   }
+}
+
+
+static void WaypointAddSpawnItems(void)
 {
    int index;
    int i,j;
@@ -572,6 +981,13 @@ void WaypointAddSpawnObjects(void)
 
       WaypointRouteInit(TRUE);
    }
+}
+
+
+void WaypointAddSpawnObjects(void)
+{
+   WaypointAddSpawnItems();
+   WaypointConnectWater();
 }
 
 
@@ -867,6 +1283,37 @@ int WaypointFindRandomGoal(int *out_indexes, int max_indexes, edict_t *pEntity, 
 
 
 // find the nearest waypoint to the source postition and return the index
+// find the waypoint on dry land that has the shortest route from src
+int WaypointFindNearestLand(int src)
+{
+   int min_index = -1;
+   float min_distance = WAYPOINT_MAX_DISTANCE;
+
+   for (int index = 0; index < num_waypoints; index++)
+   {
+      if (index == src || (waypoints[index].flags & (W_FL_DELETED | W_FL_AIMING | W_FL_LADDER | W_FL_LIFT_END)))
+         continue;
+
+      float distance = WaypointDistanceFromTo(src, index);
+      if (distance >= min_distance)
+         continue;
+
+      // need floor right below the waypoint and no water at feet level
+      TraceResult tr;
+      Vector v_feet = waypoints[index].origin - Vector(0, 0, 40);
+
+      UTIL_TraceMove(waypoints[index].origin, v_feet, ignore_monsters, NULL, &tr);
+      if (tr.flFraction >= 1.0f || POINT_CONTENTS(tr.vecEndPos + Vector(0, 0, 1)) != CONTENTS_EMPTY)
+         continue;
+
+      min_index = index;
+      min_distance = distance;
+   }
+
+   return min_index;
+}
+
+
 int WaypointFindRunawayPath(int runner, int enemy)
 {
    int index, max_index;
