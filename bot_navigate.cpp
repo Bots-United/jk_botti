@@ -318,7 +318,8 @@ static void BotEvaluateGoal( bot_t &pBot )
    edict_t *pEdict = pBot.pEdict;
 
    // we're dying!  Forget about our goal
-   if (pBot.waypoint_goal != -1 && pEdict->v.health <= 25 && pBot.wpt_goal_type != WPT_GOAL_HEALTH)
+   if (pBot.waypoint_goal != -1 && pEdict->v.health <= 25 && pBot.wpt_goal_type != WPT_GOAL_HEALTH &&
+       pBot.wpt_goal_type != WPT_GOAL_LEAVE_WATER)
    {
       //if(pBot.waypoint_goal != -1)
       //   UTIL_ConsolePrintf("[%s] Dying, forget goal: %d -> %d", pBot.name, pBot.waypoint_goal, -1);
@@ -742,6 +743,75 @@ static void BotFindWaypointGoal( bot_t &pBot )
 }
 
 
+// Is bot following route out of water?
+qboolean BotIsLeavingWater(const bot_t &pBot)
+{
+   return pBot.wpt_goal_type == WPT_GOAL_LEAVE_WATER && pBot.waypoint_goal != -1;
+}
+
+
+// Keep track of time spent in water and head to land after swimming too long.
+void BotCheckWaterTime(bot_t &pBot)
+{
+   if (pBot.b_in_water)
+   {
+      if (pBot.f_enter_water_time <= 0.0f)
+         pBot.f_enter_water_time = gpGlobals->time;
+
+      pBot.f_last_water_time = gpGlobals->time;
+   }
+   // bobbing at the surface or climbing ladder does not end the swim yet
+   else if (pBot.b_on_ground || (!pBot.b_on_ladder && pBot.f_last_water_time + 2.0f < gpGlobals->time))
+      pBot.f_enter_water_time = 0.0f;
+
+   float swim_time = (pBot.f_enter_water_time > 0.0f) ? gpGlobals->time - pBot.f_enter_water_time : 0.0f;
+
+   if (swim_time >= BOT_MAX_WATER_TIME + BOT_LEAVE_WATER_TIME)
+   {
+      // route did not work, behave normally for a while before next try
+      pBot.f_enter_water_time = gpGlobals->time;
+      swim_time = 0.0f;
+   }
+
+   if (swim_time < BOT_MAX_WATER_TIME)
+   {
+      if (BotIsLeavingWater(pBot))
+      {
+         pBot.waypoint_goal = -1;
+         pBot.wpt_goal_type = WPT_GOAL_NONE;
+         pBot.f_waypoint_goal_time = 0.0f;
+      }
+      return;
+   }
+
+   if (BotIsLeavingWater(pBot) || num_waypoints < 1)
+      return;
+
+   int src = pBot.curr_waypoint_index;
+   if (src == -1)
+      src = WaypointFindNearest(pBot.pEdict, REACHABLE_RANGE);
+   if (src == -1)
+      return;
+
+   int index = WaypointFindNearestLand(src);
+   if (index == -1)
+      return;
+
+   if (pBot.pBotEnemy != NULL)
+      BotRemoveEnemy(pBot, FALSE, "leave_water");
+
+   pBot.waypoint_goal = index;
+   pBot.wpt_goal_type = WPT_GOAL_LEAVE_WATER;
+   pBot.f_waypoint_goal_time = gpGlobals->time + 120.0f;
+   pBot.f_exit_water_time = 0.0f;
+   pBot.pBotPickupItem = NULL;
+   pBot.pTrackSoundEdict = NULL;
+   pBot.f_track_sound_time = -1;
+
+   BotTrace(pBot, "goal set: leave_water wpt=%d from=%d", index, src);
+}
+
+
 static qboolean BotHeadTowardWaypointFindInitial(bot_t &pBot)
 {
    edict_t *pEdict = pBot.pEdict;
@@ -825,6 +895,55 @@ static void BotHeadTowardWaypointTryLongjump(bot_t &pBot)
 }
 
 
+// Is bot swimming or jumping from water toward higher waypoint on land?
+static qboolean BotIsClimbingToLand(const bot_t &pBot)
+{
+   if (!BotIsLeavingWater(pBot) || pBot.b_on_ladder || pBot.b_on_ground || pBot.curr_waypoint_index == -1)
+      return FALSE;
+
+   const WAYPOINT &waypoint = waypoints[pBot.curr_waypoint_index];
+
+   return !(waypoint.flags & W_FL_LADDER) && waypoint.origin.z > pBot.pEdict->v.origin.z &&
+          POINT_CONTENTS(waypoint.origin) != CONTENTS_WATER;
+}
+
+
+// Climb over the edge of pool. Edge can be too high for standing hull, so duck in the air.
+static void BotClimbOutOfWater(bot_t &pBot)
+{
+   edict_t *pEdict = pBot.pEdict;
+
+   if (!BotIsClimbingToLand(pBot))
+      return;
+
+   // is there wall in front of bot?
+   TraceResult tr;
+   Vector v_src = pEdict->v.origin - Vector(0, 0, 16);
+   Vector v_forward = pBot.waypoint_origin - pEdict->v.origin;
+   v_forward.z = 0;
+
+   UTIL_TraceMove(v_src, v_src + v_forward.Normalize() * 32.0f, ignore_monsters, pEdict->v.pContainingEntity, &tr);
+   if (tr.flFraction < 1.0f)
+      pEdict->v.button |= pBot.b_in_water ? IN_JUMP : IN_DUCK;
+}
+
+
+// Swimming at full speed while turning makes bot circle around the waypoint.
+static void BotSlowDownInWaterTurn(bot_t &pBot)
+{
+   edict_t *pEdict = pBot.pEdict;
+
+   if (!BotIsLeavingWater(pBot) || !pBot.b_in_water || pBot.b_on_ladder)
+      return;
+
+   if (fabs(UTIL_WrapAngle(pEdict->v.ideal_yaw - pEdict->v.v_angle.y)) > 30.0f)
+   {
+      pBot.f_move_speed = 50.0f;
+      pBot.b_not_maxspeed = TRUE;
+   }
+}
+
+
 static qboolean BotHeadTowardWaypointCheckVisibility(bot_t &pBot)
 {
    edict_t *pEdict = pBot.pEdict;
@@ -834,6 +953,10 @@ static qboolean BotHeadTowardWaypointCheckVisibility(bot_t &pBot)
 
    // skip this part if bot is trying to get out of water...
    if (pBot.f_exit_water_time >= gpGlobals->time)
+      return TRUE;
+
+   // edge of the pool hides waypoint when bot is right below it
+   if (BotIsClimbingToLand(pBot) && (pBot.waypoint_origin - pEdict->v.origin).Make2D().Length() < 128.0f)
       return TRUE;
 
    // check if we can still see our target waypoint...
@@ -873,6 +996,13 @@ static qboolean BotHeadTowardWaypointCheckVisibility(bot_t &pBot)
    pBot.f_waypoint_time = gpGlobals->time;
 
    return TRUE;
+}
+
+
+static qboolean BotIsSwimmingToLadder(const bot_t &pBot)
+{
+   return pBot.b_in_water && !pBot.b_on_ladder && pBot.curr_waypoint_index != -1 &&
+          (waypoints[pBot.curr_waypoint_index].flags & W_FL_LADDER) != 0;
 }
 
 
@@ -919,8 +1049,14 @@ static qboolean BotHeadTowardWaypointCalcTouching(bot_t &pBot)
 
    qboolean touching = FALSE;
 
+   // ladder is easy to miss when swimming, so running past it is not enough
+   qboolean swim_to_ladder = BotIsSwimmingToLadder(pBot);
+
+   if (swim_to_ladder)
+      waypoint_distance = (pEdict->v.origin - pBot.waypoint_origin).Make2D().Length();
+
    // did the bot run past the waypoint? (prevent the loop-the-loop problem)
-   if ((pBot.prev_waypoint_distance > 1.0f) &&
+   if (!swim_to_ladder && !BotIsClimbingToLand(pBot) && (pBot.prev_waypoint_distance > 1.0f) &&
        (waypoint_distance > pBot.prev_waypoint_distance))
       touching = TRUE;
 
@@ -981,6 +1117,10 @@ static qboolean BotHeadTowardWaypointCheckUnderwaterExit(bot_t &pBot)
    if (!pBot.b_in_water)
       return FALSE;
 
+   // already following route out of water
+   if (BotIsLeavingWater(pBot))
+      return FALSE;
+
    Vector v_src, v_dest;
    TraceResult tr;
    int contents;
@@ -1027,7 +1167,7 @@ static qboolean BotHeadTowardWaypointFindNextRoute(bot_t &pBot, qboolean waypoin
    int i;
 
    // if the bot doesn't have a goal waypoint then pick one...
-   if ((pBot.waypoint_goal == -1 || pBot.pBotEnemy != NULL) &&
+   if ((pBot.waypoint_goal == -1 || (pBot.pBotEnemy != NULL && !BotIsLeavingWater(pBot))) &&
        (pBot.f_waypoint_goal_time < gpGlobals->time))
    {
       // tracking something, pick goal much more often
@@ -1150,7 +1290,8 @@ static void BotHeadTowardWaypoint_DetectLadder( bot_t &pBot )
 
    // check if the next waypoint is on a ladder AND
    // the bot it not currently on a ladder...
-   if ((waypoints[pBot.curr_waypoint_index].flags & W_FL_LADDER) && !pBot.b_on_ladder)
+   // (swimming bot can reach ladder from any height)
+   if ((waypoints[pBot.curr_waypoint_index].flags & W_FL_LADDER) && !pBot.b_on_ladder && !pBot.b_in_water)
    {
       // if it's origin is lower than the bot...
       if (waypoints[pBot.curr_waypoint_index].origin.z < pEdict->v.origin.z)
@@ -1251,6 +1392,10 @@ static void BotHeadTowardWaypoint_UpdateViewAngles( bot_t &pBot )
 
    Vector v_direction = pBot.waypoint_origin - pEdict->v.origin;
 
+   // get below (or above) the ladder waypoint first, otherwise bot surfaces next to the ladder
+   if (BotIsSwimmingToLadder(pBot) && v_direction.Make2D().Length() > 8.0f)
+      v_direction.z = 0;
+
    // narrow path: follow the path line (prev_wpt -> curr_wpt) instead of aiming directly
    if (pBot.b_narrow_path && !pBot.v_prev_waypoint_origin.is_zero_vector())
    {
@@ -1326,6 +1471,9 @@ qboolean BotHeadTowardWaypoint( bot_t &pBot )
    BotCheckNarrowPath(pBot);
 
    BotHeadTowardWaypoint_UpdateViewAngles(pBot);
+
+   BotClimbOutOfWater(pBot);
+   BotSlowDownInWaterTurn(pBot);
 
    return TRUE;
 }
@@ -1482,10 +1630,41 @@ static void BotOnLadderMove(bot_t &pBot, float moved_distance)
 }
 
 
+// Ladder can lead to narrow shaft above water, so line up with ladder before climbing.
+static qboolean BotOnLadderAlignInWater(bot_t &pBot)
+{
+   edict_t *pEdict = pBot.pEdict;
+
+   if (!pBot.b_in_water || pBot.curr_waypoint_index == -1 ||
+       !(waypoints[pBot.curr_waypoint_index].flags & W_FL_LADDER))
+      return FALSE;
+
+   Vector v_angles(0, pEdict->v.v_angle.y, 0);
+   Vector v_right = UTIL_AnglesToRight(v_angles);
+   float side = DotProduct(waypoints[pBot.curr_waypoint_index].origin - pEdict->v.origin, v_right);
+
+   if (fabs(side) <= 8.0f || fabs(side) > 64.0f)
+      return FALSE;
+
+   // already against the side wall?
+   TraceResult tr;
+   Vector v_side = pEdict->v.origin + v_right * ((side > 0.0f) ? 4.0f : -4.0f);
+
+   UTIL_TraceHull(pEdict->v.origin, v_side, ignore_monsters, pBot.b_ducking ? head_hull : human_hull, pEdict->v.pContainingEntity, &tr);
+   if (tr.flFraction < 1.0f)
+      return FALSE;
+
+   pEdict->v.button |= (side > 0.0f) ? IN_MOVERIGHT : IN_MOVELEFT;
+   return TRUE;
+}
+
+
 void BotOnLadder( bot_t &pBot, float moved_distance )
 {
    BotOnLadderFindWall(pBot);
-   BotOnLadderMove(pBot, moved_distance);
+
+   if (!BotOnLadderAlignInWater(pBot))
+      BotOnLadderMove(pBot, moved_distance);
 }
 
 

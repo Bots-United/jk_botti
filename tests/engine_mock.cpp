@@ -414,6 +414,9 @@ __attribute__((weak)) qboolean BotUpdateTrackSoundGoal(bot_t &pBot) { (void)pBot
 __attribute__((weak)) float BotChangeYaw(bot_t &pBot, float speed) { (void)pBot; (void)speed; return 0; }
 __attribute__((weak)) float BotChangePitch(bot_t &pBot, float speed) { (void)pBot; (void)speed; return 0; }
 __attribute__((weak)) qboolean BotHeadTowardWaypoint(bot_t &pBot) { (void)pBot; return FALSE; }
+__attribute__((weak)) qboolean BotIsLeavingWater(const bot_t &pBot) { (void)pBot; return FALSE; }
+__attribute__((weak)) void BotCheckWaterTime(bot_t &pBot) { (void)pBot; }
+__attribute__((weak)) int WaypointFindNearestLand(int src) { (void)src; return -1; }
 __attribute__((weak)) qboolean BotStuckInCorner(bot_t &pBot) { (void)pBot; return FALSE; }
 __attribute__((weak)) qboolean BotCantMoveForward(bot_t &pBot, TraceResult *tr) { (void)pBot; (void)tr; return FALSE; }
 __attribute__((weak)) qboolean BotCanJumpUp(bot_t &pBot, qboolean *bDuckJump) { (void)pBot; (void)bDuckJump; return FALSE; }

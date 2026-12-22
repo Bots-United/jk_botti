@@ -160,6 +160,8 @@ void BotClient_Valve_ScreenFade(void *p, int bot_index) { (void)p; (void)bot_ind
 // bot_navigate.cpp functions
 void BotOnLadder(bot_t &pBot, float moved_distance) { (void)pBot; (void)moved_distance; }
 void BotUnderWater(bot_t &pBot) { (void)pBot; }
+static qboolean mock_BotIsLeavingWater_ret = FALSE;
+qboolean BotIsLeavingWater(const bot_t &pBot) { (void)pBot; return mock_BotIsLeavingWater_ret; }
 void BotUseLift(bot_t &pBot, float moved_distance) { (void)pBot; (void)moved_distance; }
 void BotTurnAtWall(bot_t &pBot, TraceResult *tr, qboolean negative) { (void)pBot; (void)tr; (void)negative; }
 static int mock_BotRandomTurn_count = 0;
@@ -351,6 +353,7 @@ static void setup_engine_funcs(void)
    mock_random_long_ret = 0;
    mock_random_float_ret = 0.0f;
    mock_BotFindEnemy_count = 0;
+   mock_BotIsLeavingWater_ret = FALSE;
    mock_BotShootAtEnemy_count = 0;
 
    // Mark all potential player-slot edicts (1..32) as free so
@@ -5107,6 +5110,59 @@ static int test_BotThink_low_health_not_attacked_no_seek(void)
    return 0;
 }
 
+static int test_BotThink_leaving_water(void)
+{
+   TEST("BotThink: leaving water -> no enemy seek, no item search");
+   setup_engine_funcs();
+
+   edict_t *e = mock_alloc_edict();
+   bot_t bot;
+   setup_alive_bot(bot, e);
+
+   e->v.weapons = (1u << VALVE_WEAPON_SHOTGUN);
+   bot.m_rgAmmo[weapon_defs[VALVE_WEAPON_SHOTGUN].iAmmo1] = 50;
+   bot.pBotEnemy = NULL;
+   bot.f_find_item = 0;
+
+   mock_BotIsLeavingWater_ret = TRUE;
+   BotThink(bot);
+   ASSERT_INT(mock_BotFindEnemy_count, 0);
+   ASSERT_FLOAT(bot.f_find_item, 0.0f);
+
+   mock_BotIsLeavingWater_ret = FALSE;
+   BotThink(bot);
+   ASSERT_INT(mock_BotFindEnemy_count, 1);
+   ASSERT_TRUE(bot.f_find_item > 0.0f);
+   PASS();
+   return 0;
+}
+
+static int test_crouch_waypoint_in_water(void)
+{
+   TEST("BotThinkAdjustSpeedForWaypoint: crouch waypoint above -> duck only in water");
+   setup_engine_funcs();
+
+   edict_t *e = mock_alloc_edict();
+   bot_t bot;
+   setup_alive_bot(bot, e);
+
+   waypoints[0].origin = e->v.origin + Vector(50, 0, 50);
+   waypoints[0].flags = W_FL_CROUCH;
+   bot.curr_waypoint_index = 0;
+
+   e->v.button = 0;
+   bot.b_in_water = FALSE;
+   BotThinkAdjustSpeedForWaypoint(bot);
+   ASSERT_FALSE(e->v.button & IN_DUCK);
+   bot.b_in_water = TRUE;
+   BotThinkAdjustSpeedForWaypoint(bot);
+   ASSERT_TRUE(e->v.button & IN_DUCK);
+
+   waypoints[0].flags = 0;
+   PASS();
+   return 0;
+}
+
 static int test_BotThink_low_health_attacked_seeks(void)
 {
    TEST("BotThink: low health, recently attacked -> seeks enemy");
@@ -5635,6 +5691,8 @@ int main(void)
    // Phase 6b: f_last_time_attacked retreat logic
    fail |= test_BotThink_low_health_not_attacked_no_seek();
    fail |= test_BotThink_low_health_attacked_seeks();
+   fail |= test_BotThink_leaving_water();
+   fail |= test_crouch_waypoint_in_water();
 
    // Phase 6c: BotThink weak weapon behavior
    fail |= test_BotThink_weak_weapon_seeks();

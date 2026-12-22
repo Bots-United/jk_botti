@@ -4715,12 +4715,43 @@ static int test_swim_search_limits(void)
    return 0;
 }
 
+static int test_WaypointFindNearestLand(void)
+{
+   printf("WaypointFindNearestLand:\n");
+
+   setup_pool(tunnel_to_room, 4);
+   setup_waypoint(0, Vector(250, 0, -60), 0, 0);
+   setup_waypoint(1, Vector(700, 0, 44), 0, 0);          // land, far
+   setup_waypoint(2, Vector(500, 0, 44), 0, 0);          // land, near
+   setup_waypoint(3, Vector(250, 0, 20), 0, 0);          // above water
+   setup_waypoint(4, Vector(400, 0, 150), 0, 0);         // no floor below
+   setup_waypoint(5, Vector(350, 0, 44), W_FL_LADDER, 0);
+   setup_waypoint(6, Vector(250, 200, -60), 0, 0);       // in water
+   setup_route_matrix(7);
+   for (int i = 1; i < 7; i++)
+      shortest_path[i] = 100;
+
+   TEST("nearest waypoint with dry floor is selected");
+   shortest_path[1] = 500;
+   shortest_path[2] = 300;
+   ASSERT_INT(WaypointFindNearestLand(0), 2);
+   PASS();
+
+   TEST("no route to land");
+   shortest_path[1] = shortest_path[2] = WAYPOINT_UNREACHABLE;
+   ASSERT_INT(WaypointFindNearestLand(0), -1);
+   PASS();
+
+   return 0;
+}
+
 int main()
 {
    int rc = 0;
 
    rc |= test_WaypointConnectWater();
    rc |= test_swim_search_limits();
+   rc |= test_WaypointFindNearestLand();
 
    rc |= test_WaypointIsRouteValid();
    rc |= test_WaypointFree();

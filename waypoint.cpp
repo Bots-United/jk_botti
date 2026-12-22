@@ -1283,6 +1283,37 @@ int WaypointFindRandomGoal(int *out_indexes, int max_indexes, edict_t *pEntity, 
 
 
 // find the nearest waypoint to the source postition and return the index
+// find the waypoint on dry land that has the shortest route from src
+int WaypointFindNearestLand(int src)
+{
+   int min_index = -1;
+   float min_distance = WAYPOINT_MAX_DISTANCE;
+
+   for (int index = 0; index < num_waypoints; index++)
+   {
+      if (index == src || (waypoints[index].flags & (W_FL_DELETED | W_FL_AIMING | W_FL_LADDER | W_FL_LIFT_END)))
+         continue;
+
+      float distance = WaypointDistanceFromTo(src, index);
+      if (distance >= min_distance)
+         continue;
+
+      // need floor right below the waypoint and no water at feet level
+      TraceResult tr;
+      Vector v_feet = waypoints[index].origin - Vector(0, 0, 40);
+
+      UTIL_TraceMove(waypoints[index].origin, v_feet, ignore_monsters, NULL, &tr);
+      if (tr.flFraction >= 1.0f || POINT_CONTENTS(tr.vecEndPos + Vector(0, 0, 1)) != CONTENTS_EMPTY)
+         continue;
+
+      min_index = index;
+      min_distance = distance;
+   }
+
+   return min_index;
+}
+
+
 int WaypointFindRunawayPath(int runner, int enemy)
 {
    int index, max_index;
