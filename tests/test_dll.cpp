@@ -4,6 +4,7 @@
 // test_dll.cpp
 //
 
+#include <fcntl.h>
 #include <stdlib.h>
 #include <math.h>
 #include <string.h>
@@ -1867,6 +1868,35 @@ static int test_startframe_config_file_processing(void)
    return 0;
 }
 
+static int test_startframe_config_reopen_closes_previous(void)
+{
+   TEST("StartFrame: opening cfg closes previous cfg file");
+
+   reset_test_state();
+   extern qboolean need_to_open_cfg;
+   need_to_open_cfg = TRUE;
+   extern int min_bots;
+   extern int max_bots;
+   min_bots = -1;
+   max_bots = -1;
+   extern FILE *bot_cfg_fp;
+
+   gpGlobals->mapname = (string_t)(long)"testmap";
+   gpGlobals->time = 10.0;
+
+   bot_cfg_fp = fopen("/dev/null", "r");
+   ASSERT_PTR_NOT_NULL(bot_cfg_fp);
+   int fd = fileno(bot_cfg_fp);
+
+   api_table.pfnStartFrame();
+
+   ASSERT_PTR_NULL(bot_cfg_fp);
+   ASSERT_INT(fcntl(fd, F_GETFD), -1);
+
+   PASS();
+   return 0;
+}
+
 static int test_startframe_waypoint_addspawnobjects(void)
 {
    TEST("StartFrame: calls WaypointAddSpawnObjects");
@@ -2232,6 +2262,26 @@ static int test_meta_detach_forced_overrides(void)
 
    int ret = Meta_Detach(PT_ANYPAUSE, PNL_CMD_FORCED);
    ASSERT_INT(ret, TRUE);
+
+   PASS();
+   return 0;
+}
+
+static int test_meta_detach_closes_cfg_file(void)
+{
+   TEST("Meta_Detach: closes cfg file");
+
+   reset_test_state();
+   extern FILE *bot_cfg_fp;
+
+   bot_cfg_fp = fopen("/dev/null", "r");
+   ASSERT_PTR_NOT_NULL(bot_cfg_fp);
+   int fd = fileno(bot_cfg_fp);
+
+   Meta_Detach(PT_ANYTIME, PNL_COMMAND);
+
+   ASSERT_PTR_NULL(bot_cfg_fp);
+   ASSERT_INT(fcntl(fd, F_GETFD), -1);
 
    PASS();
    return 0;
@@ -2952,6 +3002,7 @@ int main(void)
    fail |= test_startframe_normal_with_bot();
    fail |= test_startframe_bot_think_time_not_reached();
    fail |= test_startframe_config_file_processing();
+   fail |= test_startframe_config_reopen_closes_previous();
    fail |= test_startframe_waypoint_addspawnobjects();
    fail |= test_startframe_sound_entity_think();
    fail |= test_startframe_num_bots_tracks_count();
@@ -2986,6 +3037,7 @@ int main(void)
    fail |= test_meta_detach_kicks_all_bots();
    fail |= test_meta_detach_too_early();
    fail |= test_meta_detach_forced_overrides();
+   fail |= test_meta_detach_closes_cfg_file();
    fail |= test_meta_detach_frees_resources();
 
    printf("\n%d/%d tests passed\n", tests_passed, tests_run);
