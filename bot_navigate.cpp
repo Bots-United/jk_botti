@@ -1027,6 +1027,10 @@ static qboolean BotHeadTowardWaypointCalcTouching(bot_t &pBot)
    if (waypoints[pBot.curr_waypoint_index].flags & W_FL_LADDER)
       min_distance = 20.0;
 
+   // get off the ladder before heading further
+   if (pBot.b_on_ladder)
+      min_distance = 20.0;
+
    // if this is a lift-start waypoint
    if (waypoints[pBot.curr_waypoint_index].flags & W_FL_LIFT_START)
       min_distance = 32.0;
@@ -1479,59 +1483,30 @@ qboolean BotHeadTowardWaypoint( bot_t &pBot )
 }
 
 
-static void BotOnLadderFindWall_InitializeAngles( edict_t *pEdict, int curr_waypoint_index, float *search_angles, float &search_dir, int &start_index )
+// Find ladder surface that bot is climbing, the same way as player movement code does.
+static qboolean BotOnLadderGetSurface(bot_t &pBot, Vector &v_normal, Vector &v_center)
 {
-   start_index = 0;
-   search_dir = RANDOM_LONG2(0, 1) ? 1.0f : -1.0f;
-   search_angles[0] = 0.0f;
+   edict_t *pEdict = pBot.pEdict;
+   edict_t *pLadder = NULL;
 
-   // add special case to angles, check towards next waypoint
-   if(curr_waypoint_index != -1)
+   while (!FNullEnt(pLadder = UTIL_FindEntityByClassname(pLadder, "func_ladder")))
    {
-      Vector v_dir = waypoints[curr_waypoint_index].origin - pEdict->v.origin;
-      Vector v_to_wp = UTIL_VecToAngles(v_dir);
+      if (pLadder->v.absmin.x > pEdict->v.absmax.x || pLadder->v.absmax.x < pEdict->v.absmin.x ||
+          pLadder->v.absmin.y > pEdict->v.absmax.y || pLadder->v.absmax.y < pEdict->v.absmin.y ||
+          pLadder->v.absmin.z > pEdict->v.absmax.z || pLadder->v.absmax.z < pEdict->v.absmin.z)
+         continue;
 
-      search_angles[0] = v_to_wp.y * search_dir;
-   }
+      TraceResult tr;
 
-   if(search_angles[0] == 0.0f)
-      start_index++;
-}
+      v_center = VecBModelOrigin(pLadder);
+      g_engfuncs.pfnTraceModel(pEdict->v.origin, v_center, point_hull, pLadder, &tr);
 
+      v_normal = tr.vecPlaneNormal;
+      v_normal.z = 0;
 
-static qboolean BotOnLadderFindWall_TryWallDirection( edict_t *pEdict, float angle )
-{
-   Vector v_src, v_dest, view_angles;
-   TraceResult tr;
-
-   view_angles.x = pEdict->v.v_angle.x;
-   view_angles.y = UTIL_WrapAngle(pEdict->v.v_angle.y + angle);
-   view_angles.z = 0;
-
-   v_src = pEdict->v.origin + pEdict->v.view_ofs;
-   v_dest = v_src + UTIL_AnglesToForward(view_angles) * 30;
-
-   UTIL_TraceMove( v_src, v_dest, dont_ignore_monsters,
-                   pEdict->v.pContainingEntity, &tr);
-
-   if (tr.flFraction < 1.0f)  // hit something?
-   {
-      //if (FIsClassname("func_wall", tr.pHit))
-      if (!FNullEnt(tr.pHit) && tr.pHit->v.solid == SOLID_BSP)
+      if (tr.flFraction < 1.0f && v_normal.Length() > 0.5f)
       {
-         // square up to the wall...
-         view_angles = UTIL_VecToAngles(tr.vecPlaneNormal);
-
-         // Normal comes OUT from wall, so flip it around...
-         view_angles.y += 180;
-
-         if (view_angles.y > 180)
-            view_angles.y -= 360;
-
-         pEdict->v.ideal_yaw = view_angles.y;
-
-         BotFixIdealYaw(pEdict);
-
+         v_normal = v_normal.Normalize();
          return TRUE;
       }
    }
@@ -1540,131 +1515,197 @@ static qboolean BotOnLadderFindWall_TryWallDirection( edict_t *pEdict, float ang
 }
 
 
-static void BotOnLadderFindWall(bot_t &pBot)
+static qboolean BotOnLadderIsBlocked(bot_t &pBot, float moved_distance)
 {
-   static float search_angles[] = { 0.0f, 0.0f, 90.0f, -90.0f, 45.0f, -45.0f, 60.0f, -30.0f, 30.0f, -60.0f, 10.0f, -10.0f, 20.0f, -20.0f, 40.0f, -40.0f, 50.0f, -50.0f, 70.0f, -70.0f, 80.0f, -80.0f, 9999.9f };
-   float search_dir;
-   int i;
-
-   edict_t *pEdict = pBot.pEdict;
-
-   // check if the bot has JUST touched this ladder...
-   if (pBot.ladder_dir != LADDER_UNKNOWN)
-      return;
-
-   BotOnLadderFindWall_InitializeAngles(pEdict, pBot.curr_waypoint_index, search_angles, search_dir, i);
-
-   // try to square up the bot on the ladder...
-   qboolean done = FALSE;
-
-   while ((!done) && (search_angles[i] <= 90.0f))
-   {
-      float angle = search_angles[i] * search_dir;
-
-      // try looking in one direction (forward + angle)
-      if (BotOnLadderFindWall_TryWallDirection(pEdict, angle))
-         done = TRUE;
-      // try looking in the other direction (forward - angle)
-      else if (BotOnLadderFindWall_TryWallDirection(pEdict, -angle))
-         done = TRUE;
-
-      i++;
-   }
-
-   if (!done)  // if didn't find a wall, just reset ideal_yaw...
-   {
-      BotTrace(pBot, "ladder: no wall found wpt=%d", pBot.curr_waypoint_index);
-
-      // set ideal_yaw to current yaw (so bot won't keep turning)
-      pEdict->v.ideal_yaw = pEdict->v.v_angle.y;
-
-      BotFixIdealYaw(pEdict);
-   }
+   return (moved_distance <= 1.0f) && (fabs(pBot.f_prev_speed) >= 1.0f);
 }
 
 
-static void BotOnLadderMove(bot_t &pBot, float moved_distance)
+// Where bot is heading, returns FALSE when bot does not have any target.
+static qboolean BotOnLadderGetTarget(bot_t &pBot, Vector &v_target, qboolean &on_ladder)
+{
+   if (pBot.pBotPickupItem != NULL)
+   {
+      // item is on the floor, use origin of bot standing next to it
+      v_target = UTIL_GetOrigin(pBot.pBotPickupItem) + Vector(0, 0, 36);
+      on_ladder = FALSE;
+      return TRUE;
+   }
+
+   if (pBot.curr_waypoint_index == -1)
+      return FALSE;
+
+   v_target = waypoints[pBot.curr_waypoint_index].origin;
+   on_ladder = (waypoints[pBot.curr_waypoint_index].flags & W_FL_LADDER) != 0;
+   return TRUE;
+}
+
+
+// Step off the ladder when target is beside it.
+static qboolean BotOnLadderLeave(bot_t &pBot, const Vector &v_normal, float moved_distance)
 {
    edict_t *pEdict = pBot.pEdict;
+   Vector v_target;
+   qboolean on_ladder;
 
-   // moves the bot up or down a ladder.  if the bot can't move
-   // (i.e. get's stuck with someone else on ladder), the bot will
-   // change directions and go the other way on the ladder.
+   if (!BotOnLadderGetTarget(pBot, v_target, on_ladder) || on_ladder ||
+       pBot.f_ladder_blocked_time > gpGlobals->time || BotOnLadderIsBlocked(pBot, moved_distance))
+      return FALSE;
 
-   if (pBot.ladder_dir == LADDER_UP)  // is the bot currently going up?
+   Vector v_dir = v_target - pEdict->v.origin;
+
+   // bot cannot step up from the ladder, but in water it can swim down
+   if (v_dir.z > 4.0f || (v_dir.z < -32.0f && !pBot.b_in_water))
+      return FALSE;
+
+   v_dir.z = 0;
+
+   pEdict->v.ideal_yaw = UTIL_VecToAngles(v_dir).y;
+   BotFixIdealYaw(pEdict);
+   pEdict->v.idealpitch = 0;
+   pEdict->v.v_angle.x = 0;
+
+   if (DotProduct(v_dir, v_normal) > 16.0f)
+      pEdict->v.button |= IN_JUMP;
+   else
+      pEdict->v.button |= IN_FORWARD;
+
+   return TRUE;
+}
+
+
+// Openings are centered on ladders, bot hanging at the side gets caught by the edges.
+static void BotOnLadderAlign(bot_t &pBot, const Vector &v_normal, const Vector &v_center)
+{
+   edict_t *pEdict = pBot.pEdict;
+   Vector v_right = UTIL_AnglesToRight(Vector(0, pEdict->v.v_angle.y, 0));
+   Vector v_side = v_center - pEdict->v.origin;
+
+   v_side.z = 0;
+   v_side = v_side - v_normal * DotProduct(v_side, v_normal);
+
+   float side = DotProduct(v_side, v_right);
+
+   if (side > 8.0f)
+      pEdict->v.button |= IN_MOVERIGHT;
+   else if (side < -8.0f)
+      pEdict->v.button |= IN_MOVELEFT;
+}
+
+
+static void BotOnLadderMove(bot_t &pBot, const Vector &v_normal, const Vector &v_center, float moved_distance)
+{
+   edict_t *pEdict = pBot.pEdict;
+   Vector v_target;
+   qboolean on_ladder;
+
+   if (pBot.f_ladder_blocked_time <= gpGlobals->time && BotOnLadderGetTarget(pBot, v_target, on_ladder))
    {
-      pEdict->v.v_angle.x = -60;  // look upwards
+      float height = v_target.z - pEdict->v.origin.z;
 
-      // check if the bot hasn't moved much since the last location...
-      if ((moved_distance <= 1) && (pBot.f_prev_speed >= 1.0))
-      {
-         // the bot must be stuck, change directions...
-
-         pEdict->v.v_angle.x = 60;  // look downwards
-         pBot.ladder_dir = LADDER_DOWN;
-         BotTrace(pBot, "ladder: stuck, up->down wpt=%d", pBot.curr_waypoint_index);
-      }
-   }
-   else if (pBot.ladder_dir == LADDER_DOWN)  // is the bot currently going down?
-   {
-      pEdict->v.v_angle.x = 60;  // look downwards
-
-      // check if the bot hasn't moved much since the last location...
-      if ((moved_distance <= 1) && (pBot.f_prev_speed >= 1.0))
-      {
-         // the bot must be stuck, change directions...
-
-         pEdict->v.v_angle.x = -60;  // look upwards
+      if (height > 8.0f)
          pBot.ladder_dir = LADDER_UP;
-         BotTrace(pBot, "ladder: stuck, down->up wpt=%d", pBot.curr_waypoint_index);
-      }
+      else if (height < -8.0f)
+         pBot.ladder_dir = LADDER_DOWN;
    }
-   else  // the bot hasn't picked a direction yet, try going up...
-   {
-      pEdict->v.v_angle.x = -60;  // look upwards
+
+   // the bot hasn't picked a direction yet, try going up...
+   if (pBot.ladder_dir == LADDER_UNKNOWN)
       pBot.ladder_dir = LADDER_UP;
+   // if the bot can't move (i.e. get's stuck with someone else on ladder),
+   // the bot will change directions and go the other way for a while.
+   else if (BotOnLadderIsBlocked(pBot, moved_distance))
+   {
+      BotTrace(pBot, "ladder: stuck, %s wpt=%d", (pBot.ladder_dir == LADDER_UP) ? "up->down" : "down->up",
+         pBot.curr_waypoint_index);
+
+      pBot.ladder_dir = (pBot.ladder_dir == LADDER_UP) ? LADDER_DOWN : LADDER_UP;
+      pBot.f_ladder_blocked_time = gpGlobals->time + RANDOM_FLOAT2(0.5, 1.5);
    }
+
+   pEdict->v.v_angle.x = (pBot.ladder_dir == LADDER_UP) ? -60 : 60;
+   pEdict->v.idealpitch = pEdict->v.v_angle.x;
+
+   // facing away from the ladder is faster way down and gets bot off the ladder at the bottom
+   if (!v_normal.is_zero_vector())
+   {
+      pEdict->v.ideal_yaw = UTIL_VecToAngles((pBot.ladder_dir == LADDER_UP) ? -v_normal : v_normal).y;
+      BotFixIdealYaw(pEdict);
+
+      BotOnLadderAlign(pBot, v_normal, v_center);
+   }
+   else
+      pEdict->v.ideal_yaw = pEdict->v.v_angle.y;
 
    // move forward (i.e. in the direction the bot is looking, up or down)
    pEdict->v.button |= IN_FORWARD;
 }
 
 
-// Ladder can lead to narrow shaft above water, so line up with ladder before climbing.
-static qboolean BotOnLadderAlignInWater(bot_t &pBot)
+// Bot can keep moving on ladder without getting anywhere.
+static qboolean BotOnLadderHasProgress(bot_t &pBot)
 {
-   edict_t *pEdict = pBot.pEdict;
+   float height = pBot.pEdict->v.origin.z;
 
-   if (!pBot.b_in_water || pBot.curr_waypoint_index == -1 ||
-       !(waypoints[pBot.curr_waypoint_index].flags & W_FL_LADDER))
-      return FALSE;
+   if (fabs(height - pBot.f_ladder_progress_height) > 64.0f)
+   {
+      pBot.f_ladder_progress_height = height;
+      pBot.f_ladder_progress_time = gpGlobals->time;
+   }
 
-   Vector v_angles(0, pEdict->v.v_angle.y, 0);
-   Vector v_right = UTIL_AnglesToRight(v_angles);
-   float side = DotProduct(waypoints[pBot.curr_waypoint_index].origin - pEdict->v.origin, v_right);
-
-   if (fabs(side) <= 8.0f || fabs(side) > 64.0f)
-      return FALSE;
-
-   // already against the side wall?
-   TraceResult tr;
-   Vector v_side = pEdict->v.origin + v_right * ((side > 0.0f) ? 4.0f : -4.0f);
-
-   UTIL_TraceHull(pEdict->v.origin, v_side, ignore_monsters, pBot.b_ducking ? head_hull : human_hull, pEdict->v.pContainingEntity, &tr);
-   if (tr.flFraction < 1.0f)
-      return FALSE;
-
-   pEdict->v.button |= (side > 0.0f) ? IN_MOVERIGHT : IN_MOVELEFT;
-   return TRUE;
+   return pBot.f_ladder_progress_time + 4.0f > gpGlobals->time;
 }
 
 
 void BotOnLadder( bot_t &pBot, float moved_distance )
 {
-   BotOnLadderFindWall(pBot);
+   edict_t *pEdict = pBot.pEdict;
+   Vector v_normal(0, 0, 0), v_center(0, 0, 0);
 
-   if (!BotOnLadderAlignInWater(pBot))
-      BotOnLadderMove(pBot, moved_distance);
+   // check if bot JUST got on the ladder...
+   if (pBot.f_end_use_ladder_time + 1.0f < gpGlobals->time)
+   {
+      BotTrace(pBot, "ladder: enter wpt=%d p=%.0f,%.0f,%.0f", pBot.curr_waypoint_index,
+         pEdict->v.origin.x, pEdict->v.origin.y, pEdict->v.origin.z);
+      pBot.f_ladder_progress_height = pEdict->v.origin.z;
+      pBot.f_ladder_progress_time = gpGlobals->time;
+   }
+
+   pBot.f_end_use_ladder_time = gpGlobals->time;
+   pBot.f_dont_avoid_wall_time = gpGlobals->time + 2.0f;
+
+   if (!BotOnLadderHasProgress(pBot))
+   {
+      BotTrace(pBot, "ladder: no progress, jump off wpt=%d p=%.0f,%.0f,%.0f", pBot.curr_waypoint_index,
+         pEdict->v.origin.x, pEdict->v.origin.y, pEdict->v.origin.z);
+      pBot.f_ladder_progress_time = gpGlobals->time;
+      pBot.f_find_item = gpGlobals->time + 2.0f;
+      pBot.pBotPickupItem = NULL;
+      pBot.curr_waypoint_index = -1;
+      pBot.waypoint_goal = -1;
+      pEdict->v.button |= IN_JUMP;
+      return;
+   }
+
+   if (!BotOnLadderGetSurface(pBot, v_normal, v_center))
+      v_normal = Vector(0, 0, 0);
+
+   if (!BotOnLadderLeave(pBot, v_normal, moved_distance))
+      BotOnLadderMove(pBot, v_normal, v_center, moved_distance);
+}
+
+
+void BotOffLadder( bot_t &pBot )
+{
+   // only when bot just got off the ladder
+   if (pBot.f_end_use_ladder_time + 1.0f <= gpGlobals->time)
+      return;
+
+   if (pBot.ladder_dir != LADDER_UNKNOWN)
+      BotTrace(pBot, "ladder: leave wpt=%d p=%.0f,%.0f,%.0f", pBot.curr_waypoint_index,
+         pBot.pEdict->v.origin.x, pBot.pEdict->v.origin.y, pBot.pEdict->v.origin.z);
+
+   pBot.ladder_dir = LADDER_UNKNOWN;
 }
 
 

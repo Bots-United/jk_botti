@@ -1911,56 +1911,9 @@ static int test_get_sound_waypoint_valid(void)
 // 16. BotOnLadder tests
 // ============================================================
 
-static void trace_ladder_wall(const float *v1, const float *v2,
-                              int fNoMonsters, int hullNumber,
-                              edict_t *pentToSkip, TraceResult *ptr)
-{
-   (void)fNoMonsters; (void)hullNumber; (void)pentToSkip;
-   // Simulate hitting a BSP wall
-   ptr->flFraction = 0.5f;
-   ptr->pHit = &mock_edicts[2]; // use edict 2 as wall
-   mock_edicts[2].v.solid = SOLID_BSP;
-   ptr->vecEndPos[0] = (v1[0] + v2[0]) / 2;
-   ptr->vecEndPos[1] = (v1[1] + v2[1]) / 2;
-   ptr->vecEndPos[2] = (v1[2] + v2[2]) / 2;
-   // Normal facing -X (towards the bot)
-   ptr->vecPlaneNormal[0] = -1;
-   ptr->vecPlaneNormal[1] = 0;
-   ptr->vecPlaneNormal[2] = 0;
-}
-
-static int test_on_ladder_unknown_finds_wall(void)
-{
-   TEST("BotOnLadder: LADDER_UNKNOWN finds wall -> squares up");
-   mock_reset();
-   reset_navigate_mocks();
-
-   edict_t *pEdict = mock_alloc_edict();
-   bot_t bot;
-   setup_bot_for_test(bot, pEdict);
-   bot.ladder_dir = LADDER_UNKNOWN;
-   pEdict->v.v_angle.y = 0.0f;
-
-   // Allocate edict 2 for the wall
-   mock_alloc_edict(); // edict 1 = pEdict, edict 2 = wall
-   mock_edicts[2].v.solid = SOLID_BSP;
-
-   mock_trace_hull_fn = trace_ladder_wall;
-
-   BotOnLadder(bot, 0.0f);
-
-   // After finding wall, bot should set ladder_dir to LADDER_UP
-   ASSERT_INT(bot.ladder_dir, LADDER_UP);
-   // ideal_yaw should be set facing the wall (normal is -1,0,0 -> facing +X, angle ~180)
-   // The wall normal points towards bot, so flip 180 -> bot faces wall
-   ASSERT_TRUE(fabs(pEdict->v.v_angle.x - (-60.0f)) < 0.01f); // looking up
-   PASS();
-   return 0;
-}
-
 static int test_on_ladder_unknown_no_wall(void)
 {
-   TEST("BotOnLadder: LADDER_UNKNOWN no wall -> current yaw");
+   TEST("BotOnLadder: no ladder surface -> climb with current yaw");
    mock_reset();
    reset_navigate_mocks();
 
@@ -3676,89 +3629,6 @@ static int test_head_toward_enemy_goal_time(void)
 // ============================================================
 // 27. Additional BotOnLadder tests
 // ============================================================
-
-static int test_on_ladder_waypoint_directed(void)
-{
-   TEST("BotOnLadder: waypoint -> searches toward wp first");
-   mock_reset();
-   reset_navigate_mocks();
-
-   edict_t *pEdict = mock_alloc_edict();
-   bot_t bot;
-   setup_bot_for_test(bot, pEdict);
-   bot.ladder_dir = LADDER_UNKNOWN;
-   pEdict->v.v_angle.y = 0.0f;
-   bot.curr_waypoint_index = 0;
-
-   // Waypoint directly ahead
-   setup_waypoint(0, Vector(100, 0, 0));
-
-   // Wall hit used for squaring up
-   mock_alloc_edict(); // edict 2 for wall
-   mock_edicts[2].v.solid = SOLID_BSP;
-   mock_trace_hull_fn = trace_ladder_wall;
-
-   BotOnLadder(bot, 0.0f);
-
-   // Should use waypoint-directed angle for first search
-   ASSERT_INT(bot.ladder_dir, LADDER_UP);
-   PASS();
-   return 0;
-}
-
-static int test_on_ladder_second_wall_direction(void)
-{
-   TEST("BotOnLadder: first dir clear, second dir hits wall");
-   mock_reset();
-   reset_navigate_mocks();
-
-   edict_t *pEdict = mock_alloc_edict();
-   bot_t bot;
-   setup_bot_for_test(bot, pEdict);
-   bot.ladder_dir = LADDER_UNKNOWN;
-   pEdict->v.v_angle.y = 0.0f;
-
-   // Alloc edict 2 for the wall
-   mock_alloc_edict();
-   mock_edicts[2].v.solid = SOLID_BSP;
-
-   // First direction (forward): clear
-   // Second direction (forward - angle): hits wall
-   static int ladder_trace_call;
-   ladder_trace_call = 0;
-   mock_trace_hull_fn = [](const float *v1, const float *v2,
-                           int fNoMonsters, int hullNumber,
-                           edict_t *pentToSkip, TraceResult *ptr) {
-      (void)fNoMonsters; (void)hullNumber; (void)pentToSkip;
-      int call = ladder_trace_call++;
-      if (call % 2 == 0) // first direction: clear
-      {
-         ptr->flFraction = 1.0f;
-         ptr->pHit = NULL;
-         ptr->vecEndPos[0] = v2[0];
-         ptr->vecEndPos[1] = v2[1];
-         ptr->vecEndPos[2] = v2[2];
-      }
-      else // second direction: hit BSP wall
-      {
-         ptr->flFraction = 0.5f;
-         ptr->pHit = &mock_edicts[2];
-         mock_edicts[2].v.solid = SOLID_BSP;
-         ptr->vecEndPos[0] = (v1[0] + v2[0]) / 2;
-         ptr->vecEndPos[1] = (v1[1] + v2[1]) / 2;
-         ptr->vecEndPos[2] = (v1[2] + v2[2]) / 2;
-         ptr->vecPlaneNormal[0] = -1;
-         ptr->vecPlaneNormal[1] = 0;
-         ptr->vecPlaneNormal[2] = 0;
-      }
-   };
-
-   BotOnLadder(bot, 0.0f);
-
-   ASSERT_INT(bot.ladder_dir, LADDER_UP);
-   PASS();
-   return 0;
-}
 
 // ============================================================
 // 28. Additional BotUseLift tests
@@ -5564,48 +5434,251 @@ static int test_swim_to_ladder(void)
    return 0;
 }
 
-static int test_ladder_align_in_water(void)
+static edict_t *climbed_ladder;
+
+// bot at climbing position on ladder that is ahead in +X direction
+static edict_t *setup_climbing_bot(bot_t &bot, int ladder_dir)
+{
+   mock_reset();
+   reset_navigate_mocks();
+   mock_trace_hull_fn = trace_all_clear;
+   gpGlobals->time = 100.0f;
+
+   edict_t *pEdict = mock_alloc_edict();
+   setup_bot_for_test(bot, pEdict);
+   pEdict->v.absmin = Vector(-17, -17, -37);
+   pEdict->v.absmax = Vector(17, 17, 37);
+   bot.b_on_ladder = TRUE;
+   bot.ladder_dir = ladder_dir;
+   bot.f_prev_speed = 150.0f;
+   bot.curr_waypoint_index = 0;
+   setup_waypoint(0, Vector(0, 0, (ladder_dir == LADDER_DOWN) ? -300 : 300), W_FL_LADDER);
+
+   climbed_ladder = mock_alloc_ladder(Vector(16, -16, -500), Vector(20, 16, 500));
+   return pEdict;
+}
+
+static int test_ladder_surface(void)
 {
    bot_t bot;
    edict_t *pEdict;
 
-   TEST("ladder in water: move sideways to line up");
-   pEdict = setup_swimming_bot(bot);
-   setup_waypoint(2, Vector(16, -30, 60), W_FL_LADDER);
-   bot.curr_waypoint_index = 2;
-   bot.b_on_ladder = TRUE;
-   bot.ladder_dir = LADDER_UP;
+   TEST("ladder: face the ladder going up, face away going down");
+   pEdict = setup_climbing_bot(bot, LADDER_UP);
    BotOnLadder(bot, 10.0f);
-   ASSERT_INT(pEdict->v.button, IN_MOVERIGHT);
-   pEdict->v.button = 0;
-   waypoints[2].origin.y = 30;
+   ASSERT_FLOAT_NEAR(pEdict->v.ideal_yaw, 0.0f, 0.01f);
+   ASSERT_FLOAT_NEAR(pEdict->v.v_angle.x, -60.0f, 0.01f);
+   ASSERT_FLOAT_NEAR(pEdict->v.idealpitch, -60.0f, 0.01f);
+   ASSERT_INT(pEdict->v.button, IN_FORWARD);
+   pEdict = setup_climbing_bot(bot, LADDER_DOWN);
    BotOnLadder(bot, 10.0f);
-   ASSERT_INT(pEdict->v.button, IN_MOVELEFT);
+   ASSERT_FLOAT_NEAR(fabs(pEdict->v.ideal_yaw), 180.0f, 0.01f);
+   ASSERT_FLOAT_NEAR(pEdict->v.v_angle.x, 60.0f, 0.01f);
+   ASSERT_INT(pEdict->v.button, IN_FORWARD);
    PASS();
 
-   TEST("ladder in water: climb when side is blocked");
-   pEdict->v.button = 0;
-   mock_trace_hull_fn = [](const float *v1, const float *v2, int fNoMonsters, int hullNumber,
-                           edict_t *pentToSkip, TraceResult *ptr)
+   TEST("ladder: ladders that bot does not touch are ignored");
    {
-      trace_all_clear(v1, v2, fNoMonsters, hullNumber, pentToSkip, ptr);
-      ptr->flFraction = 0.0f;
-   };
-   BotOnLadder(bot, 10.0f);
-   ASSERT_INT(pEdict->v.button, IN_FORWARD);
+      static const float offsets[6][3] = { {100,0,0}, {-100,0,0}, {0,100,0}, {0,-100,0}, {0,0,1100}, {0,0,-1100} };
+
+      for (int i = 0; i < 6; i++)
+      {
+         Vector v_normal, v_center;
+
+         setup_climbing_bot(bot, LADDER_UP);
+         Vector v_offset(offsets[i][0], offsets[i][1], offsets[i][2]);
+
+         ASSERT_TRUE(BotOnLadderGetSurface(bot, v_normal, v_center));
+         climbed_ladder->v.absmin = climbed_ladder->v.absmin + v_offset;
+         climbed_ladder->v.absmax = climbed_ladder->v.absmax + v_offset;
+         ASSERT_FALSE(BotOnLadderGetSurface(bot, v_normal, v_center));
+      }
+   }
    PASS();
 
-   TEST("ladder: climb when lined up or out of water");
-   mock_trace_hull_fn = trace_all_clear;
+   TEST("ladder: slide towards center of the ladder");
+   pEdict = setup_climbing_bot(bot, LADDER_UP);
+   pEdict->v.origin.y = 14;
+   BotOnLadder(bot, 10.0f);
+   ASSERT_INT(pEdict->v.button, IN_FORWARD | IN_MOVERIGHT);
    pEdict->v.button = 0;
-   waypoints[2].origin.y = 4;
+   pEdict->v.origin.y = -14;
+   BotOnLadder(bot, 10.0f);
+   ASSERT_INT(pEdict->v.button, IN_FORWARD | IN_MOVELEFT);
+   PASS();
+
+   return 0;
+}
+
+static int test_ladder_direction(void)
+{
+   bot_t bot;
+
+   TEST("ladder: direction follows the next waypoint");
+   setup_climbing_bot(bot, LADDER_UP);
+   waypoints[0].origin.z = -100;
+   BotOnLadder(bot, 10.0f);
+   ASSERT_INT(bot.ladder_dir, LADDER_DOWN);
+   waypoints[0].origin.z = 100;
+   BotOnLadder(bot, 10.0f);
+   ASSERT_INT(bot.ladder_dir, LADDER_UP);
+   waypoints[0].origin.z = -4;
+   BotOnLadder(bot, 10.0f);
+   ASSERT_INT(bot.ladder_dir, LADDER_UP);
+   PASS();
+
+   TEST("ladder: blocked bot backs off for a while, also with negative speed");
+   setup_climbing_bot(bot, LADDER_UP);
+   bot.f_prev_speed = -150.0f;
+   BotOnLadder(bot, 0.0f);
+   ASSERT_INT(bot.ladder_dir, LADDER_DOWN);
+   bot.f_prev_speed = 150.0f;
+   gpGlobals->time += 0.2f;
+   BotOnLadder(bot, 10.0f);
+   ASSERT_INT(bot.ladder_dir, LADDER_DOWN);
+   gpGlobals->time += 2.0f;
+   BotOnLadder(bot, 10.0f);
+   ASSERT_INT(bot.ladder_dir, LADDER_UP);
+   PASS();
+
+   return 0;
+}
+
+static int test_ladder_state(void)
+{
+   bot_t bot;
+   edict_t *pEdict;
+
+   TEST("ladder: jump off when bot does not get anywhere");
+   pEdict = setup_climbing_bot(bot, LADDER_UP);
+   bot.waypoint_goal = 0;
+   for (int i = 0; i < 8; i++)
+   {
+      BotOnLadder(bot, 10.0f);
+      ASSERT_FALSE(pEdict->v.button & IN_JUMP);
+      pEdict->v.origin.z = (i & 1) ? 0 : 20;
+      gpGlobals->time += 0.5f;
+   }
+   BotOnLadder(bot, 10.0f);
+   ASSERT_TRUE(pEdict->v.button & IN_JUMP);
+   ASSERT_INT(bot.curr_waypoint_index, -1);
+   ASSERT_INT(bot.waypoint_goal, -1);
+   PASS();
+
+   TEST("ladder: long climb is progress");
+   pEdict = setup_climbing_bot(bot, LADDER_UP);
+   waypoints[0].origin.z = 3000;
+   for (int i = 0; i < 20; i++)
+   {
+      BotOnLadder(bot, 10.0f);
+      ASSERT_INT(pEdict->v.button, IN_FORWARD);
+      pEdict->v.origin.z += 40;
+      gpGlobals->time += 0.5f;
+   }
+   PASS();
+
+   TEST("ladder: direction is forgotten only just after leaving");
+   setup_climbing_bot(bot, LADDER_UP);
+   BotOnLadder(bot, 10.0f);
+   ASSERT_TRUE(bot.f_dont_avoid_wall_time > gpGlobals->time);
+   gpGlobals->time += 0.1f;
+   BotOffLadder(bot);
+   ASSERT_INT(bot.ladder_dir, LADDER_UNKNOWN);
+   gpGlobals->time += 5.0f;
+   bot.ladder_dir = LADDER_DOWN;
+   BotOffLadder(bot);
+   ASSERT_INT(bot.ladder_dir, LADDER_DOWN);
+   PASS();
+
+   return 0;
+}
+
+static int test_ladder_leave(void)
+{
+   bot_t bot;
+   edict_t *pEdict;
+
+   TEST("ladder: walk off to waypoint beside or behind the ladder");
+   pEdict = setup_climbing_bot(bot, LADDER_UP);
+   setup_waypoint(0, Vector(0, 80, 0));
    BotOnLadder(bot, 10.0f);
    ASSERT_INT(pEdict->v.button, IN_FORWARD);
-   pEdict->v.button = 0;
-   waypoints[2].origin.y = 30;
-   bot.b_in_water = FALSE;
+   ASSERT_FLOAT_NEAR(pEdict->v.ideal_yaw, 90.0f, 0.01f);
+   ASSERT_FLOAT_NEAR(pEdict->v.v_angle.x, 0.0f, 0.01f);
+   PASS();
+
+   TEST("ladder: jump off to waypoint in front of the ladder");
+   pEdict = setup_climbing_bot(bot, LADDER_UP);
+   setup_waypoint(0, Vector(-80, 0, 0));
+   BotOnLadder(bot, 10.0f);
+   ASSERT_INT(pEdict->v.button, IN_JUMP);
+   PASS();
+
+   TEST("ladder: climb to the height of waypoint first");
+   pEdict = setup_climbing_bot(bot, LADDER_UP);
+   setup_waypoint(0, Vector(-80, 0, 40));
    BotOnLadder(bot, 10.0f);
    ASSERT_INT(pEdict->v.button, IN_FORWARD);
+   ASSERT_INT(bot.ladder_dir, LADDER_UP);
+   waypoints[0].origin.z = -100;
+   BotOnLadder(bot, 10.0f);
+   ASSERT_INT(pEdict->v.button, IN_FORWARD);
+   ASSERT_INT(bot.ladder_dir, LADDER_DOWN);
+   PASS();
+
+   TEST("ladder: item to pick up is the target instead of old waypoint");
+   {
+      pEdict = setup_climbing_bot(bot, LADDER_UP);
+      edict_t *pItem = mock_alloc_edict();
+      pItem->v.origin = Vector(-80, 0, -200);
+      bot.pBotPickupItem = pItem;
+      BotOnLadder(bot, 10.0f);
+      ASSERT_INT(bot.ladder_dir, LADDER_DOWN);
+      pItem->v.origin.z = -36;
+      pEdict->v.button = 0;
+      BotOnLadder(bot, 10.0f);
+      ASSERT_INT(pEdict->v.button, IN_JUMP);
+   }
+   PASS();
+
+   TEST("ladder: top face of the ladder is not a climbable surface");
+   {
+      Vector v_normal, v_center;
+      pEdict = setup_climbing_bot(bot, LADDER_DOWN);
+      climbed_ladder->v.absmin = Vector(-4, -4, -500);
+      climbed_ladder->v.absmax = Vector(4, 4, -36);
+      ASSERT_FALSE(BotOnLadderGetSurface(bot, v_normal, v_center));
+      pEdict->v.v_angle.y = 45.0f;
+      BotOnLadder(bot, 10.0f);
+      ASSERT_FLOAT_NEAR(pEdict->v.ideal_yaw, 45.0f, 0.01f);
+   }
+   PASS();
+
+   TEST("ladder: in water leave also when waypoint is below");
+   pEdict = setup_climbing_bot(bot, LADDER_DOWN);
+   setup_waypoint(0, Vector(-80, 0, -100));
+   bot.b_in_water = TRUE;
+   pEdict->v.button = 0;
+   BotOnLadder(bot, 10.0f);
+   ASSERT_INT(pEdict->v.button, IN_JUMP);
+   PASS();
+
+   TEST("ladder: keep climbing when way off is blocked");
+   pEdict = setup_climbing_bot(bot, LADDER_UP);
+   setup_waypoint(0, Vector(-80, 0, 0));
+   BotOnLadder(bot, 0.0f);
+   ASSERT_INT(pEdict->v.button, IN_FORWARD);
+   ASSERT_INT(bot.ladder_dir, LADDER_DOWN);
+   PASS();
+
+   TEST("ladder: exit waypoint is not reached before leaving the ladder");
+   setup_climbing_bot(bot, LADDER_UP);
+   setup_waypoint(0, Vector(-40, 0, 0));
+   bot.waypoint_origin = waypoints[0].origin;
+   ASSERT_FALSE(BotHeadTowardWaypointCalcTouching(bot));
+   bot.b_on_ladder = FALSE;
+   bot.prev_waypoint_distance = 0.0f;
+   ASSERT_TRUE(BotHeadTowardWaypointCalcTouching(bot));
    PASS();
 
    return 0;
@@ -5713,7 +5786,6 @@ int main(void)
    failures += test_get_sound_waypoint_valid();
 
    printf("=== BotOnLadder tests ===\n");
-   failures += test_on_ladder_unknown_finds_wall();
    failures += test_on_ladder_unknown_no_wall();
    failures += test_on_ladder_up_normal();
    failures += test_on_ladder_up_stuck();
@@ -5731,7 +5803,10 @@ int main(void)
    failures += test_climb_out_of_water();
    failures += test_slow_turn_in_water();
    failures += test_swim_to_ladder();
-   failures += test_ladder_align_in_water();
+   failures += test_ladder_surface();
+   failures += test_ladder_direction();
+   failures += test_ladder_state();
+   failures += test_ladder_leave();
 
    printf("=== BotUseLift tests ===\n");
    failures += test_use_lift_button_press();
@@ -5802,8 +5877,6 @@ int main(void)
    failures += test_head_toward_enemy_goal_time();
 
    printf("=== Additional BotOnLadder tests ===\n");
-   failures += test_on_ladder_waypoint_directed();
-   failures += test_on_ladder_second_wall_direction();
 
    printf("=== Additional BotUseLift tests ===\n");
    failures += test_use_lift_finds_lift_start();

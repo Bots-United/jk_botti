@@ -60,6 +60,16 @@ void mock_set_classname(edict_t *e, const char *name)
    e->v.classname = (string_t)(long)name;
 }
 
+edict_t *mock_alloc_ladder(const Vector &mins, const Vector &maxs)
+{
+   edict_t *e = mock_alloc_edict();
+   mock_set_classname(e, "func_ladder");
+   e->v.absmin = mins;
+   e->v.absmax = maxs;
+   e->v.size = maxs - mins;
+   return e;
+}
+
 // ============================================================
 // Mock trace hooks
 // ============================================================
@@ -179,6 +189,51 @@ static void mock_pfnTraceHull(const float *v1, const float *v2,
    ptr->vecEndPos[0] = v2[0];
    ptr->vecEndPos[1] = v2[1];
    ptr->vecEndPos[2] = v2[2];
+}
+
+// Traces against model as if it was solid box from absmin to absmax.
+static void mock_pfnTraceModel(const float *v1, const float *v2, int hullNumber,
+                               edict_t *pent, TraceResult *ptr)
+{
+   (void)hullNumber;
+   float enter = 0.0f, leave = 1.0f;
+   int axis = -1;
+
+   memset(ptr, 0, sizeof(*ptr));
+
+   for (int i = 0; i < 3; i++)
+   {
+      float delta = v2[i] - v1[i];
+
+      if (delta == 0.0f)
+      {
+         if (v1[i] < pent->v.absmin[i] || v1[i] > pent->v.absmax[i])
+            leave = -1.0f;
+         continue;
+      }
+
+      float t1 = (((delta > 0.0f) ? pent->v.absmin[i] : pent->v.absmax[i]) - v1[i]) / delta;
+      float t2 = (((delta > 0.0f) ? pent->v.absmax[i] : pent->v.absmin[i]) - v1[i]) / delta;
+
+      if (t1 >= enter)
+      {
+         enter = t1;
+         axis = i;
+      }
+      if (t2 < leave)
+         leave = t2;
+   }
+
+   ptr->flFraction = (enter <= leave) ? enter : 1.0f;
+   if (enter <= leave)
+   {
+      ptr->pHit = pent;
+      ptr->fStartSolid = (axis == -1);
+      if (axis != -1)
+         ptr->vecPlaneNormal[axis] = (v2[axis] > v1[axis]) ? -1.0f : 1.0f;
+   }
+   for (int i = 0; i < 3; i++)
+      ptr->vecEndPos[i] = v1[i] + (v2[i] - v1[i]) * ptr->flFraction;
 }
 
 static edict_t *mock_pfnFindEntityInSphere(edict_t *pentStart,
@@ -552,6 +607,7 @@ void mock_reset(void)
    g_engfuncs.pfnPEntityOfEntIndex = mock_pfnPEntityOfEntIndex;
    g_engfuncs.pfnTraceLine = mock_pfnTraceLine;
    g_engfuncs.pfnTraceHull = mock_pfnTraceHull;
+   g_engfuncs.pfnTraceModel = mock_pfnTraceModel;
    g_engfuncs.pfnFindEntityInSphere = mock_pfnFindEntityInSphere;
    g_engfuncs.pfnFindEntityByString = mock_pfnFindEntityByString;
    g_engfuncs.pfnPointContents = mock_pfnPointContents;
