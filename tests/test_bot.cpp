@@ -128,8 +128,10 @@ void free_posdata_list(int idx) { (void)idx; }
 void GatherPlayerData(edict_t *pEdict) { (void)pEdict; }
 qboolean FPredictedVisible(bot_t &pBot) { (void)pBot; return FALSE; }
 void BotUpdateHearingSensitivity(bot_t &pBot) { (void)pBot; }
-void BotFindEnemy(bot_t &pBot) { (void)pBot; }
-void BotShootAtEnemy(bot_t &pBot) { (void)pBot; }
+static int mock_BotFindEnemy_count = 0;
+void BotFindEnemy(bot_t &pBot) { (void)pBot; mock_BotFindEnemy_count++; }
+static int mock_BotShootAtEnemy_count = 0;
+void BotShootAtEnemy(bot_t &pBot) { (void)pBot; mock_BotShootAtEnemy_count++; }
 static qboolean mock_BotShootTripmine_ret_early = FALSE;
 qboolean BotShootTripmine(bot_t &pBot) { (void)pBot; return mock_BotShootTripmine_ret_early; }
 qboolean BotDetonateSatchel(bot_t &pBot) { (void)pBot; return FALSE; }
@@ -348,6 +350,8 @@ static void setup_engine_funcs(void)
    mock_reset();
    mock_random_long_ret = 0;
    mock_random_float_ret = 0.0f;
+   mock_BotFindEnemy_count = 0;
+   mock_BotShootAtEnemy_count = 0;
 
    // Mark all potential player-slot edicts (1..32) as free so
    // BotPickName/GetSpecificTeam etc. don't iterate uninitialized edicts.
@@ -5096,7 +5100,7 @@ static int test_BotThink_low_health_not_attacked_no_seek(void)
    BotThink(bot);
 
    // Retreat logic should prevent enemy seeking
-   ASSERT_PTR_NULL(bot.pBotEnemy);
+   ASSERT_INT(mock_BotFindEnemy_count, 0);
    ASSERT_INT(bot.b_low_health, TRUE);
 
    PASS();
@@ -5136,6 +5140,8 @@ static int test_BotThink_low_health_attacked_seeks(void)
    BotThink(bot);
 
    // Self-defense: should enter combat path (f_pause_time cleared)
+   ASSERT_INT(mock_BotFindEnemy_count, 1);
+   ASSERT_INT(mock_BotShootAtEnemy_count, 1);
    ASSERT_FLOAT(bot.f_pause_time, 0.0f);
 
    PASS();
@@ -5162,36 +5168,38 @@ static void setup_weapon_defs_for_weak_weapon_tests(void)
    weapon_defs[VALVE_WEAPON_SHOTGUN].iAmmo2 = -1;
 }
 
-static int test_BotThink_weak_weapon_no_seek(void)
+static void setup_spawn_weapons_bot(bot_t &bot, edict_t *e)
 {
-   TEST("BotThink: only Glock, not attacked -> no enemy seek");
+   setup_alive_bot(bot, e);
+
+   e->v.weapons = (1u << VALVE_WEAPON_CROWBAR) | (1u << VALVE_WEAPON_GLOCK);
+   bot.m_rgAmmo[1] = 50; // 9mm ammo
+   bot.pBotEnemy = NULL;
+   bot.f_last_time_attacked = 0; // not recently attacked
+}
+
+static int test_BotThink_weak_weapon_seeks(void)
+{
+   TEST("BotThink: spawn weapons, not attacked -> seeks enemy");
    setup_engine_funcs();
    setup_weapon_defs_for_weak_weapon_tests();
 
    edict_t *e = mock_alloc_edict();
    bot_t bot;
-   setup_alive_bot(bot, e);
-
-   // Give the bot only a Glock with ammo
-   e->v.weapons = (1u << VALVE_WEAPON_GLOCK);
-   bot.m_rgAmmo[1] = 50; // 9mm ammo
-   bot.pBotEnemy = NULL;
-   bot.f_last_time_attacked = 0; // not recently attacked
+   setup_spawn_weapons_bot(bot, e);
 
    BotThink(bot);
 
-   // Bot should NOT have found an enemy (engagement path skipped)
-   ASSERT_PTR_NULL(bot.pBotEnemy);
-   // b_only_has_weak_weapons should be set
    ASSERT_INT(bot.b_only_has_weak_weapons, TRUE);
+   ASSERT_INT(mock_BotFindEnemy_count, 1);
 
    PASS();
    return 0;
 }
 
-static int test_BotThink_weak_weapon_fights_back(void)
+static int test_BotThink_weak_weapon_shoots_enemy(void)
 {
-   TEST("BotThink: only Glock, recently attacked -> fights back");
+   TEST("BotThink: spawn weapons, not attacked, has enemy -> shoots");
    setup_engine_funcs();
    setup_weapon_defs_for_weak_weapon_tests();
 
@@ -5203,49 +5211,92 @@ static int test_BotThink_weak_weapon_fights_back(void)
    enemy->v.deadflag = DEAD_NO;
 
    bot_t bot;
-   setup_alive_bot(bot, e);
-
-   // Give the bot only a Glock with ammo
-   e->v.weapons = (1u << VALVE_WEAPON_GLOCK);
-   bot.m_rgAmmo[1] = 50;
+   setup_spawn_weapons_bot(bot, e);
    bot.pBotEnemy = enemy;
-   bot.current_weapon_index = 0;
-   bot.current_weapon.iId = VALVE_WEAPON_GLOCK;
-   bot.current_weapon.iClip = 17;
-   // Recently attacked (within 1 second weak weapon window)
-   bot.f_last_time_attacked = gpGlobals->time - 0.5f;
 
    BotThink(bot);
 
-   // Bot should have entered combat path (f_pause_time cleared)
-   ASSERT_FLOAT(bot.f_pause_time, 0.0f);
+   ASSERT_INT(bot.b_only_has_weak_weapons, TRUE);
+   ASSERT_INT(mock_BotShootAtEnemy_count, 1);
+   ASSERT_PTR_EQ(bot.pBotEnemy, enemy);
 
    PASS();
    return 0;
 }
 
-static int test_BotThink_weak_weapon_disengages_after_1s(void)
+static int test_BotThink_enemy_on_ladder_jumps(void)
 {
-   TEST("BotThink: only Glock, attacked 2s ago -> disengages (1s window)");
+   TEST("BotThink: has enemy while on ladder -> shoots and jumps off");
+   setup_engine_funcs();
+   setup_weapon_defs_for_weak_weapon_tests();
+
+   edict_t *e = mock_alloc_edict();
+   edict_t *enemy = mock_alloc_edict();
+   enemy->v.origin = Vector(200, 0, 0);
+   enemy->v.flags = FL_CLIENT;
+   enemy->v.health = 100;
+   enemy->v.deadflag = DEAD_NO;
+
+   bot_t bot;
+   setup_spawn_weapons_bot(bot, e);
+   bot.pBotEnemy = enemy;
+   e->v.movetype = MOVETYPE_FLY;
+
+   BotThink(bot);
+
+   ASSERT_INT(mock_BotShootAtEnemy_count, 1);
+   ASSERT_TRUE((e->v.button & IN_JUMP) != 0);
+
+   PASS();
+   return 0;
+}
+
+static int weak_weapon_low_health_seek_count(float time_since_attacked)
+{
+   setup_engine_funcs();
+   setup_weapon_defs_for_weak_weapon_tests();
+   gpGlobals->time = 100.0f;
+
+   edict_t *e = mock_alloc_edict();
+   bot_t bot;
+   setup_spawn_weapons_bot(bot, e);
+   e->v.health = 20;
+   e->v.armorvalue = 0;
+   bot.f_last_time_attacked = gpGlobals->time - time_since_attacked;
+
+   BotThink(bot);
+
+   return mock_BotFindEnemy_count;
+}
+
+static int test_BotThink_weak_weapon_low_health(void)
+{
+   TEST("BotThink: spawn weapons, low health, attacked 2s ago -> seeks");
+   ASSERT_INT(weak_weapon_low_health_seek_count(2.0f), 1);
+   PASS();
+
+   TEST("BotThink: spawn weapons, low health, attacked 4s ago -> no seek");
+   ASSERT_INT(weak_weapon_low_health_seek_count(4.0f), 0);
+   PASS();
+
+   return 0;
+}
+
+static int test_BotThink_no_gun_ammo_no_seek(void)
+{
+   TEST("BotThink: spawn weapons, no ammo, not attacked -> no seek");
    setup_engine_funcs();
    setup_weapon_defs_for_weak_weapon_tests();
 
    edict_t *e = mock_alloc_edict();
    bot_t bot;
-   setup_alive_bot(bot, e);
-
-   // Give the bot only a Glock with ammo
-   e->v.weapons = (1u << VALVE_WEAPON_GLOCK);
-   bot.m_rgAmmo[1] = 50;
-   bot.pBotEnemy = NULL;
-   // Attacked 2s ago: outside 1s weak window, inside 3s strong window
-   bot.f_last_time_attacked = gpGlobals->time - 2.0f;
+   setup_spawn_weapons_bot(bot, e);
+   bot.m_rgAmmo[1] = 0;
 
    BotThink(bot);
 
-   // Bot should NOT have found an enemy (disengaged)
-   ASSERT_PTR_NULL(bot.pBotEnemy);
-   ASSERT_INT(bot.b_only_has_weak_weapons, TRUE);
+   ASSERT_INT(bot.b_has_enough_ammo_for_good_weapon, FALSE);
+   ASSERT_INT(mock_BotFindEnemy_count, 0);
 
    PASS();
    return 0;
@@ -5272,6 +5323,7 @@ static int test_BotThink_strong_weapon_seeks(void)
 
    // b_only_has_weak_weapons should be FALSE
    ASSERT_INT(bot.b_only_has_weak_weapons, FALSE);
+   ASSERT_INT(mock_BotFindEnemy_count, 1);
 
    PASS();
    return 0;
@@ -5585,9 +5637,11 @@ int main(void)
    fail |= test_BotThink_low_health_attacked_seeks();
 
    // Phase 6c: BotThink weak weapon behavior
-   fail |= test_BotThink_weak_weapon_no_seek();
-   fail |= test_BotThink_weak_weapon_fights_back();
-   fail |= test_BotThink_weak_weapon_disengages_after_1s();
+   fail |= test_BotThink_weak_weapon_seeks();
+   fail |= test_BotThink_weak_weapon_shoots_enemy();
+   fail |= test_BotThink_enemy_on_ladder_jumps();
+   fail |= test_BotThink_weak_weapon_low_health();
+   fail |= test_BotThink_no_gun_ammo_no_seek();
    fail |= test_BotThink_strong_weapon_seeks();
 
    // Narrow path behavior
