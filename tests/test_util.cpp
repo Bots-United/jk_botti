@@ -915,6 +915,11 @@ static int test_get_bot_index(void)
    ASSERT_INT(UTIL_GetBotIndex(e_unregistered), -1);
    PASS();
 
+   TEST("unused slot with stale edict returns -1");
+   bots[5].is_used = FALSE;
+   ASSERT_INT(UTIL_GetBotIndex(e1), -1);
+   PASS();
+
    return 0;
 }
 

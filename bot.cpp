@@ -1018,7 +1018,7 @@ void BotReplaceConnectionTime(const char * name, float * timeslot)
       bot_t &pBot = bots[i];
 
       // find bot by name
-      if(strcmp(pBot.name, name) != 0)
+      if(!pBot.is_used || strcmp(pBot.name, name) != 0)
          continue;
 
       double current_time = UTIL_GetSecs();

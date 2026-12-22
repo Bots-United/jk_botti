@@ -4,6 +4,7 @@
 // test_dll.cpp
 //
 
+#include <fcntl.h>
 #include <stdlib.h>
 #include <math.h>
 #include <string.h>
@@ -1540,6 +1541,26 @@ static int test_client_disconnect_removes_bot(void)
    return 0;
 }
 
+static int test_client_disconnect_ignores_unused_slot(void)
+{
+   TEST("ClientDisconnect: unused slot with stale edict -> untouched");
+
+   reset_test_state();
+
+   edict_t *pClient = mock_alloc_edict();
+
+   bots[5].is_used = FALSE;
+   bots[5].pEdict = pClient;
+   bots[5].f_kick_time = 1.0;
+
+   api_table.pfnClientDisconnect(pClient);
+
+   ASSERT_FLOAT(bots[5].f_kick_time, 1.0f);
+
+   PASS();
+   return 0;
+}
+
 static int test_client_disconnect_no_matching_bot(void)
 {
    TEST("ClientDisconnect: no matching bot -> no crash");
@@ -1842,6 +1863,35 @@ static int test_startframe_config_file_processing(void)
    api_table.pfnStartFrame();
 
    ASSERT_INT(need_to_open_cfg, FALSE);
+
+   PASS();
+   return 0;
+}
+
+static int test_startframe_config_reopen_closes_previous(void)
+{
+   TEST("StartFrame: opening cfg closes previous cfg file");
+
+   reset_test_state();
+   extern qboolean need_to_open_cfg;
+   need_to_open_cfg = TRUE;
+   extern int min_bots;
+   extern int max_bots;
+   min_bots = -1;
+   max_bots = -1;
+   extern FILE *bot_cfg_fp;
+
+   gpGlobals->mapname = (string_t)(long)"testmap";
+   gpGlobals->time = 10.0;
+
+   bot_cfg_fp = fopen("/dev/null", "r");
+   ASSERT_PTR_NOT_NULL(bot_cfg_fp);
+   int fd = fileno(bot_cfg_fp);
+
+   api_table.pfnStartFrame();
+
+   ASSERT_PTR_NULL(bot_cfg_fp);
+   ASSERT_INT(fcntl(fd, F_GETFD), -1);
 
    PASS();
    return 0;
@@ -2212,6 +2262,26 @@ static int test_meta_detach_forced_overrides(void)
 
    int ret = Meta_Detach(PT_ANYPAUSE, PNL_CMD_FORCED);
    ASSERT_INT(ret, TRUE);
+
+   PASS();
+   return 0;
+}
+
+static int test_meta_detach_closes_cfg_file(void)
+{
+   TEST("Meta_Detach: closes cfg file");
+
+   reset_test_state();
+   extern FILE *bot_cfg_fp;
+
+   bot_cfg_fp = fopen("/dev/null", "r");
+   ASSERT_PTR_NOT_NULL(bot_cfg_fp);
+   int fd = fileno(bot_cfg_fp);
+
+   Meta_Detach(PT_ANYTIME, PNL_COMMAND);
+
+   ASSERT_PTR_NULL(bot_cfg_fp);
+   ASSERT_INT(fcntl(fd, F_GETFD), -1);
 
    PASS();
    return 0;
@@ -2901,6 +2971,7 @@ int main(void)
    printf("=== ClientDisconnect tests ===\n");
    fail |= test_client_disconnect_removes_player();
    fail |= test_client_disconnect_removes_bot();
+   fail |= test_client_disconnect_ignores_unused_slot();
    fail |= test_client_disconnect_no_matching_bot();
    fail |= test_client_disconnect_deathmatch_0();
 
@@ -2931,6 +3002,7 @@ int main(void)
    fail |= test_startframe_normal_with_bot();
    fail |= test_startframe_bot_think_time_not_reached();
    fail |= test_startframe_config_file_processing();
+   fail |= test_startframe_config_reopen_closes_previous();
    fail |= test_startframe_waypoint_addspawnobjects();
    fail |= test_startframe_sound_entity_think();
    fail |= test_startframe_num_bots_tracks_count();
@@ -2965,6 +3037,7 @@ int main(void)
    fail |= test_meta_detach_kicks_all_bots();
    fail |= test_meta_detach_too_early();
    fail |= test_meta_detach_forced_overrides();
+   fail |= test_meta_detach_closes_cfg_file();
    fail |= test_meta_detach_frees_resources();
 
    printf("\n%d/%d tests passed\n", tests_passed, tests_run);

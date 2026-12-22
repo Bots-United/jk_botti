@@ -487,7 +487,7 @@ static FORCE_STACK_ALIGN void ClientDisconnect( edict_t *pEntity )
 
       for (i=0; i < 32; i++)
       {
-         if (bots[i].pEdict == pEntity)
+         if (bots[i].is_used && bots[i].pEdict == pEntity)
          {
             // someone kicked this bot off of the server...
 
@@ -696,12 +696,25 @@ static void StartFrameProcessAutowaypointing(void)
 }
 
 
+static void CloseBotCfgFile(void)
+{
+   if (bot_cfg_fp == NULL)
+      return;
+
+   fclose(bot_cfg_fp);
+   bot_cfg_fp = NULL;
+}
+
+
 static void StartFrameOpenConfigFile(void)
 {
    char filename[256];
    char mapname[64];
 
    need_to_open_cfg = FALSE;  // only do this once!!!
+
+   // map may have changed before previous config was fully processed
+   CloseBotCfgFile();
 
    // Clear custom team model mapping before re-reading config
    UTIL_ClearTeamModelMapping();
@@ -1066,6 +1079,7 @@ C_DLLEXPORT FORCE_STACK_ALIGN int Meta_Detach (PLUG_LOADTIME now, PL_UNLOAD_REAS
       free_posdata_list(i);
    UTIL_FreeFuncBreakables();
    FreeCfgBotRecord();
+   CloseBotCfgFile();
 
    // remove pm_move hook
    if(old_ppmove)
