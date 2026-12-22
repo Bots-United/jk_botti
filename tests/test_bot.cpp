@@ -1175,6 +1175,7 @@ static int test_BotReplaceConnectionTime_match(void)
 
    bot_t &bot = bots[0];
    memset(&bot, 0, sizeof(bot));
+   bot.is_used = TRUE;
    strcpy(bot.name, "TestBot");
    bot.connect_time = 100.0;
    bot.stay_time = 5000.0;
@@ -1198,12 +1199,34 @@ static int test_BotReplaceConnectionTime_no_match(void)
 
    bot_t &bot = bots[0];
    memset(&bot, 0, sizeof(bot));
+   bot.is_used = TRUE;
    strcpy(bot.name, "OtherBot");
 
    float timeslot = -1.0f;
    BotReplaceConnectionTime("TestBot", &timeslot);
 
    ASSERT_FLOAT(timeslot, -1.0f); // unchanged
+
+   PASS();
+   return 0;
+}
+
+static int test_BotReplaceConnectionTime_unused_slot(void)
+{
+   TEST("BotReplaceConnectionTime: unused slot -> unchanged");
+   setup_engine_funcs();
+
+   bot_t &bot = bots[0];
+   memset(&bot, 0, sizeof(bot));
+   bot.is_used = FALSE;
+   strcpy(bot.name, "TestBot");
+   bot.connect_time = 100.0;
+   bot.stay_time = 5000.0;
+
+   float timeslot = -1.0f;
+   BotReplaceConnectionTime("TestBot", &timeslot);
+
+   ASSERT_FLOAT(timeslot, -1.0f);
 
    PASS();
    return 0;
@@ -2776,11 +2799,13 @@ static int test_GetSpecificTeam_only_count_bots(void)
    bot_edict->v.flags = FL_CLIENT;
    bot_edict->v.netname = (string_t)(long)"Bot";
    bots[0].pEdict = bot_edict;
+   bots[0].is_used = TRUE;
 
    edict_t *bot_edict2 = mock_alloc_edict(); // index 3: bot on "blue"
    bot_edict2->v.flags = FL_CLIENT;
    bot_edict2->v.netname = (string_t)(long)"Bot2";
    bots[1].pEdict = bot_edict2;
+   bots[1].is_used = TRUE;
 
    gpGlobals->maxClients = 3;
 
@@ -2805,7 +2830,9 @@ static int test_GetSpecificTeam_only_count_bots(void)
 
    // Clean up
    bots[0].pEdict = NULL;
+   bots[0].is_used = FALSE;
    bots[1].pEdict = NULL;
+   bots[1].is_used = FALSE;
 
    PASS();
    return 0;
@@ -5377,6 +5404,7 @@ int main(void)
    // BotReplaceConnectionTime
    fail |= test_BotReplaceConnectionTime_match();
    fail |= test_BotReplaceConnectionTime_no_match();
+   fail |= test_BotReplaceConnectionTime_unused_slot();
 
    // BotCreate
    fail |= test_BotCreate_null_client();

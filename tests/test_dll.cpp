@@ -1540,6 +1540,26 @@ static int test_client_disconnect_removes_bot(void)
    return 0;
 }
 
+static int test_client_disconnect_ignores_unused_slot(void)
+{
+   TEST("ClientDisconnect: unused slot with stale edict -> untouched");
+
+   reset_test_state();
+
+   edict_t *pClient = mock_alloc_edict();
+
+   bots[5].is_used = FALSE;
+   bots[5].pEdict = pClient;
+   bots[5].f_kick_time = 1.0;
+
+   api_table.pfnClientDisconnect(pClient);
+
+   ASSERT_FLOAT(bots[5].f_kick_time, 1.0f);
+
+   PASS();
+   return 0;
+}
+
 static int test_client_disconnect_no_matching_bot(void)
 {
    TEST("ClientDisconnect: no matching bot -> no crash");
@@ -2901,6 +2921,7 @@ int main(void)
    printf("=== ClientDisconnect tests ===\n");
    fail |= test_client_disconnect_removes_player();
    fail |= test_client_disconnect_removes_bot();
+   fail |= test_client_disconnect_ignores_unused_slot();
    fail |= test_client_disconnect_no_matching_bot();
    fail |= test_client_disconnect_deathmatch_0();
 

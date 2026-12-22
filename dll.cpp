@@ -487,7 +487,7 @@ static FORCE_STACK_ALIGN void ClientDisconnect( edict_t *pEntity )
 
       for (i=0; i < 32; i++)
       {
-         if (bots[i].pEdict == pEntity)
+         if (bots[i].is_used && bots[i].pEdict == pEntity)
          {
             // someone kicked this bot off of the server...
 
