@@ -478,6 +478,11 @@ static void ProcessBotSkillSetupCommand(const int cmdtype, const printfunc_t pri
       got_match |= check_and_set_float("flee_taujump_distance", &skill_settings[skill_idx].flee_taujump_distance, arg2, arg3, skill_label, msg, sizeof(msg), printfunc, arg);
       got_match |= check_and_set_float("flee_taujump_health", &skill_settings[skill_idx].flee_taujump_health, arg2, arg3, skill_label, msg, sizeof(msg), printfunc, arg);
 
+      got_match |= check_and_set_int("snipe_frequency", &skill_settings[skill_idx].snipe_frequency, arg2, arg3, skill_label, msg, sizeof(msg), printfunc, arg);
+      got_match |= check_and_set_float("snipe_time", &skill_settings[skill_idx].snipe_time, arg2, arg3, skill_label, msg, sizeof(msg), printfunc, arg);
+      got_match |= check_and_set_int("camp_frequency", &skill_settings[skill_idx].camp_frequency, arg2, arg3, skill_label, msg, sizeof(msg), printfunc, arg);
+      got_match |= check_and_set_float("camp_time", &skill_settings[skill_idx].camp_time, arg2, arg3, skill_label, msg, sizeof(msg), printfunc, arg);
+
 #if 0
       got_match |= check_and_set_qboolean("can_shoot_through_walls", &skill_settings[skill_idx].can_shoot_through_walls, arg2, arg3, skill_label, msg, sizeof(msg), printfunc, arg);
       got_match |= check_and_set_int("wallshoot_frequency", &skill_settings[skill_idx].wallshoot_frequency, arg2, arg3, skill_label, msg, sizeof(msg), printfunc, arg);

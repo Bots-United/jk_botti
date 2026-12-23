@@ -25,6 +25,7 @@
 #include "bot_sound.h"
 #include "player.h"
 #include "bot_jump.h"
+#include "bot_camp.h"
 
 #include "engine_mock.h"
 
@@ -494,6 +495,14 @@ __attribute__((weak)) void JumpLinksThink(double end_time) { (void)end_time; }
 __attribute__((weak)) int BotJumpSelectRoute(bot_t &pBot, int next_waypoint) { (void)pBot; return next_waypoint; }
 __attribute__((weak)) qboolean BotFollowJumpLink(bot_t &pBot, qboolean did_shoot) { (void)did_shoot; return pBot.jump_state != JUMP_NONE; }
 __attribute__((weak)) qboolean BotCombatJump(bot_t &pBot) { return BotIsTurningForCombatJump(pBot); }
+
+// bot_camp.cpp
+__attribute__((weak)) void CampSpotsReset(void) {}
+__attribute__((weak)) void CampSpotsThink(double end_time) { (void)end_time; }
+__attribute__((weak)) qboolean BotFindCampGoal(bot_t &pBot) { (void)pBot; return FALSE; }
+__attribute__((weak)) void BotStartCamping(bot_t &pBot) { pBot.camp_type = pBot.wpt_goal_type; pBot.camp_waypoint = pBot.waypoint_goal; }
+__attribute__((weak)) qboolean BotCamp(bot_t &pBot, qboolean did_shoot) { (void)did_shoot; return BotIsCamping(pBot); }
+__attribute__((weak)) int BotSnipingWeaponIndex(bot_t &pBot) { (void)pBot; return -1; }
 
 // bot_sound.cpp (weak: overridden by test_bot_sound.cpp which links bot_sound.o)
 __attribute__((weak)) void CSound::Clear(void) {}

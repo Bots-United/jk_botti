@@ -4719,6 +4719,35 @@ static void capture_RunPlayerMove(edict_t *, const float *, float forwardmove, f
    last_sidemove = sidemove;
 }
 
+static int test_BotThink_camping(void)
+{
+   TEST("BotThink: camping -> stays ducked in place");
+   setup_engine_funcs();
+   g_engfuncs.pfnRunPlayerMove = capture_RunPlayerMove;
+
+   edict_t *e = mock_alloc_edict();
+   bot_t bot;
+   setup_alive_bot(bot, e);
+   e->v.flags |= FL_ONGROUND;
+   bot.camp_type = WPT_GOAL_SNIPE;
+   bot.b_camp_in_place = TRUE;
+   bot.f_strafe_direction = 1.0f;
+
+   BotThink(bot);
+
+   ASSERT_FLOAT(last_forwardmove, 0.0f);
+   ASSERT_FLOAT(last_sidemove, 0.0f);
+   ASSERT_INT(e->v.button & (IN_DUCK | IN_JUMP), IN_DUCK);
+
+   // still walking to the place
+   bot.b_camp_in_place = FALSE;
+   BotThink(bot);
+   ASSERT_TRUE(last_forwardmove > 0);
+
+   PASS();
+   return 0;
+}
+
 static int test_BotThink_jump_run_up(void)
 {
    TEST("BotThink: jump run-up moves independent of view");
@@ -5595,6 +5624,7 @@ int main(void)
    // Phase 6: BotThink combat
    fail |= test_BotThink_combat_jump_keeps_enemy();
    fail |= test_BotThink_jump_run_up();
+   fail |= test_BotThink_camping();
    fail |= test_BotThink_enemy_shoot();
    fail |= test_BotThink_enemy_zoom_off();
    fail |= test_BotThink_enemy_eagle_spot_off();

@@ -20,6 +20,7 @@
 #include "bot_sound.h"
 #include "bot_trace.h"
 #include "bot_jump.h"
+#include "bot_camp.h"
 
 
 extern WAYPOINT waypoints[MAX_WAYPOINTS];
@@ -688,6 +689,9 @@ static void BotFindWaypointGoal( bot_t &pBot )
 
       // only if not engaging
 
+      if (BotFindCampGoal(pBot))
+         return;
+
       // find these if have good weapon and no low health
       if(!pBot.b_low_health && pBot.b_has_enough_ammo_for_good_weapon
          && !pBot.b_only_has_weak_weapons)
@@ -1061,7 +1065,7 @@ static qboolean BotHeadTowardWaypointCalcTouching(bot_t &pBot)
       waypoint_distance = (pEdict->v.origin - pBot.waypoint_origin).Make2D().Length();
 
    // did the bot run past the waypoint? (prevent the loop-the-loop problem)
-   if (!swim_to_ladder && !BotIsClimbingToLand(pBot) && (pBot.prev_waypoint_distance > 1.0f) &&
+   if (!swim_to_ladder && !BotIsArrivingToCampPlace(pBot) && !BotIsClimbingToLand(pBot) && (pBot.prev_waypoint_distance > 1.0f) &&
        (waypoint_distance > pBot.prev_waypoint_distance))
       touching = TRUE;
 
@@ -1108,6 +1112,9 @@ static void BotHeadTowardWaypointHandleGoalReached(bot_t &pBot)
    }
 
    BotTrace(pBot, "goal reached: %s wpt=%d", BotTraceGoalTypeName(pBot.wpt_goal_type), pBot.waypoint_goal);
+
+   if (pBot.wpt_goal_type == WPT_GOAL_SNIPE || pBot.wpt_goal_type == WPT_GOAL_CAMP)
+      BotStartCamping(pBot);
 
    pBot.waypoint_goal = -1;  // forget this goal waypoint
    pBot.wpt_goal_type = WPT_GOAL_NONE;

@@ -423,6 +423,8 @@ static int test_goal_type_names(void)
    ASSERT_STR(BotTraceGoalTypeName(WPT_GOAL_TRACK_SOUND), "track_sound");
    ASSERT_STR(BotTraceGoalTypeName(WPT_GOAL_ENEMY), "enemy");
    ASSERT_STR(BotTraceGoalTypeName(WPT_GOAL_LEAVE_WATER), "leave_water");
+   ASSERT_STR(BotTraceGoalTypeName(WPT_GOAL_SNIPE), "snipe");
+   ASSERT_STR(BotTraceGoalTypeName(WPT_GOAL_CAMP), "camp");
    PASS();
 
    TEST("BotTraceGoalTypeName: unknown type -> unknown");

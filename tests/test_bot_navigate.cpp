@@ -128,6 +128,17 @@ int WaypointFindNearestLand(int src)
    return mock_WaypointFindNearestLand_result;
 }
 
+static int mock_camp_goal = -1;
+
+qboolean BotFindCampGoal(bot_t &pBot)
+{
+   if (mock_camp_goal == -1)
+      return FALSE;
+   pBot.wpt_goal_type = WPT_GOAL_CAMP;
+   pBot.waypoint_goal = mock_camp_goal;
+   return TRUE;
+}
+
 int WaypointFindRandomGoal(int *out_indexes, int max_indexes, edict_t *pEntity,
                            int flags, int itemflags, int exclude[])
 {
@@ -233,6 +244,7 @@ static void reset_navigate_mocks(void)
    mock_WaypointFindItem_result = NULL;
    mock_WaypointFindNearestGoal_result = -1;
    mock_WaypointFindRandomGoal_result = -1;
+   mock_camp_goal = -1;
    mock_WaypointFindNearestLand_result = -1;
 
    mock_random_long_ret = 0;
@@ -2366,6 +2378,29 @@ static int test_find_waypoint_goal_fallback_random(void)
    return 0;
 }
 
+static int test_find_waypoint_goal_camp(void)
+{
+   TEST("BotFindWaypointGoal: camping goes before items");
+   mock_reset();
+   reset_navigate_mocks();
+
+   edict_t *pEdict = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, pEdict);
+   pEdict->v.health = 100;
+   bot.curr_waypoint_index = 0;
+   setup_waypoint(0, Vector(0, 0, 0));
+   mock_WaypointFindRandomGoal_result = 5;
+   mock_camp_goal = 3;
+
+   BotFindWaypointGoal(bot);
+
+   ASSERT_INT(bot.wpt_goal_type, WPT_GOAL_CAMP);
+   ASSERT_INT(bot.waypoint_goal, 3);
+   PASS();
+   return 0;
+}
+
 static int test_find_waypoint_goal_needs_health(void)
 {
    TEST("BotFindWaypointGoal: needs health -> HEALTH");
@@ -2611,6 +2646,39 @@ static int test_head_toward_goal_reached(void)
 
    ASSERT_INT(bot.waypoint_goal, -1);
    ASSERT_INT(bot.wpt_goal_type, WPT_GOAL_NONE);
+   PASS();
+   return 0;
+}
+
+static int test_head_toward_camp_goal_reached(void)
+{
+   TEST("BotHeadTowardWaypoint: camp goal reached -> stays there");
+   mock_reset();
+   reset_navigate_mocks();
+
+   edict_t *pEdict = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, pEdict);
+   pEdict->v.origin = Vector(100, 0, 0);
+
+   setup_waypoint(0, Vector(100, 0, 0));
+   bot.curr_waypoint_index = 0;
+   bot.waypoint_goal = 0;
+   bot.wpt_goal_type = WPT_GOAL_SNIPE;
+   bot.waypoint_origin = waypoints[0].origin;
+   bot.f_waypoint_time = gpGlobals->time;
+
+   // getting farther does not mean that bot was there
+   pEdict->v.origin = Vector(400, 0, 0);
+   bot.prev_waypoint_distance = 250;
+   ASSERT_FALSE(BotHeadTowardWaypointCalcTouching(bot));
+
+   pEdict->v.origin = Vector(100, 0, 0);
+   BotHeadTowardWaypoint(bot);
+
+   ASSERT_TRUE(BotIsCamping(bot));
+   ASSERT_INT(bot.camp_type, WPT_GOAL_SNIPE);
+   ASSERT_INT(bot.camp_waypoint, 0);
    PASS();
    return 0;
 }
@@ -5819,6 +5887,7 @@ int main(void)
    failures += test_find_waypoint_goal_critical_health();
    failures += test_find_waypoint_goal_enemy();
    failures += test_find_waypoint_goal_fallback_random();
+   failures += test_find_waypoint_goal_camp();
    failures += test_find_waypoint_goal_needs_health();
 
    printf("=== BotHeadTowardWaypoint tests ===\n");
@@ -5830,6 +5899,7 @@ int main(void)
    failures += test_head_toward_door_flag();
    failures += test_head_toward_jump_flag();
    failures += test_head_toward_goal_reached();
+   failures += test_head_toward_camp_goal_reached();
    failures += test_head_toward_goal_routing();
    failures += test_head_toward_ladder_flag();
    failures += test_head_toward_in_water_exit();

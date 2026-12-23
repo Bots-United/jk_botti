@@ -22,6 +22,7 @@
 #include "bot_name_sanitize.h"
 #include "bot_trace.h"
 #include "bot_jump.h"
+#include "bot_camp.h"
 
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -161,6 +162,8 @@ static void BotSpawnInit_CombatState( bot_t &pBot )
    pBot.prev_random_type = 0;
 
    pBot.f_sniper_aim_time = 0.0;
+   pBot.camp_type = WPT_GOAL_NONE;
+   pBot.f_next_camp_time = gpGlobals->time;
 
    pBot.f_shoot_time = gpGlobals->time;
    pBot.f_primary_charging = -1.0;
@@ -955,6 +958,9 @@ static void BotCreate_InitializeState(int index, edict_t *BotEnt,
    BotPickLogo(pBot);
 
    BotSpawnInit(pBot);
+
+   pBot.camp_waypoint = -1;
+   pBot.b_camper = RANDOM_LONG2(1, 3) == 1;
 
    pBot.need_to_initialize = FALSE;  // don't need to initialize yet
 
@@ -2725,6 +2731,7 @@ static void BotThinkHandleNavigation(bot_t &pBot, qboolean did_shoot, float move
 {
    edict_t *pEdict = pBot.pEdict;
    qboolean is_jumping = BotFollowJumpLink(pBot, did_shoot);
+   qboolean is_camping = BotCamp(pBot, did_shoot);
 
    if(did_shoot)
    {
@@ -2733,6 +2740,10 @@ static void BotThinkHandleNavigation(bot_t &pBot, qboolean did_shoot, float move
    else if (is_jumping)
    {
       pBot.f_pause_time = 0;
+   }
+   else if (is_camping)
+   {
+      // stay at the place
    }
    else if (BotDeployTripmine(pBot))
    {
@@ -3078,7 +3089,13 @@ void BotThink( bot_t &pBot )
    if (pBot.f_pause_time > gpGlobals->time || pBot.f_longjump_time > gpGlobals->time)
       pBot.f_move_speed = pBot.f_strafe_direction = 0;  // don't move while pausing
 
-   BotDoRandomJumpingAndDucking(pBot, moved_distance);
+   if (BotIsHoldingCampPlace(pBot))
+   {
+      pBot.f_move_speed = pBot.f_strafe_direction = 0;
+      pEdict->v.button = (pEdict->v.button & ~IN_JUMP) | IN_DUCK;
+   }
+   else
+      BotDoRandomJumpingAndDucking(pBot, moved_distance);
 
    BotDuckUnderOwnTripmines(pBot);
 

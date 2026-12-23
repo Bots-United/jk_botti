@@ -26,6 +26,7 @@
 #include "bot_weapons.h"
 #include "player.h"
 #include "bot_jump.h"
+#include "bot_camp.h"
 
 #define Z_PREFIX
 #include "zlib/zlib.h"
@@ -204,6 +205,7 @@ void WaypointInit(void)
    WaypointSlowFloydsStop();
 
    JumpLinksReset();
+   CampSpotsReset();
 
    shortest_path = NULL;
    from_to = NULL;
@@ -3803,6 +3805,7 @@ static void WaypointRouteInit(qboolean ForceRebuild)
 {
    WaypointSlowFloydsStop();
    JumpLinksReset();
+   CampSpotsReset();
 
    wp_matrix_initialized = FALSE;
    wp_matrix_save_on_mapend = FALSE;

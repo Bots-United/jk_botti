@@ -23,6 +23,7 @@
 #include "bot_sound.h"
 #include "bot_trace.h"
 #include "bot_jump.h"
+#include "bot_camp.h"
 #include "player.h"
 
 extern bot_weapon_t weapon_defs[MAX_WEAPONS];
@@ -1949,6 +1950,20 @@ static Vector BotShootAtEnemyDetermineAimPoint(bot_t &pBot, const Vector &v_pred
 }
 
 
+// Sniper keeps using the same weapon. Returns 0 when any weapon is good.
+static int BotSelectSnipingWeapon(bot_t &pBot)
+{
+   int index = BotSnipingWeaponIndex(pBot);
+
+   if (index == -1)
+      return 0;
+
+   pBot.current_weapon_index = index;
+
+   return weapon_select[index].iId;
+}
+
+
 // Check shoot time, visibility, shoot cone; call BotFireWeapon; handle failure
 static void BotShootAtEnemyExecuteFire(bot_t &pBot, const Vector &v_enemy_aimpos, const Vector &v_enemy)
 {
@@ -1967,7 +1982,7 @@ static void BotShootAtEnemyExecuteFire(bot_t &pBot, const Vector &v_enemy_aimpos
          if(FInShootCone(v_enemy_aimpos, pEdict, v_enemy.Length(), shootcone_diameter, shootcone_minangle))
          {
             // select the best weapon to use at this distance and fire...
-            if(!BotFireWeapon(v_enemy, pBot, 0))
+            if(!BotFireWeapon(v_enemy, pBot, BotSelectSnipingWeapon(pBot)))
             {
                char no_weapon_reason[128];
                if (bot_trace_level > 0)

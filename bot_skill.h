@@ -59,6 +59,11 @@ typedef struct
    float flee_taujump_distance; // max distance to flee enemy from
    float flee_taujump_health; // how much bot has health left when tries to escape
 
+   int snipe_frequency; // how often (out of 100 times) the bot with sniper weapon will go to a place with a long view
+   float snipe_time; // max time to stay there
+   int camp_frequency; // how often (out of 100 times) the bot that likes camping will wait for enemies near a strong weapon
+   float camp_time; // max time to wait
+
 #if 0
    qboolean can_shoot_through_walls; // can shoot through walls by sound
    int wallshoot_frequency; // how often (out of 100 times) the bot will try attack enemy behind wall
