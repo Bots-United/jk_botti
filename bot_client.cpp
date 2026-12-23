@@ -275,7 +275,6 @@ void BotClient_Valve_ItemPickup(void *p, int bot_index)
    {
       bots[bot_index].b_longjump = TRUE;
       bots[bot_index].f_combat_longjump = gpGlobals->time + 0.2;
-      bots[bot_index].b_combat_longjump = FALSE;
    }
 }
 

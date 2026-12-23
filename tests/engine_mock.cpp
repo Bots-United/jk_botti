@@ -493,7 +493,7 @@ __attribute__((weak)) void JumpLinksReset(void) {}
 __attribute__((weak)) void JumpLinksThink(double end_time) { (void)end_time; }
 __attribute__((weak)) int BotJumpSelectRoute(bot_t &pBot, int next_waypoint) { (void)pBot; return next_waypoint; }
 __attribute__((weak)) qboolean BotFollowJumpLink(bot_t &pBot, qboolean did_shoot) { (void)did_shoot; return pBot.jump_state != JUMP_NONE; }
-__attribute__((weak)) qboolean BotCombatGaussJump(bot_t &pBot) { return pBot.jump_state == JUMP_RUN_UP; }
+__attribute__((weak)) qboolean BotCombatJump(bot_t &pBot) { return BotIsTurningForCombatJump(pBot); }
 
 // bot_sound.cpp (weak: overridden by test_bot_sound.cpp which links bot_sound.o)
 __attribute__((weak)) void CSound::Clear(void) {}

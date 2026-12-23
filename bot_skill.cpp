@@ -66,7 +66,7 @@ typedef struct
    int random_jump_frequency; // how often (out of 100 times) the bot will do random jump
    int random_jump_duck_frequency; // how often (out of 100 times) the bot will do random duck when random jumping
    int random_duck_frequency; // how often (out of 100 times) the bot will do random duck jumping in combat mode
-   int random_longjump_frequency; // how often (out of 100 times) the bot will do random longjump instead of random jump
+   int random_longjump_frequency; // how often (out of 100 times) the bot will do longjump in combat when it is possible
    int route_longjump_frequency; // how often (out of 100 times) the bot will take shortcuts over gaps with longjump
 
 25:
@@ -110,7 +110,7 @@ bot_skill_settings_t default_skill_settings[5] = {
 //16:
      0.060, 0.03, 2.0,
 //19:
-     TRUE, 50, 75, 50, 100, 100,
+     TRUE, 50, 75, 50, 80, 100,
 //25:
      TRUE, 100, 100, 100, 1000.0, 400.0, 20.0,
      //TRUE, 99,
@@ -132,7 +132,7 @@ bot_skill_settings_t default_skill_settings[5] = {
 //16:
      0.120, 0.04, 3.0,
 //19:
-     TRUE, 35, 60, 35, 90, 90,
+     TRUE, 35, 60, 35, 50, 90,
 //25:
      TRUE, 50, 50, 50, 1000.0, 400.0, 10.0,
      //TRUE, 66,
@@ -154,7 +154,7 @@ bot_skill_settings_t default_skill_settings[5] = {
 //16:
      0.180, 0.05, 4.0,
 //19:
-     TRUE, 20, 40, 20, 70, 70,
+     TRUE, 20, 40, 20, 20, 70,
 //25:
      TRUE, 20, 20, 20, 1000.0, 400.0, 10.0,
      //TRUE, 33,
@@ -176,7 +176,7 @@ bot_skill_settings_t default_skill_settings[5] = {
 //16:
      0.240, 0.075, 6.0,
 //19:
-     TRUE, 10, 25, 10, 40, 40,
+     TRUE, 10, 25, 10, 0, 40,
 //25:
      FALSE, 0, 0, 0, 1000.0, 400.0, 10.0,
      //FALSE, 0,

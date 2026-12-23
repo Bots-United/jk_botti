@@ -22,6 +22,7 @@
 #include "waypoint.h"
 #include "bot_sound.h"
 #include "bot_trace.h"
+#include "bot_jump.h"
 #include "player.h"
 
 extern bot_weapon_t weapon_defs[MAX_WEAPONS];
@@ -77,7 +78,7 @@ static void BotPointGun(bot_t &pBot)
    v_deviation = UTIL_WrapAngles (Vector (pEdict->v.idealpitch, pEdict->v.ideal_yaw, 0) - pEdict->v.v_angle);
 
    // if bot is aiming at something, aim fast, else take our time...
-   if (pBot.b_combat_longjump)
+   if (BotIsTurningForCombatJump(pBot))
       speed = 0.7 + (turn_skill - 1) / 10; // fast aim
    else if(BotAimsAtSomething (pBot))
    {
@@ -2007,7 +2008,7 @@ void BotShootAtEnemy( bot_t &pBot )
    Vector v_enemy_aimpos = BotShootAtEnemyDetermineAimPoint(pBot, v_predicted_pos);
 
    // Enemy not visible?
-   if(!pBot.b_combat_longjump && !FVisibleEnemy(v_enemy_aimpos, pEdict, pBot.pBotEnemy))
+   if(!FVisibleEnemy(v_enemy_aimpos, pEdict, pBot.pBotEnemy))
    {
       char vis_reason[80];
       BotTraceFormat(vis_reason, sizeof(vis_reason),
@@ -2032,14 +2033,11 @@ void BotShootAtEnemy( bot_t &pBot )
    // adjust the view angle pitch to aim correctly
    enemy_angle.x = -enemy_angle.x;
 
-   if(!pBot.b_combat_longjump)
-   {
-      pEdict->v.idealpitch = enemy_angle.x;
-      BotFixIdealPitch(pEdict);
+   pEdict->v.idealpitch = enemy_angle.x;
+   BotFixIdealPitch(pEdict);
 
-      pEdict->v.ideal_yaw = enemy_angle.y;
-      BotFixIdealYaw(pEdict);
-   }
+   pEdict->v.ideal_yaw = enemy_angle.y;
+   BotFixIdealYaw(pEdict);
 
    Vector v_enemy_xy = v_enemy;
    v_enemy_xy.z = 0;  // ignore z component (up & down)

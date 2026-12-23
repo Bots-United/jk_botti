@@ -188,7 +188,6 @@ static void BotSpawnInit_SpecialAbilities( bot_t &pBot )
    pBot.b_longjump = FALSE;
    pBot.f_combat_longjump = 0.0;
    pBot.f_longjump_time = 0.0;
-   pBot.b_combat_longjump = FALSE;
 
    pBot.jump_state = JUMP_NONE;
    pBot.f_jump_retry_time = 0.0;
@@ -2382,36 +2381,6 @@ static qboolean BotRandomMovementHandlePending(bot_t &pBot)
        return TRUE;
    }
 
-   // stop trying to longjump after half a second
-   if (pBot.f_combat_longjump < gpGlobals->time - 0.5 && pBot.b_combat_longjump)
-      pBot.b_combat_longjump = FALSE;
-
-   // longjump
-   if (pBot.b_longjump && !pBot.b_in_water && pBot.b_on_ground &&
-       !FBitSet(pEdict->v.button, IN_DUCK) && !FBitSet(pEdict->v.button, IN_JUMP) &&
-       pEdict->v.velocity.Length() > 50 && pBot.b_combat_longjump &&
-       fabs(pEdict->v.v_angle.y - pEdict->v.ideal_yaw) <= 10)
-   {
-      // don't try to move for 1.0 seconds, otherwise the longjump is fucked up
-      pBot.f_longjump_time = gpGlobals->time + 1.0;
-
-      // we're done trying to do a longjump
-      pBot.b_combat_longjump = FALSE;
-
-      // don't do another one for a certain amount of time
-      if (RANDOM_LONG2(1,100) > 10)
-         pBot.f_combat_longjump = gpGlobals->time + 1.0;
-      else
-         pBot.f_combat_longjump = gpGlobals->time + RANDOM_FLOAT2(3.0, 5.0);
-
-      // actually do the longjump
-      pEdict->v.button |= IN_DUCK;
-      pBot.b_longjump_do_jump = TRUE;
-
-      //UTIL_ConsolePrintf("%s doing longjump! - combat\n", STRING(pEdict->v.netname));
-      return TRUE;
-   }
-
    return FALSE;
 }
 
@@ -2420,12 +2389,10 @@ static qboolean BotRandomMovementCanStart(bot_t &pBot)
 {
    edict_t *pEdict = pBot.pEdict;
 
-   // random jump or duck or longjump?
+   // random jump or duck?
    if (pBot.jump_state != JUMP_NONE ||
        pBot.f_random_jump_time > gpGlobals->time ||
-       pBot.f_random_duck_time > gpGlobals->time ||
-       pBot.f_combat_longjump > gpGlobals->time ||
-       pBot.b_combat_longjump)
+       pBot.f_random_duck_time > gpGlobals->time)
    {
       return FALSE;
    }
@@ -2445,56 +2412,8 @@ static qboolean BotRandomMovementCanStart(bot_t &pBot)
 }
 
 
-static qboolean BotRandomMovementStartLongjump(bot_t &pBot, float max_lj_distance)
+static void BotDoRandomMovement_EvaluateConditions(bot_t &pBot, float moved_distance, qboolean &jump, qboolean &duck)
 {
-   edict_t *pEdict = pBot.pEdict;
-   Vector vecSrc, target_angle;
-   TraceResult tr;
-   int mod;
-
-   vecSrc = pEdict->v.origin;
-   mod = RANDOM_LONG2(1, 100) <= 50 ? -1 : 1;
-
-   // get a random angle (-30 or 30)
-   for (int i = 1; i >= -1; i-=2)
-   {
-      target_angle.x = -pEdict->v.v_angle.x;
-      target_angle.y = UTIL_WrapAngle(pEdict->v.v_angle.y + 30 * (mod * i));
-      target_angle.z = pEdict->v.v_angle.z;
-
-      // trace a hull toward the current waypoint the distance of a longjump (depending on gravity)
-      UTIL_TraceMove(vecSrc, vecSrc + UTIL_AnglesToForward(target_angle) * max_lj_distance, dont_ignore_monsters, pEdict, &tr);
-
-      // make sure it's clear
-      if (tr.flFraction > 0.999999f)
-      {
-         //UTIL_ConsolePrintf("%s - Clear longjump path found\n", STRING(pEdict->v.netname));
-         pBot.b_combat_longjump = TRUE;
-
-         pEdict->v.ideal_yaw = target_angle.y;
-
-         BotFixIdealYaw(pEdict);
-
-         break;
-      }
-   }
-
-   pBot.f_combat_longjump = gpGlobals->time + RANDOM_FLOAT2(0.3, 0.6); // don't try too often
-
-   if(pBot.b_combat_longjump)
-   {
-      pBot.prev_random_type = 3;
-      return TRUE;
-   }
-
-   return FALSE;
-}
-
-
-static void BotDoRandomMovement_EvaluateConditions(bot_t &pBot, float moved_distance, qboolean &jump, qboolean &duck, qboolean &lj, float &max_lj_distance)
-{
-   edict_t *pEdict = pBot.pEdict;
-
    // if in combat mode jump more
    jump = (pBot.prev_random_type != 1 && pBot.f_random_jump_time <= gpGlobals->time &&
            (!pBot.b_narrow_path || pBot.pBotEnemy != NULL) &&
@@ -2504,32 +2423,13 @@ static void BotDoRandomMovement_EvaluateConditions(bot_t &pBot, float moved_dist
    duck = (pBot.prev_random_type != 2 && pBot.f_random_duck_time <= gpGlobals->time &&
            pBot.pBotEnemy != NULL &&
            RANDOM_LONG2(1, 100) <= skill_settings[pBot.bot_skill].random_duck_frequency);
-
-   lj = (pBot.prev_random_type != 3 && pBot.b_longjump && pBot.f_combat_longjump <= gpGlobals->time && !pBot.b_combat_longjump &&
-         skill_settings[pBot.bot_skill].can_longjump &&
-         pBot.pBotEnemy != NULL && fabs(pEdict->v.v_angle.y - pEdict->v.ideal_yaw) <= 30.0f &&
-         RANDOM_LONG2(1, 100) <= skill_settings[pBot.bot_skill].random_longjump_frequency);
-
-   if(lj)
-   {
-      max_lj_distance = LONGJUMP_DISTANCE * (800 / CVAR_GET_FLOAT("sv_gravity"));
-      float target_distance = (UTIL_GetOriginWithExtent(pBot, pBot.pBotEnemy) - pEdict->v.origin).Length();
-
-      lj = (target_distance > 128.0f && target_distance < max_lj_distance);
-   }
 }
 
 
-static qboolean BotDoRandomMovement_SelectAction(bot_t &pBot, qboolean &jump, qboolean &duck, qboolean &lj)
+static qboolean BotDoRandomMovement_SelectAction(bot_t &pBot, qboolean &jump, qboolean &duck)
 {
    // ofcourse if we get multiple matches here we need to select
-   if(lj)
-   {
-      // lj happens so rarely that it overrides others
-      jump = FALSE;
-      duck = FALSE;
-   }
-   else if(jump || duck)
+   if(jump || duck)
    {
       if(jump && duck)
       {
@@ -2537,7 +2437,7 @@ static qboolean BotDoRandomMovement_SelectAction(bot_t &pBot, qboolean &jump, qb
          duck = !jump;
       }
    }
-   else if(!jump && !duck && !lj)
+   else
    {
       switch(pBot.prev_random_type)
       {
@@ -2546,9 +2446,6 @@ static qboolean BotDoRandomMovement_SelectAction(bot_t &pBot, qboolean &jump, qb
          break;
       case 2:
          pBot.f_random_duck_time = gpGlobals->time + RANDOM_FLOAT2(0.3,0.5);
-         break;
-      case 3:
-         pBot.f_combat_longjump = gpGlobals->time + RANDOM_FLOAT2(0.3,0.5);
          break;
       default:
          break;
@@ -2562,7 +2459,7 @@ static qboolean BotDoRandomMovement_SelectAction(bot_t &pBot, qboolean &jump, qb
 }
 
 
-static void BotDoRandomMovement_ExecuteAction(bot_t &pBot, qboolean jump, qboolean duck, qboolean lj, float max_lj_distance)
+static void BotDoRandomMovement_ExecuteAction(bot_t &pBot, qboolean jump, qboolean duck)
 {
    edict_t *pEdict = pBot.pEdict;
 
@@ -2598,19 +2495,11 @@ static void BotDoRandomMovement_ExecuteAction(bot_t &pBot, qboolean jump, qboole
 
       pBot.f_duck_time = gpGlobals->time + RANDOM_FLOAT2(0.3, 0.45);
       pBot.f_random_duck_time = pBot.f_duck_time + RANDOM_FLOAT2(0.3, 0.6); // don't try too often
-
-      return;
-   }
-
-   // combat mode random longjumping
-   if(lj)
-   {
-      BotRandomMovementStartLongjump(pBot, max_lj_distance);
    }
 }
 
 
-static void BotDoRandomJumpingAndDuckingAndLongJumping(bot_t &pBot, float moved_distance)
+static void BotDoRandomJumpingAndDucking(bot_t &pBot, float moved_distance)
 {
    //
    // PART1 -- handle actions that are not finished
@@ -2628,15 +2517,14 @@ static void BotDoRandomJumpingAndDuckingAndLongJumping(bot_t &pBot, float moved_
    // PART3 -- start new actions, first check if contitions are right, then select, then act
    //
 
-   qboolean jump, duck, lj;
-   float max_lj_distance = 0.0;
+   qboolean jump, duck;
 
-   BotDoRandomMovement_EvaluateConditions(pBot, moved_distance, jump, duck, lj, max_lj_distance);
+   BotDoRandomMovement_EvaluateConditions(pBot, moved_distance, jump, duck);
 
-   if (BotDoRandomMovement_SelectAction(pBot, jump, duck, lj))
+   if (BotDoRandomMovement_SelectAction(pBot, jump, duck))
       return;
 
-   BotDoRandomMovement_ExecuteAction(pBot, jump, duck, lj, max_lj_distance);
+   BotDoRandomMovement_ExecuteAction(pBot, jump, duck);
 }
 
 
@@ -2716,6 +2604,11 @@ static void BotThinkUpdatePhysicsState(bot_t &pBot)
 static void BotThinkHandleEnemy_FindAndAim(bot_t &pBot)
 {
    edict_t *pEdict = pBot.pEdict;
+
+   // remember enemy while looking elsewhere for a jump
+   if(pBot.pBotEnemy != NULL && pBot.jump_state != JUMP_NONE && pBot.jump_link.src < 0 && IsAlive(pBot.pBotEnemy) &&
+      (pBot.jump_state == JUMP_RUN_UP || pBot.f_jump_state_time + 0.5f > gpGlobals->time))
+      return;
 
    if(BotWeaponCanAttack(pBot, FALSE) &&
       ((pBot.b_has_enough_ammo_for_good_weapon && !pBot.b_low_health) || pBot.f_last_time_attacked > gpGlobals->time - 3.0f))
@@ -2799,7 +2692,7 @@ static qboolean BotThinkHandleEnemy(bot_t &pBot)
    // does have an enemy?
    if (pBot.pBotEnemy != NULL)
    {
-      if(BotCombatGaussJump(pBot))
+      if(BotCombatJump(pBot))
       {
          DidShootAtEnemy = TRUE;  // looks away from enemy
       }
@@ -3185,7 +3078,7 @@ void BotThink( bot_t &pBot )
    if (pBot.f_pause_time > gpGlobals->time || pBot.f_longjump_time > gpGlobals->time)
       pBot.f_move_speed = pBot.f_strafe_direction = 0;  // don't move while pausing
 
-   BotDoRandomJumpingAndDuckingAndLongJumping(pBot, moved_distance);
+   BotDoRandomJumpingAndDucking(pBot, moved_distance);
 
    BotDuckUnderOwnTripmines(pBot);
 

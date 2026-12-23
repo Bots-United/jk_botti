@@ -667,7 +667,6 @@ static int test_BotSpawnInit_resets_fields(void)
    ASSERT_TRUE(bot.b_use_HEV_station == FALSE);
    ASSERT_TRUE(bot.b_longjump_do_jump == FALSE);
    ASSERT_TRUE(bot.b_longjump == FALSE);
-   ASSERT_TRUE(bot.b_combat_longjump == FALSE);
    ASSERT_INT(bot.current_weapon_index, -1);
    ASSERT_TRUE(bot.current_weapon.iId == 0);
    ASSERT_FLOAT(bot.f_max_speed, 320.0f);
@@ -2364,7 +2363,7 @@ static int test_BotDoStrafe_ladder_no_waypoint(void)
 }
 
 // ============================================================
-// BotDoRandomJumpingAndDuckingAndLongJumping tests
+// BotDoRandomJumpingAndDucking tests
 // ============================================================
 
 static int test_BotDoRandom_longjump_do_jump(void)
@@ -2378,7 +2377,7 @@ static int test_BotDoRandom_longjump_do_jump(void)
    bot.b_longjump_do_jump = TRUE;
    e->v.button = 0;
 
-   BotDoRandomJumpingAndDuckingAndLongJumping(bot, 10.0f);
+   BotDoRandomJumpingAndDucking(bot, 10.0f);
 
    ASSERT_TRUE(bot.b_longjump_do_jump == FALSE);
    ASSERT_TRUE((e->v.button & IN_DUCK) != 0);
@@ -2402,7 +2401,7 @@ static int test_BotDoRandom_mid_air_duck(void)
    bot.f_random_jump_duck_end = gpGlobals->time + 1.0f; // not ended
    e->v.button = 0;
 
-   BotDoRandomJumpingAndDuckingAndLongJumping(bot, 10.0f);
+   BotDoRandomJumpingAndDucking(bot, 10.0f);
 
    ASSERT_TRUE((e->v.button & IN_DUCK) != 0);
 
@@ -2424,11 +2423,10 @@ static int test_BotDoRandom_not_on_ground(void)
    bot.f_random_jump_time = 0;
    bot.f_random_duck_time = 0;
    bot.f_combat_longjump = 0;
-   bot.b_combat_longjump = FALSE;
    bot.b_on_ground = 0; // NOT on ground
    e->v.button = 0;
 
-   BotDoRandomJumpingAndDuckingAndLongJumping(bot, 10.0f);
+   BotDoRandomJumpingAndDucking(bot, 10.0f);
 
    // Should not have jumped or ducked
    ASSERT_TRUE((e->v.button & (IN_DUCK | IN_JUMP)) == 0);
@@ -3611,7 +3609,7 @@ static int test_BotDoRandom_duck_end_cleanup(void)
    bot.f_random_jump_duck_time = gpGlobals->time - 1.0f; // active, past
    bot.f_random_jump_duck_end = gpGlobals->time - 0.5f; // also expired
 
-   BotDoRandomJumpingAndDuckingAndLongJumping(bot, 10.0f);
+   BotDoRandomJumpingAndDucking(bot, 10.0f);
 
    // Both timers should be reset to 0
    ASSERT_FLOAT(bot.f_random_jump_duck_time, 0.0f);
@@ -3637,7 +3635,6 @@ static int test_BotDoRandom_jump_start(void)
    bot.f_random_jump_time = 0.0f;
    bot.f_random_duck_time = 0.0f;
    bot.f_combat_longjump = 0.0f;
-   bot.b_combat_longjump = FALSE;
    bot.prev_random_type = 0;
    bot.pBotPickupItem = NULL;
 
@@ -3652,7 +3649,7 @@ static int test_BotDoRandom_jump_start(void)
 
    mock_random_long_ret = 50; // <= 100 -> jump
 
-   BotDoRandomJumpingAndDuckingAndLongJumping(bot, 10.0f);
+   BotDoRandomJumpingAndDucking(bot, 10.0f);
 
    ASSERT_TRUE(FBitSet(e->v.button, IN_JUMP));
    ASSERT_INT(bot.prev_random_type, 1);
@@ -3677,7 +3674,6 @@ static int test_BotDoRandom_duck_start(void)
    bot.f_random_jump_time = 0.0f;
    bot.f_random_duck_time = 0.0f;
    bot.f_combat_longjump = 0.0f;
-   bot.b_combat_longjump = FALSE;
    bot.prev_random_type = 0;
    bot.pBotPickupItem = NULL;
 
@@ -3690,7 +3686,7 @@ static int test_BotDoRandom_duck_start(void)
 
    mock_random_long_ret = 50;
 
-   BotDoRandomJumpingAndDuckingAndLongJumping(bot, 10.0f);
+   BotDoRandomJumpingAndDucking(bot, 10.0f);
 
    ASSERT_TRUE(FBitSet(e->v.button, IN_DUCK));
    ASSERT_INT(bot.prev_random_type, 2);
@@ -4633,61 +4629,8 @@ static int test_BotFindItem_func_outside_fov(void)
 }
 
 // ============================================================
-// Phase 5: BotDoRandom longjump
+// Phase 5: BotDoRandom
 // ============================================================
-
-static int test_BotDoRandom_longjump_execute(void)
-{
-   TEST("BotDoRandom: longjump conditions met -> duck+do_jump");
-   setup_engine_funcs();
-
-   edict_t *e = mock_alloc_edict();
-   bot_t bot;
-   setup_alive_bot(bot, e);
-   bot.b_longjump = TRUE;
-   bot.b_on_ground = TRUE;
-   bot.b_on_ladder = FALSE;
-   bot.b_in_water = FALSE;
-   bot.b_combat_longjump = TRUE;
-   bot.f_combat_longjump = gpGlobals->time; // not expired yet
-   e->v.velocity = Vector(100, 0, 0); // > 50
-   e->v.v_angle.y = 45.0f;
-   e->v.ideal_yaw = 45.0f; // fabs(v_angle.y - ideal_yaw) <= 10
-   e->v.button = 0;
-
-   BotDoRandomJumpingAndDuckingAndLongJumping(bot, 10.0f);
-
-   // Should have set up longjump
-   ASSERT_TRUE(FBitSet(e->v.button, IN_DUCK));
-   ASSERT_TRUE(bot.b_longjump_do_jump == TRUE);
-   ASSERT_TRUE(bot.b_combat_longjump == FALSE); // cleared after execute
-   ASSERT_TRUE(bot.f_longjump_time > gpGlobals->time);
-
-   PASS();
-   return 0;
-}
-
-static int test_BotDoRandom_combat_lj_timeout(void)
-{
-   TEST("BotDoRandom: combat longjump expired -> clears flag");
-   setup_engine_funcs();
-
-   edict_t *e = mock_alloc_edict();
-   bot_t bot;
-   setup_alive_bot(bot, e);
-   bot.b_combat_longjump = TRUE;
-   bot.f_combat_longjump = gpGlobals->time - 1.0f; // expired > 0.5s ago
-   bot.b_on_ground = TRUE;
-   bot.b_longjump = TRUE;
-   e->v.velocity = Vector(10, 0, 0); // < 50, won't execute longjump
-
-   BotDoRandomJumpingAndDuckingAndLongJumping(bot, 10.0f);
-
-   ASSERT_FALSE(bot.b_combat_longjump);
-
-   PASS();
-   return 0;
-}
 
 static int test_BotDoRandom_timer_active_return(void)
 {
@@ -4701,7 +4644,7 @@ static int test_BotDoRandom_timer_active_return(void)
    bot.f_random_jump_time = gpGlobals->time + 5.0f; // active timer
    e->v.button = 0;
 
-   BotDoRandomJumpingAndDuckingAndLongJumping(bot, 10.0f);
+   BotDoRandomJumpingAndDucking(bot, 10.0f);
 
    // Should return early without jumping or ducking
    ASSERT_TRUE((e->v.button & (IN_JUMP | IN_DUCK)) == 0);
@@ -4726,104 +4669,9 @@ static int test_BotDoRandom_item_pickup_skip(void)
    item->v.frame = 0; // not used up
    e->v.button = 0;
 
-   BotDoRandomJumpingAndDuckingAndLongJumping(bot, 10.0f);
+   BotDoRandomJumpingAndDucking(bot, 10.0f);
 
    ASSERT_TRUE((e->v.button & (IN_JUMP | IN_DUCK)) == 0);
-
-   PASS();
-   return 0;
-}
-
-static int test_BotDoRandom_longjump_path_clear(void)
-{
-   TEST("BotDoRandom: combat longjump trace clear -> sets flag");
-   setup_engine_funcs();
-
-   edict_t *e = mock_alloc_edict();
-   edict_t *enemy = mock_alloc_edict();
-   enemy->v.origin = Vector(400, 0, 0);
-   enemy->v.flags = FL_CLIENT;
-
-   bot_t bot;
-   setup_alive_bot(bot, e);
-   bot.b_on_ground = TRUE;
-   bot.b_longjump = TRUE;
-   bot.b_combat_longjump = FALSE;
-   bot.pBotEnemy = enemy;
-   bot.f_move_speed = 100.0f;
-   bot.prev_random_type = 0;
-   bot.pBotPickupItem = NULL;
-   e->v.v_angle = Vector(0, 0, 0);
-   e->v.ideal_yaw = 0;
-   e->v.button = 0;
-
-   for (int i = 0; i < 5; i++)
-   {
-      skill_settings[i].random_jump_frequency = 0;
-      skill_settings[i].random_duck_frequency = 0;
-      skill_settings[i].random_longjump_frequency = 100;
-      skill_settings[i].can_longjump = 1;
-   }
-
-   mock_random_long_ret = 50; // <= 100 -> lj selected
-
-   // Default trace is clear (flFraction = 1.0) -> path clear
-
-   BotDoRandomJumpingAndDuckingAndLongJumping(bot, 10.0f);
-
-   ASSERT_TRUE(bot.b_combat_longjump == TRUE);
-   ASSERT_INT(bot.prev_random_type, 3);
-
-   PASS();
-   return 0;
-}
-
-static void trace_wall_on_left(const float *v1, const float *v2, int, int, edict_t *, TraceResult *ptr)
-{
-   ptr->flFraction = (v2[1] > v1[1] + 1.0f) ? 0.2f : 1.0f;
-   for (int i = 0; i < 3; i++)
-      ptr->vecEndPos[i] = v1[i] + (v2[i] - v1[i]) * ptr->flFraction;
-}
-
-static int test_BotDoRandom_longjump_turns_to_clear_side(void)
-{
-   TEST("BotDoRandom: combat longjump, wall on one side -> other side");
-
-   // try both sides first
-   for (int first = 0; first < 2; first++)
-   {
-      setup_engine_funcs();
-
-      edict_t *e = mock_alloc_edict();
-      edict_t *enemy = mock_alloc_edict();
-      enemy->v.origin = Vector(400, 0, 0);
-      enemy->v.flags = FL_CLIENT;
-
-      bot_t bot;
-      setup_alive_bot(bot, e);
-      bot.b_on_ground = TRUE;
-      bot.b_longjump = TRUE;
-      bot.pBotEnemy = enemy;
-      bot.f_move_speed = 100.0f;
-      e->v.v_angle = Vector(0, 0, 0);
-      e->v.ideal_yaw = 10;
-
-      for (int i = 0; i < 5; i++)
-      {
-         skill_settings[i].random_jump_frequency = 0;
-         skill_settings[i].random_duck_frequency = 0;
-         skill_settings[i].random_longjump_frequency = 100;
-         skill_settings[i].can_longjump = 1;
-      }
-
-      mock_random_long_ret = first ? 75 : 25;
-      mock_trace_hull_fn = trace_wall_on_left;
-
-      BotDoRandomJumpingAndDuckingAndLongJumping(bot, 10.0f);
-
-      ASSERT_TRUE(bot.b_combat_longjump == TRUE);
-      ASSERT_FLOAT_NEAR(e->v.ideal_yaw, -30.0f, 0.01f);
-   }
 
    PASS();
    return 0;
@@ -4849,7 +4697,7 @@ static int test_BotDoRandom_none_selected_cooldowns(void)
    // All frequencies = 0, so nothing selected
    bot.prev_random_type = 1; // was jump
 
-   BotDoRandomJumpingAndDuckingAndLongJumping(bot, 10.0f);
+   BotDoRandomJumpingAndDucking(bot, 10.0f);
 
    // f_random_jump_time should be updated (cooldown for prev type 1)
    ASSERT_TRUE(bot.f_random_jump_time > gpGlobals->time);
@@ -5310,6 +5158,45 @@ static int test_BotThink_weak_weapon_shoots_enemy(void)
    return 0;
 }
 
+static int test_BotThink_combat_jump_keeps_enemy(void)
+{
+   TEST("BotThink: enemy is kept while looking away for a jump");
+   setup_engine_funcs();
+   setup_weapon_defs_for_weak_weapon_tests();
+
+   edict_t *e = mock_alloc_edict();
+   edict_t *enemy = mock_alloc_edict();
+   enemy->v.health = 100;
+   enemy->v.takedamage = DAMAGE_YES;
+   enemy->v.solid = SOLID_SLIDEBOX;
+   enemy->v.origin = Vector(-300, 0, 0);
+   bot_t bot;
+   setup_spawn_weapons_bot(bot, e);
+   bot.f_last_time_attacked = gpGlobals->time;
+   bot.pBotEnemy = enemy;
+   bot.jump_link.src = JUMP_DODGE;
+   bot.jump_state = JUMP_RUN_UP;
+
+   BotThink(bot);
+   ASSERT_INT(mock_BotFindEnemy_count, 0);
+   ASSERT_INT(mock_BotShootAtEnemy_count, 0);
+
+   // shoots in the air
+   bot.jump_state = JUMP_FLYING;
+   bot.f_jump_state_time = gpGlobals->time;
+   BotThink(bot);
+   ASSERT_INT(mock_BotFindEnemy_count, 0);
+   ASSERT_INT(mock_BotShootAtEnemy_count, 1);
+
+   // had time to turn back
+   bot.f_jump_state_time = gpGlobals->time - 0.6f;
+   BotThink(bot);
+   ASSERT_INT(mock_BotFindEnemy_count, 1);
+
+   PASS();
+   return 0;
+}
+
 static int test_BotThink_enemy_on_ladder_jumps(void)
 {
    TEST("BotThink: has enemy while on ladder -> shoots and jumps off");
@@ -5700,16 +5587,13 @@ int main(void)
    fail |= test_BotFindItem_pickup_cleared_nodraw();
    fail |= test_BotFindItem_func_outside_fov();
 
-   // Phase 5: BotDoRandom longjump
-   fail |= test_BotDoRandom_longjump_execute();
-   fail |= test_BotDoRandom_combat_lj_timeout();
+   // Phase 5: BotDoRandom
    fail |= test_BotDoRandom_timer_active_return();
    fail |= test_BotDoRandom_item_pickup_skip();
-   fail |= test_BotDoRandom_longjump_path_clear();
-   fail |= test_BotDoRandom_longjump_turns_to_clear_side();
    fail |= test_BotDoRandom_none_selected_cooldowns();
 
    // Phase 6: BotThink combat
+   fail |= test_BotThink_combat_jump_keeps_enemy();
    fail |= test_BotThink_jump_run_up();
    fail |= test_BotThink_enemy_shoot();
    fail |= test_BotThink_enemy_zoom_off();
