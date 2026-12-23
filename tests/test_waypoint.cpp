@@ -4549,6 +4549,16 @@ static qboolean waypoint_route_exists(int src, int dest)
    return visited[dest];
 }
 
+static int num_water_searches;
+
+static int pool_contents_count_searches(const float *p)
+{
+   // neighbour of the start of third search
+   if (p[0] == 3200.0f + SWIM_GRID && p[1] == 0.0f && p[2] == -60.0f)
+      num_water_searches++;
+   return pool_contents(p);
+}
+
 static int test_WaypointConnectWater(void)
 {
    printf("WaypointConnectWater:\n");
@@ -4560,7 +4570,8 @@ static int test_WaypointConnectWater(void)
    WaypointAddSpawnObjects();
    ASSERT_TRUE(num_waypoints > 3);
    ASSERT_TRUE(waypoint_route_exists(0, 1));
-   ASSERT_TRUE(g_waypoint_updated);
+   ASSERT_TRUE(g_waypoint_repaired);
+   ASSERT_FALSE(g_waypoint_updated);
    ASSERT_INT(WaypointSlowFloydsState(), 0);
    {
       // last one is on the edge of the pool, others are in water
@@ -4665,10 +4676,43 @@ static int test_WaypointConnectWater(void)
    TEST("stops when out of free waypoints");
    setup_pool(tunnel_to_room, 4);
    setup_room_waypoints();
-   for (int i = 3; i < MAX_WAYPOINTS; i++)
+   for (int i = 3; i < MAX_WAYPOINTS - 1; i++)
       setup_waypoint(i, Vector(0, 0, 0), W_FL_AIMING, 0);
    WaypointAddSpawnObjects();
+   ASSERT_INT(num_waypoints, MAX_WAYPOINTS - 1);  // no part of route
+   ASSERT_FALSE(g_waypoint_repaired);
+   PASS();
+
+   TEST("places of deleted waypoints are used");
+   setup_pool(tunnel_to_room, 4);
+   setup_room_waypoints();
+   for (int i = 3; i < MAX_WAYPOINTS; i++)
+      setup_waypoint(i, Vector(0, 0, 0), (i < 40) ? W_FL_DELETED : W_FL_AIMING, 0);
+   WaypointAddSpawnObjects();
    ASSERT_INT(num_waypoints, MAX_WAYPOINTS);
+   ASSERT_TRUE(waypoint_route_exists(0, 1));
+   PASS();
+
+   TEST("large waters without way out are not searched forever");
+   {
+      static const open_box_t large_pools[] = {
+         { {-600, -600, -300}, {600, 600, 200} },
+         { {1000, -600, -300}, {2200, 600, 200} },
+         { {3000, -200, -100}, {3400, 200, 200} },
+         { {5000, 0, 0}, {5400, 400, 200} },
+      };
+      setup_pool(large_pools, 3);
+      setup_waypoint(0, Vector(0, 0, -100), 0, 0);
+      setup_waypoint(1, Vector(1600, 0, -100), 0, 0);
+      setup_waypoint(2, Vector(3200, 0, -60), 0, 0);
+      setup_waypoint(3, Vector(5200, 200, 36), 0, 0);
+      pool_num_boxes = 4;
+      num_water_searches = 0;
+      mock_point_contents_fn = pool_contents_count_searches;
+      WaypointAddSpawnObjects();
+      ASSERT_INT(num_waypoints, 4);
+      ASSERT_INT(num_water_searches, 0);  // the third pool was not searched
+   }
    PASS();
 
    return 0;
@@ -4763,7 +4807,8 @@ static int test_WaypointConnectLadders(void)
    ASSERT_INT(count_ladder_waypoints(), 4);
    ASSERT_TRUE(ladder_has_route(0, 1));
    ASSERT_TRUE(ladder_has_route(1, 0));
-   ASSERT_TRUE(g_waypoint_updated);
+   ASSERT_TRUE(g_waypoint_repaired);
+   ASSERT_FALSE(g_waypoint_updated);
    for (int i = 0; i < num_waypoints; i++)
       if (waypoints[i].flags & W_FL_LADDER)
       {
@@ -4778,10 +4823,10 @@ static int test_WaypointConnectLadders(void)
       WaypointAddSpawnObjects();
       ASSERT_INT(num_waypoints, count);
       g_ladders_checked = FALSE;
-      g_waypoint_updated = FALSE;
+      g_waypoint_repaired = FALSE;
       WaypointAddSpawnObjects();
       ASSERT_INT(num_waypoints, count);
-      ASSERT_FALSE(g_waypoint_updated);
+      ASSERT_FALSE(g_waypoint_repaired);
    }
    PASS();
 
@@ -4858,6 +4903,178 @@ static int test_WaypointConnectLadders(void)
    return 0;
 }
 
+static int test_WaypointRepairSave(void)
+{
+   printf("Saving after repairs at map start:\n");
+
+   enter_temp_dir();
+
+   TEST("repairs alone are not saved automatically");
+   setup_ladder_room();
+   g_waypoint_paths = TRUE;
+   setup_path(0, 0);
+   setup_path(1, 1);
+   WaypointAddSpawnObjects();
+   ASSERT_TRUE(num_waypoints > 2);
+   unlink("valve/addons/jk_botti/waypoints/testmap.wpt");
+   WaypointAutoSave();
+   ASSERT_FALSE(WaypointLoad(NULL));
+   PASS();
+
+   TEST("items found from the map are saved without repairs");
+   setup_ladder_room();
+   g_waypoint_paths = TRUE;
+   setup_path(0, 0);
+   setup_path(1, 1);
+   spawnpoints[0].origin = Vector(-300, 0, 46);
+   spawnpoints[0].flags = W_FL_WEAPON;
+   num_spawnpoints = 1;
+   WaypointAddSpawnObjects();
+   ASSERT_TRUE(num_waypoints > 3);
+   ASSERT_TRUE(ladder_has_route(2, 1));
+   ASSERT_FALSE(g_waypoint_updated);
+   WaypointAutoSave();
+   ASSERT_TRUE(WaypointLoad(NULL));
+   ASSERT_INT(num_waypoints, 3);
+   ASSERT_INT(waypoints[2].flags, W_FL_WEAPON);
+   ASSERT_INT(count_ladder_waypoints(), 0);
+   ASSERT_FALSE(ladder_has_route(2, 1));
+   PASS();
+
+   TEST("command saves also repairs");
+   setup_ladder_room();
+   WaypointAddSpawnObjects();
+   {
+      int count = num_waypoints;
+      WaypointSave();
+      ASSERT_TRUE(WaypointLoad(NULL));
+      ASSERT_INT(num_waypoints, count);
+      ASSERT_TRUE(ladder_has_route(0, 1));
+   }
+   PASS();
+
+   TEST("saving at map end does not remove repairs saved with command");
+   setup_ladder_room();
+   g_waypoint_paths = TRUE;
+   spawnpoints[0].origin = Vector(-300, 0, 46);
+   spawnpoints[0].flags = W_FL_WEAPON;
+   num_spawnpoints = 1;
+   WaypointAddSpawnObjects();
+   ASSERT_PTR_NOT_NULL(unrepaired_waypoints);
+   {
+      int count = num_waypoints;
+      WaypointSave();
+      ASSERT_PTR_NULL(unrepaired_waypoints);
+      WaypointAutoSave();
+      ASSERT_INT(num_waypoints, count);
+      ASSERT_TRUE(WaypointLoad(NULL));
+      ASSERT_INT(num_waypoints, count);
+      ASSERT_TRUE(ladder_has_route(0, 1));
+   }
+   PASS();
+
+   TEST("restored waypoints are not marked as repaired when saving fails");
+   setup_ladder_room();
+   g_waypoint_updated = TRUE;
+   WaypointAddSpawnObjects();
+   ASSERT_TRUE(g_waypoint_repaired);
+   g_waypoint_testing = TRUE;
+   WaypointAutoSave();
+   g_waypoint_testing = FALSE;
+   ASSERT_INT(num_waypoints, 2);
+   ASSERT_FALSE(g_waypoint_repaired);
+   ASSERT_TRUE(g_waypoint_updated);
+   PASS();
+
+   TEST("items that only change flags do not cancel saving of lifts");
+   for (int lift_added = 0; lift_added < 2; lift_added++)
+   {
+      setup_pool(ladder_room, 2);
+      setup_waypoint(0, Vector(-200, 0, 46), 0, 0);
+      setup_waypoint(1, Vector(-300, 0, 46), 0, 0);
+      g_lifts_added = lift_added;
+      g_waypoint_updated = lift_added;
+      spawnpoints[0].origin = Vector(-300, 0, 46);
+      spawnpoints[0].flags = W_FL_WEAPON;
+      num_spawnpoints = 1;
+      WaypointAddSpawnObjects();
+      ASSERT_INT(num_waypoints, 2);
+      ASSERT_INT(waypoints[1].flags, W_FL_WEAPON);
+      ASSERT_INT(g_waypoint_updated, lift_added);
+   }
+   PASS();
+
+   TEST("nothing to save again after saving");
+   setup_ladder_room();
+   WaypointAddSpawnObjects();
+   WaypointSave();
+   unlink("valve/addons/jk_botti/waypoints/testmap.wpt");
+   WaypointSave();
+   WaypointAutoSave();
+   ASSERT_FALSE(WaypointLoad(NULL));
+   PASS();
+
+   TEST("no repairs for waypoints made after map start");
+   setup_ladder_room();
+   num_waypoints = 0;
+   WaypointAddSpawnObjects();
+   setup_waypoint(0, Vector(-200, 0, 46), 0, 0);
+   setup_waypoint(1, Vector(200, 0, 206), 0, 0);
+   g_waypoint_updated = TRUE;
+   WaypointAddSpawnObjects();
+   ASSERT_INT(num_waypoints, 2);
+   ASSERT_TRUE(g_waypoint_updated);
+   PASS();
+
+   TEST("clearing waypoints forgets the backup");
+   setup_ladder_room();
+   g_waypoint_updated = TRUE;
+   WaypointAddSpawnObjects();
+   ASSERT_PTR_NOT_NULL(unrepaired_waypoints);
+   WaypointInit();
+   ASSERT_PTR_NULL(unrepaired_waypoints);
+   PASS();
+
+   TEST("other changes are saved, without repairs updated state is kept");
+   setup_pool(ladder_room, 2);
+   setup_waypoint(0, Vector(-200, 0, 46), 0, 0);
+   setup_waypoint(1, Vector(-300, 0, 46), 0, 0);
+   setup_path(0, 1);
+   setup_path(1, 0);
+   g_waypoint_updated = TRUE;
+   WaypointAddSpawnObjects();
+   ASSERT_TRUE(g_waypoint_updated);
+   WaypointAutoSave();
+   ASSERT_TRUE(WaypointLoad(NULL));
+   ASSERT_INT(num_waypoints, 2);
+   PASS();
+
+   TEST("route matrix is saved only when it matches with the file");
+   for (int repaired = 0; repaired < 2; repaired++)
+   {
+      setup_pool(ladder_room, 2);
+      setup_waypoint(0, Vector(-200, 0, 46), 0, 0);
+      setup_waypoint(1, Vector(-300, 0, 46), 0, 0);
+      setup_path(0, 1);
+      WaypointRouteInit(TRUE);
+      g_waypoint_repaired = repaired;
+      while (WaypointSlowFloyds() != -1)
+         ;
+      ASSERT_TRUE(wp_matrix_initialized);
+      ASSERT_INT(wp_matrix_save_on_mapend, !repaired);
+   }
+   PASS();
+
+   TEST("matrix is not saved after waypoints are cleared");
+   wp_matrix_save_on_mapend = TRUE;
+   WaypointInit();
+   ASSERT_FALSE(wp_matrix_save_on_mapend);
+   PASS();
+
+   leave_temp_dir();
+   return 0;
+}
+
 static int test_ladder_geometry(void)
 {
    printf("Ladder geometry:\n");
@@ -4870,6 +5087,43 @@ static int test_ladder_geometry(void)
       Vector v_origin = LadderClimbOrigin(side, 100.0f);
       ASSERT_FLOAT_NEAR(v_origin.x, -20.0f, 0.01f);
       ASSERT_FLOAT_NEAR(v_origin.z, 100.0f, 0.01f);
+   }
+   PASS();
+
+   TEST("waypoints of very low ladder have valid positions");
+   {
+      ladder_side_t side;
+      side.pEdict = setup_ladder_room();
+      side.v_out = side.v_normal = Vector(-1, 0, 0);
+      side.v_hit = Vector(-4, 0, 200);
+      side.pEdict->v.absmin.z = 200;
+      side.pEdict->v.absmax.z = 201;
+      ASSERT_INT(WaypointAddLadder(side), 2);
+      for (int i = 2; i < num_waypoints; i++)
+         ASSERT_FLOAT_NEAR(waypoints[i].origin.z, 238.0f, 0.1f);
+   }
+   PASS();
+
+   TEST("floors on opposite sides of ladder are different places");
+   {
+      static const open_box_t upper_floor[] = {
+         { {-400, -100, 170}, {400, 100, 300} },
+      };
+      static const open_box_t split_floor[] = {
+         { {-400, -100, 170}, {0, 100, 300} },
+         { {0, -100, 170}, {400, 100, 300} },
+      };
+
+      for (int split = 0; split < 2; split++)
+      {
+         setup_pool(split ? split_floor : upper_floor, split ? 2 : 1);
+         setup_waypoint(0, Vector(100, 0, 206), 0, 0);
+         setup_waypoint(1, Vector(0, 0, 206), W_FL_LADDER, 0);
+         setup_path(0, 1);
+         setup_path(1, 0);
+         ASSERT_TRUE(WaypointLadderIsLinked(Vector(0, 0, 206), Vector(40, 0, 206)));
+         ASSERT_INT(WaypointLadderIsLinked(Vector(0, 0, 206), Vector(-60, 0, 206)), !split);
+      }
    }
    PASS();
 
@@ -4967,6 +5221,17 @@ static int test_WaypointAutowayLadder(void)
          ASSERT_INT(num_waypoints, 3);
          ASSERT_FALSE(players[idx].was_on_ladder);
       }
+
+      // ducking before getting on the ladder
+      pEntity->v.origin = Vector(-40, 0, 28);
+      pEntity->v.flags = FL_ONGROUND | FL_DUCKING;
+      WaypointAutowayLadder(idx, pEntity);
+      gpGlobals->time += 0.1f;
+      pEntity->v.origin = Vector(-20, 0, 60);
+      pEntity->v.movetype = MOVETYPE_FLY;
+      pEntity->v.flags = 0;
+      WaypointAutowayLadder(idx, pEntity);
+      ASSERT_INT(num_waypoints, 3);
    }
    ASSERT_FALSE(g_waypoint_updated);
    PASS();
@@ -5055,6 +5320,7 @@ int main()
    rc |= test_WaypointReachableWater();
    rc |= test_WaypointAutowayExtraBranches();
    rc |= test_WaypointConnectLadders();
+   rc |= test_WaypointRepairSave();
    rc |= test_ladder_geometry();
    rc |= test_WaypointAutowayLadder();
    rc |= test_WaypointSaveError();

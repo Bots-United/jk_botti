@@ -57,6 +57,11 @@ added waypoints will not be effective until map change. This is because
 jk_botti needs to recreate route matrixes with new waypoints and since this is
 CPU intensive operation this can only be done on map change.
 
+With 'autowaypoint' enabled, missing connections of ladders and missing routes
+from water to land are also added on map start. These are kept in memory, and
+are saved to the waypoint file only with 'waypoint save' command or together
+with new waypoints from player movement.
+
 Credits:
  * Based on HPB bot 4.0 by botman.
  * Uses BotAim code by Pierre-Marie Baty.

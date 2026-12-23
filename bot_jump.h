@@ -23,7 +23,7 @@
 #define MAX_JUMP_LINKS     1024  // for each type
 
 void JumpLinksReset(void);
-void JumpLinksThink(double end_time);
+qboolean JumpLinksThink(double end_time);
 
 float JumpFlightTime(float up_speed, float height);
 qboolean JumpFindLanding(const Vector &v_start, const Vector &v_velocity, edict_t *pSkip, Vector &v_land);

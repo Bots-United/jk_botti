@@ -152,7 +152,7 @@ static bot_t &setup_platforms(float gap, float height)
 static void find_links(void)
 {
    for (int i = 0; i < 100; i++)
-      JumpLinksThink(0);
+      JumpLinksThink(UTIL_GetSecs() + 10);
 }
 
 static qboolean has_link(int src, int dst)
@@ -406,12 +406,13 @@ static int test_links_wait_for_matrix(void)
    find_links();
    ASSERT_INT(jump_link_next_src, -1);
 
-   // one waypoint at a time when there is no time left
+   // nothing is done when there is no time left
    matrix_ready = TRUE;
-   JumpLinksThink(0);
-   ASSERT_TRUE(jump_search_state != SEARCH_DONE);
+   ASSERT_FALSE(JumpLinksThink(0));
+   ASSERT_INT(jump_link_next_src, 0);
+   ASSERT_INT(jump_link_next_dst, 0);
 
-   JumpLinksThink(UTIL_GetSecs() + 60);
+   ASSERT_TRUE(JumpLinksThink(UTIL_GetSecs() + 60));
    ASSERT_INT(jump_search_state, SEARCH_DONE);
 
    int count = num_jump_links;
@@ -419,6 +420,29 @@ static int test_links_wait_for_matrix(void)
    ASSERT_INT(num_jump_links, count);
 
    JumpLinksReset();
+   ASSERT_INT(num_jump_links, 0);
+
+   num_waypoints = 0;
+   ASSERT_TRUE(JumpLinksThink(0));
+
+   PASS();
+   return 0;
+}
+
+static int test_links_slow_steps(void)
+{
+   TEST("JumpSearchNext: tells which pairs needed slow checks");
+   setup_platforms(300, 0);
+   jump_link_next_src = 0;
+
+   ASSERT_FALSE(JumpSearchNext());  // to itself
+   ASSERT_TRUE(JumpSearchNext());   // over the gap
+   ASSERT_INT(num_jump_links, 1);
+
+   // place without floor is also a slow one
+   setup_platforms(300, 0);
+   waypoints[1].origin.z += 75;
+   ASSERT_TRUE(JumpFindLinkBetween(0, 1));
    ASSERT_INT(num_jump_links, 0);
 
    PASS();
@@ -660,6 +684,18 @@ static int test_jump_interrupted(void)
    ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
    bot.f_grenade_found_time = gpGlobals->time;
    ASSERT_FALSE(BotFollowJumpLink(bot, FALSE));
+   bot.f_grenade_found_time = 0;
+
+   for (int i = 0; i < 2; i++)
+   {
+      bot.curr_waypoint_index = 0;
+      bot.f_jump_retry_time = 0;
+      bot.b_in_water = bot.b_on_ladder = FALSE;
+      ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+      (i ? bot.b_in_water : bot.b_on_ladder) = TRUE;
+      ASSERT_FALSE(BotFollowJumpLink(bot, FALSE));
+      ASSERT_INT(bot.jump_state, JUMP_NONE);
+   }
 
    bot.jump_state = JUMP_FLYING;
    bot.f_jump_state_time = gpGlobals->time;
@@ -680,7 +716,9 @@ static int test_jump_missed(void)
    bot.jump_state = JUMP_FLYING;
    bot.f_jump_state_time = gpGlobals->time - 2;
    bot.pEdict->v.origin = Vector(150, 0, -864);
+   bot.f_longjump_time = gpGlobals->time + 1;
    ASSERT_FALSE(BotFollowJumpLink(bot, FALSE));
+   ASSERT_FLOAT(bot.f_longjump_time, 0);  // free to move
    ASSERT_INT(bot.curr_waypoint_index, -1);
    ASSERT_TRUE(bot.f_jump_retry_time > gpGlobals->time);
 
@@ -839,6 +877,82 @@ static int test_gauss_jump_blocked(void)
    return 0;
 }
 
+static int test_gauss_charge_ammo_pickup(void)
+{
+   TEST("BotJumpChargeGauss: picked up ammo does not restart charge");
+   bot_t &bot = setup_high_platform(300);
+   bot.current_weapon.iId = VALVE_WEAPON_GAUSS;
+
+   ASSERT_FLOAT(BotJumpChargeGauss(bot), 0);
+   gpGlobals->time += 0.1f;
+   ASSERT_FLOAT(BotJumpChargeGauss(bot), 0);  // ammo not taken yet
+   gpGlobals->time += 0.1f;
+   bot.m_rgAmmo[GAUSS_AMMO_INDEX]--;
+   float charge = BotJumpChargeGauss(bot);
+   ASSERT_TRUE(charge > 0);
+
+   gpGlobals->time += 0.2f;
+   bot.m_rgAmmo[GAUSS_AMMO_INDEX] += 20;
+   ASSERT_FLOAT_NEAR(BotJumpChargeGauss(bot), charge + 0.2f, 0.01f);
+
+   PASS();
+   return 0;
+}
+
+static int test_gauss_hold_ends(void)
+{
+   TEST("BotHoldChargedGauss: charging state is cleared at the end");
+   bot_t &bot = setup_high_platform(300);
+   bot.charging_weapon_id = VALVE_WEAPON_GAUSS;
+   bot.f_secondary_charging = gpGlobals->time;
+   bot.f_gauss_hold_time = gpGlobals->time + 1;
+   ASSERT_TRUE(BotHoldChargedGauss(bot));
+   ASSERT_TRUE(bot.pEdict->v.button & IN_ATTACK2);
+
+   gpGlobals->time += 1;
+   bot.pEdict->v.button = 0;
+   ASSERT_FALSE(BotHoldChargedGauss(bot));
+   ASSERT_FALSE(bot.pEdict->v.button & IN_ATTACK2);
+   ASSERT_FLOAT(bot.f_secondary_charging, -1);
+
+   ASSERT_FLOAT(bot.f_gauss_hold_time, 0);
+
+   // shot up does not affect next charging in combat
+   bot.f_secondary_charging = gpGlobals->time;
+   bot.f_gauss_hold_time = gpGlobals->time + 1;
+   bot.pEdict->v.v_angle.x = -80;
+   ASSERT_FALSE(BotHoldChargedGauss(bot));
+   ASSERT_FLOAT(bot.f_secondary_charging, -1);
+   ASSERT_FLOAT(bot.f_gauss_hold_time, 0);
+   bot.f_secondary_charging = gpGlobals->time + 0.5f;
+   bot.f_move_speed = 320;
+   ASSERT_FALSE(BotHoldChargedGauss(bot));
+   ASSERT_FALSE(bot.pEdict->v.button & IN_ATTACK2);
+   ASSERT_FLOAT(bot.f_move_speed, 320);
+   ASSERT_FLOAT(bot.f_secondary_charging, gpGlobals->time + 0.5f);
+
+   // not held in water or on ladder, bot has to move
+   for (int i = 0; i < 2; i++)
+   {
+      bot_t &bot2 = setup_high_platform(300);
+      find_links();
+      ASSERT_INT(BotJumpSelectRoute(bot2, 3), 1);
+      while (bot2.f_gauss_charge_start <= 0)
+         run_jump(bot2, 0.02f);
+      (i ? bot2.b_in_water : bot2.b_on_ladder) = TRUE;
+      bot2.pEdict->v.button = 0;
+      bot2.f_move_speed = 320;
+      ASSERT_FALSE(BotFollowJumpLink(bot2, FALSE));
+      ASSERT_INT(bot2.jump_state, JUMP_NONE);
+      ASSERT_FALSE(bot2.pEdict->v.button & IN_ATTACK2);
+      ASSERT_FLOAT(bot2.f_move_speed, 320);
+      ASSERT_FLOAT(bot2.f_secondary_charging, -1);
+   }
+
+   PASS();
+   return 0;
+}
+
 static int test_gauss_jump_enemy(void)
 {
    TEST("BotFollowJumpLink: charged shot is kept for enemy");
@@ -886,6 +1000,7 @@ static bot_t &setup_combat(float enemy_distance, float health)
    bot.pEdict->v.health = health;
    bot.pBotEnemy->v.origin = bot.v_bot_see_enemy_origin = Vector(enemy_distance, 0, 36);
    bot.pBotEnemy->v.flags = FL_CLIENT;
+   bot.f_bot_see_enemy_time = gpGlobals->time;
    bot.b_longjump = FALSE;
 
    return bot;
@@ -957,6 +1072,13 @@ static int test_gauss_combat_conditions(void)
 
    setup_combat(200, 15);  // pit behind
    boxes[0].mins[0] = -300;
+   ASSERT_FALSE(BotCombatJump(bot));
+
+   setup_combat(1200, 100);
+   bot.f_reaction_target_time = gpGlobals->time + 0.1f;
+   ASSERT_FALSE(BotCombatJump(bot));
+   bot.f_reaction_target_time = 0;
+   bot.pBotEnemy->v.flags = 0;
    ASSERT_FALSE(BotCombatJump(bot));
 
    PASS();
@@ -1219,8 +1341,7 @@ static int test_longjump_conditions(void)
    ASSERT_FALSE(BotCombatJump(bot));
 
    setup_combat_longjump(500, 100);
-   bot.camp_type = WPT_GOAL_SNIPE;
-   bot.b_camp_in_place = TRUE;
+   bot.camp_type = WPT_GOAL_SNIPE;  // also when still walking to the exact place
    ASSERT_FALSE(BotCombatJump(bot));
 
    setup_combat_longjump(500, 100);
@@ -1243,6 +1364,28 @@ static int test_longjump_cancel(void)
    ASSERT_INT(bot.jump_state, JUMP_NONE);
    ASSERT_INT(bot.curr_waypoint_index, 0);
    bot.b_ducking = FALSE;
+
+   // interrupted jump delays only next combat jump
+   setup_combat_longjump(500, 100);
+   ASSERT_TRUE(BotCombatJump(bot));
+   bot.f_grenade_found_time = gpGlobals->time;
+   ASSERT_FALSE(BotFollowJumpLink(bot, FALSE));
+   ASSERT_INT(bot.jump_state, JUMP_NONE);
+   ASSERT_FLOAT(bot.f_jump_retry_time, 0);
+   ASSERT_INT(bot.curr_waypoint_index, 0);
+   ASSERT_TRUE(bot.f_combat_longjump >= gpGlobals->time + JUMP_COMBAT_COOLDOWN);
+   ASSERT_FALSE(BotCombatJump(bot));
+
+   // enemy was lost long ago
+   bot.jump_state = JUMP_FLYING;
+   bot.f_jump_state_time = gpGlobals->time - 0.1f;
+   bot.b_on_ground = FALSE;
+   bot.f_grenade_found_time = 0;
+   bot.f_bot_see_enemy_time = -1;
+   bot.v_bot_see_enemy_origin = Vector(-99999, -99999, -99999);
+   bot.pEdict->v.ideal_yaw = 77;
+   ASSERT_TRUE(BotFollowJumpLink(bot, FALSE));
+   ASSERT_FLOAT(bot.pEdict->v.ideal_yaw, 77);
 
    // place got blocked while turning
    setup_combat_longjump(500, 100);
@@ -1273,6 +1416,7 @@ int main(void)
    fail |= test_links_waypoint_types();
    fail |= test_links_hazards();
    fail |= test_links_wait_for_matrix();
+   fail |= test_links_slow_steps();
    fail |= test_links_gravity_change();
    fail |= test_links_keep_best();
 
@@ -1293,6 +1437,8 @@ int main(void)
    fail |= test_gauss_jump_lands();
    fail |= test_gauss_route_conditions();
    fail |= test_gauss_jump_blocked();
+   fail |= test_gauss_charge_ammo_pickup();
+   fail |= test_gauss_hold_ends();
    fail |= test_gauss_jump_enemy();
 
    fail |= test_gauss_attack();

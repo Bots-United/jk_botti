@@ -1857,11 +1857,13 @@ static int test_bot_fire_selected_weapon(void)
 
    TEST("secondary fire charge sets charging state");
    pBotEdict->v.button = 0;
+   testbot.f_gauss_hold_time = gpGlobals->time + 1.0f;
    select.secondary_fire_charge = TRUE;
    select.secondary_charge_delay = 0.5;
    result = BotFireSelectedWeapon(testbot, select, delay, FALSE, TRUE);
    ASSERT_INT(result, TRUE);
    ASSERT_TRUE(testbot.f_secondary_charging > 0);
+   ASSERT_FLOAT_NEAR(testbot.f_gauss_hold_time, 0.0f, 0.01f);
    select.secondary_fire_charge = FALSE;
    testbot.f_secondary_charging = -1;
    PASS();
@@ -2723,26 +2725,26 @@ static int test_deploy_tripmine(void)
 
    TEST("remembers placed mine and ends");
    edict_t *pMine = create_placed_tripmine(pEdict, Vector(0, 72, 28), -90);
-   ASSERT_INT(BotIsOwnTripmine(testbot, pMine), FALSE);
+   ASSERT_INT(BotIsTeamTripmine(testbot, pMine), FALSE);
    ASSERT_INT(BotDeployTripmine(testbot), FALSE);
    ASSERT_FLOAT_NEAR(testbot.f_tripmine_deploy_end, 0.0f, 0.01f);
    ASSERT_TRUE(testbot.f_tripmine_search_time >= gpGlobals->time + 10.0f);
    // owner changes to wall when mine is activated
    pMine->v.owner = NULL;
-   ASSERT_INT(BotIsOwnTripmine(testbot, pMine), TRUE);
+   ASSERT_INT(BotIsTeamTripmine(testbot, pMine), TRUE);
    PASS();
 
    TEST("other's mine is not own");
    edict_t *pOther = create_placed_tripmine(NULL, Vector(0, 72, 28), -90);
-   ASSERT_INT(BotIsOwnTripmine(testbot, pOther), FALSE);
+   ASSERT_INT(BotIsTeamTripmine(testbot, pOther), FALSE);
    PASS();
 
    TEST("exploded mine and reused edict are not own");
    mock_set_classname(pMine, "monster_satchel");
-   ASSERT_INT(BotIsOwnTripmine(testbot, pMine), FALSE);
+   ASSERT_INT(BotIsTeamTripmine(testbot, pMine), FALSE);
    mock_set_classname(pMine, "monster_tripmine");
    pMine->v.origin.x += 500;
-   ASSERT_INT(BotIsOwnTripmine(testbot, pMine), FALSE);
+   ASSERT_INT(BotIsTeamTripmine(testbot, pMine), FALSE);
    PASS();
 
    TEST("other's mine does not end placing, own does also when near other own mine");
@@ -2755,7 +2757,7 @@ static int test_deploy_tripmine(void)
       testbot.f_tripmine_deploy_end = gpGlobals->time + 3.0f;
       pMine = create_placed_tripmine(pEdict, Vector(i * 100, 72, 28), -90);
       ASSERT_INT(BotDeployTripmine(testbot), FALSE);
-      ASSERT_INT(BotIsOwnTripmine(testbot, pMine), TRUE);
+      ASSERT_INT(BotIsTeamTripmine(testbot, pMine), TRUE);
    }
    PASS();
 
@@ -2780,6 +2782,28 @@ static int test_deploy_tripmine(void)
    pEdict->v.velocity = Vector(0, 0, 0);
    ASSERT_INT(BotDeployTripmine(testbot), FALSE);
    ASSERT_FLOAT_NEAR(testbot.f_tripmine_deploy_end, 0.0f, 0.01f);
+   PASS();
+
+   TEST("mine placed just before combat is remembered");
+   pEdict = setup_tripmine_bot(testbot);
+   ASSERT_INT(BotDeployTripmine(testbot), TRUE);
+   pMine = create_placed_tripmine(pEdict, Vector(0, 72, 28), -90);
+   BotInterruptTripmine(testbot);
+   ASSERT_INT(BotIsTeamTripmine(testbot, pMine), TRUE);
+   ASSERT_TRUE(testbot.f_tripmine_search_time >= gpGlobals->time + 10.0f);  // next one later
+   ASSERT_FLOAT_NEAR(testbot.f_tripmine_deploy_end, 0.0f, 0.01f);
+   // not placing anymore
+   pMine = create_placed_tripmine(pEdict, Vector(1000, 72, 28), -90);
+   BotInterruptTripmine(testbot);
+   ASSERT_INT(BotIsTeamTripmine(testbot, pMine), FALSE);
+   PASS();
+
+   TEST("previous weapon is remembered when tripmine is already in hand");
+   setup_tripmine_bot(testbot);
+   testbot.tripmine_prev_weapon_id = VALVE_WEAPON_MP5;
+   testbot.current_weapon.iId = VALVE_WEAPON_TRIPMINE;
+   ASSERT_INT(BotDeployTripmine(testbot), TRUE);
+   ASSERT_INT(testbot.tripmine_prev_weapon_id, VALVE_WEAPON_MP5);
    PASS();
 
    TEST("gives up when enemy is found");
@@ -2900,7 +2924,7 @@ static int test_deploy_tripmine_conditions(void)
 
 static int test_duck_under_own_tripmines(void)
 {
-   printf("BotDuckUnderOwnTripmines:\n");
+   printf("BotDuckUnderTeamTripmines:\n");
    bot_t testbot;
    edict_t *pEdict = setup_tripmine_bot(testbot);
    own_tripmine_t &mine = testbot.own_tripmines[0];
@@ -2912,33 +2936,148 @@ static int test_duck_under_own_tripmines(void)
 
    TEST("beam not active yet");
    pEdict->v.button = IN_JUMP;
-   BotDuckUnderOwnTripmines(testbot);
+   BotDuckUnderTeamTripmines(testbot);
    ASSERT_INT(pEdict->v.button, IN_JUMP);
    PASS();
 
    TEST("ducks and does not jump near beam");
    gpGlobals->time += 5.0f;
-   BotDuckUnderOwnTripmines(testbot);
+   BotDuckUnderTeamTripmines(testbot);
    ASSERT_INT(pEdict->v.button, IN_DUCK);
    PASS();
 
    TEST("stands up when far enough from beam");
    pEdict->v.button = 0;
    pEdict->v.origin.x = 350;
-   BotDuckUnderOwnTripmines(testbot);
+   BotDuckUnderTeamTripmines(testbot);
    ASSERT_INT(pEdict->v.button, 0);
+   PASS();
+
+   TEST("beam without length");
+   mine.v_end = mine.v_origin;
+   pEdict->v.origin = Vector(150, 0, 0);
+   pEdict->v.button = 0;
+   BotDuckUnderTeamTripmines(testbot);
+   ASSERT_INT(pEdict->v.button, IN_DUCK);
+   mine.v_end = Vector(150, -80, 28);
+   PASS();
+
+   TEST("jumps out of water, and does not duck on ladder or when flying");
+   testbot.b_in_water = TRUE;
+   pEdict->v.button = IN_JUMP;
+   BotDuckUnderTeamTripmines(testbot);
+   ASSERT_INT(pEdict->v.button, IN_JUMP | IN_DUCK);
+   testbot.b_in_water = FALSE;
+   pEdict->v.button = IN_JUMP;
+   testbot.b_on_ladder = TRUE;
+   BotDuckUnderTeamTripmines(testbot);
+   ASSERT_INT(pEdict->v.button, IN_JUMP);
+   testbot.b_on_ladder = FALSE;
+   testbot.jump_state = JUMP_FLYING;
+   BotDuckUnderTeamTripmines(testbot);
+   ASSERT_INT(pEdict->v.button, IN_JUMP);
+   testbot.jump_state = JUMP_NONE;
    PASS();
 
    TEST("beam on other floor or beyond its end is ignored");
    pEdict->v.button = 0;
    pEdict->v.origin = Vector(150, 0, 300);
-   BotDuckUnderOwnTripmines(testbot);
+   BotDuckUnderTeamTripmines(testbot);
    ASSERT_INT(pEdict->v.button, 0);
    pEdict->v.origin = Vector(150, 400, 0);
-   BotDuckUnderOwnTripmines(testbot);
+   BotDuckUnderTeamTripmines(testbot);
    ASSERT_INT(pEdict->v.button, 0);
    PASS();
 
+   return 0;
+}
+
+static edict_t *team_test_enemy;
+static char team_test_buffers[2][8] = { "robo", "gordon" };
+
+static char *team_test_info_buffer(edict_t *pEdict)
+{
+   return team_test_buffers[pEdict == team_test_enemy];
+}
+
+static char *team_test_info_value(char *infobuffer, char *key)
+{
+   (void)key;
+   return infobuffer;
+}
+
+static int test_team_tripmines(void)
+{
+   printf("Tripmines of team mates:\n");
+   bot_t testbot;
+   edict_t *pEdict = setup_tripmine_bot(testbot);
+   bot_t &mate = bots[3];
+
+   memset(bots, 0, sizeof(bots));
+   mate.is_used = TRUE;
+   mate.pEdict = mock_alloc_edict();
+   own_tripmine_t &mine = mate.own_tripmines[MAX_OWN_TRIPMINES - 1];
+   mine.v_origin = Vector(0, 72, 28);
+   mine.v_end = Vector(0, -80, 28);
+   mine.pEdict = create_placed_tripmine(NULL, mine.v_origin, -90);
+   mine.f_time = gpGlobals->time;
+   gpGlobals->time += 5.0f;
+
+   TEST("not known without teamplay");
+   ASSERT_INT(BotIsTeamTripmine(testbot, mine.pEdict), FALSE);
+   BotDuckUnderTeamTripmines(testbot);
+   ASSERT_INT(pEdict->v.button, 0);
+   PASS();
+
+   TEST("known, ducked under and no other mine near it in teamplay");
+   is_team_play = TRUE;
+   ASSERT_INT(BotIsTeamTripmine(testbot, mine.pEdict), TRUE);
+   BotDuckUnderTeamTripmines(testbot);
+   ASSERT_INT(pEdict->v.button, IN_DUCK);
+   ASSERT_INT(BotDeployTripmine(testbot), FALSE);
+   PASS();
+
+   TEST("own mines are listed once");
+   {
+      bot_t &self = bots[0];
+      int index = 0, count = 0;
+
+      self = testbot;
+      self.is_used = TRUE;
+      self.own_tripmines[0] = mine;
+      while (BotNextTeamTripmine(self, index) != NULL)
+         count++;
+      ASSERT_INT(count, 2);
+      memset(&self, 0, sizeof(self));
+   }
+   PASS();
+
+   TEST("mine of bot in other team is not known");
+   {
+      char *(*old_fn)(char *, char *) = g_engfuncs.pfnInfoKeyValue;
+      char *(*old_buffer_fn)(edict_t *) = g_engfuncs.pfnGetInfoKeyBuffer;
+
+      team_test_enemy = mate.pEdict;
+      g_engfuncs.pfnGetInfoKeyBuffer = team_test_info_buffer;
+      g_engfuncs.pfnInfoKeyValue = team_test_info_value;
+      pEdict->v.button = 0;
+      ASSERT_INT(BotIsTeamTripmine(testbot, mine.pEdict), FALSE);
+      BotDuckUnderTeamTripmines(testbot);
+      ASSERT_INT(pEdict->v.button, 0);
+      team_test_enemy = NULL;
+      ASSERT_INT(BotIsTeamTripmine(testbot, mine.pEdict), TRUE);
+      g_engfuncs.pfnGetInfoKeyBuffer = old_buffer_fn;
+      g_engfuncs.pfnInfoKeyValue = old_fn;
+   }
+   PASS();
+
+   TEST("not known after bot has left");
+   mate.is_used = FALSE;
+   ASSERT_INT(BotIsTeamTripmine(testbot, mine.pEdict), FALSE);
+   PASS();
+
+   is_team_play = FALSE;
+   memset(bots, 0, sizeof(bots));
    return 0;
 }
 
@@ -5094,6 +5233,7 @@ int main(void)
    rc |= test_deploy_tripmine();
    rc |= test_deploy_tripmine_conditions();
    rc |= test_duck_under_own_tripmines();
+   rc |= test_team_tripmines();
    printf("\n");
 
    // Original breakable tests

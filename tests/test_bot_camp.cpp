@@ -12,6 +12,8 @@
 #include "box_world.h"
 #include "test_common.h"
 
+extern int submod_weaponflag;
+
 static float route_distance = 500;
 static int random_goal = -1;
 static char selected_weapon[64];
@@ -93,7 +95,7 @@ static bot_t &setup_corridor(void)
 static void find_spots(void)
 {
    for (int i = 0; i < num_waypoints; i++)
-      CampSpotsThink(0);
+      CampSpotsThink(UTIL_GetSecs() + 10);
 }
 
 static bot_t &setup_camping(int type, int waypoint)
@@ -186,6 +188,18 @@ static int test_spots_list(void)
    ASSERT_INT(num_snipe_spots, 1);
    ASSERT_INT(snipe_spots[0].waypoint, 1);
 
+   // nothing is removed when a better one is near
+   CampSpotsReset();
+   waypoints[0].origin = Vector(0, 0, 36);
+   waypoints[1].origin = Vector(400, 0, 36);
+   waypoints[2].origin = Vector(200, 0, 36);
+   CampAddSnipeSpot(0, 1);
+   CampAddSnipeSpot(1, 2);
+   CampAddSnipeSpot(2, 1.5f);
+   ASSERT_INT(num_snipe_spots, 2);
+   ASSERT_INT(snipe_spots[0].waypoint, 1);
+   ASSERT_INT(snipe_spots[1].waypoint, 0);
+
    CampSpotsReset();
    for (int i = 0; i < MAX_SNIPE_SPOTS + 10; i++)
    {
@@ -212,6 +226,8 @@ static int test_goal_snipe(void)
    TEST("BotFindCampGoal: goes to long view with crossbow");
    bot_t &bot = setup_corridor();
 
+   CampSpotsThink(0);  // no time left
+   ASSERT_INT(camp_next_waypoint, 0);
    ASSERT_FALSE(BotFindCampGoal(bot));  // spots not known yet
    find_spots();
    ASSERT_TRUE(BotFindCampGoal(bot));
@@ -249,11 +265,13 @@ static int test_goal_conditions(void)
    ASSERT_FALSE(BotFindCampGoal(bot));
    skill_settings[0].snipe_frequency = 100;
 
-   bot.m_rgAmmo[4] = 5;
+   bot.m_rgAmmo[4] = 4;  // less than a spare clip
    ASSERT_FALSE(BotFindCampGoal(bot));
-   bot.current_weapon.iId = VALVE_WEAPON_CROSSBOW;
-   bot.current_weapon.iClip = 3;
+   bot.m_rgAmmo[4] = 5;
    ASSERT_TRUE(BotFindCampGoal(bot));
+   weapon_defs[VALVE_WEAPON_CROSSBOW].iAmmo1 = -1;
+   ASSERT_FALSE(BotFindCampGoal(bot));
+   weapon_defs[VALVE_WEAPON_CROSSBOW].iAmmo1 = 4;
 
    bot.weapon_skill = 4;
    ASSERT_TRUE(BotFindCampGoal(bot));
@@ -293,9 +311,19 @@ static int test_goal_camp(void)
 
    ASSERT_FALSE(BotFindCampGoal(bot));  // does not like camping
    bot.b_camper = TRUE;
+   bot.b_has_enough_ammo_for_good_weapon = TRUE;
    ASSERT_FALSE(BotFindCampGoal(bot));  // no strong weapon
 
    random_goal = 4;
+
+   // needs weapons first
+   bot.b_only_has_weak_weapons = TRUE;
+   ASSERT_FALSE(BotFindCampGoal(bot));
+   bot.b_only_has_weak_weapons = FALSE;
+   bot.b_has_enough_ammo_for_good_weapon = FALSE;
+   ASSERT_FALSE(BotFindCampGoal(bot));
+   bot.b_has_enough_ammo_for_good_weapon = TRUE;
+
    for (int i = 0; i < 20; i++)
    {
       ASSERT_TRUE(BotFindCampGoal(bot));
@@ -391,7 +419,7 @@ static int test_camp_leave(void)
 {
    TEST("BotCamp: leaves when place is not good anymore");
 
-   enum { TIME, HEALTH, AMMO, CLOSE, ATTACKED, GRENADE, PUSHED, WATER, NUM_REASONS };
+   enum { TIME, HEALTH, AMMO, CLOSE, ATTACKED, GRENADE, PUSHED, WATER, NO_WAYPOINT, NUM_REASONS };
 
    for (int reason = 0; reason < NUM_REASONS; reason++)
    {
@@ -401,17 +429,20 @@ static int test_camp_leave(void)
       add_enemy(bot, 2000);
       ASSERT_TRUE(BotCamp(bot, TRUE));  // shoots from the place
       bot.pBotEnemy = NULL;
+      bot.m_rgAmmo[4] = 1;
+      ASSERT_TRUE(BotCamp(bot, FALSE));
 
       switch (reason)
       {
       case TIME: gpGlobals->time += 30; break;
       case HEALTH: bot.pEdict->v.health = 60; break;
-      case AMMO: bot.m_rgAmmo[4] = 5; break;
+      case AMMO: bot.m_rgAmmo[4] = 0; break;
       case CLOSE: add_enemy(bot, 550); break;
       case ATTACKED: bot.f_last_time_attacked = gpGlobals->time; break;
       case GRENADE: bot.f_grenade_found_time = gpGlobals->time; break;
       case PUSHED: bot.pEdict->v.origin.x += 120; break;
       case WATER: bot.b_in_water = TRUE; break;
+      case NO_WAYPOINT: num_waypoints = 0; break;
       }
 
       ASSERT_FALSE(BotCamp(bot, FALSE));
@@ -468,6 +499,7 @@ static int test_sniper_weapons_same_skill(void)
    const int weapons[] = { VALVE_WEAPON_CROSSBOW, GEARBOX_WEAPON_SNIPERRIFLE };
 
    submod_id = SUBMOD_OP4;
+   submod_weaponflag = WEAPON_SUBMOD_OP4;
    InitWeaponSelect(submod_id);
    weapon_defs[GEARBOX_WEAPON_SNIPERRIFLE].iAmmo1 = 4;
 
@@ -483,6 +515,21 @@ static int test_sniper_weapons_same_skill(void)
             ASSERT_INT(weapon_select[index].iId, weapons[i]);
       }
    }
+
+   // empty weapon that has no limit for low ammo
+   submod_id = SUBMOD_ARENA;
+   submod_weaponflag = WEAPON_SUBMOD_ARENA;
+   InitWeaponSelect(submod_id);
+   bot.pEdict->v.weapons = 1u << ARENA_WEAPON_BURSTRIFLE;
+   bot.weapon_skill = 1;
+   weapon_defs[ARENA_WEAPON_BURSTRIFLE].iAmmo1 = 4;
+   bot.m_rgAmmo[4] = 1;
+   ASSERT_TRUE(BotFindSniperWeapon(bot) != -1);
+   bot.m_rgAmmo[4] = 0;
+   ASSERT_INT(BotFindSniperWeapon(bot), -1);
+
+   submod_id = SUBMOD_HLDM;
+   submod_weaponflag = WEAPON_SUBMOD_HLDM;
 
    PASS();
    return 0;

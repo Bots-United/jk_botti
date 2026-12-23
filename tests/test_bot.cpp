@@ -137,9 +137,10 @@ qboolean BotShootTripmine(bot_t &pBot) { (void)pBot; return mock_BotShootTripmin
 qboolean BotDetonateSatchel(bot_t &pBot) { (void)pBot; return FALSE; }
 static edict_t *mock_own_tripmine = NULL;
 static qboolean mock_BotDeployTripmine_ret = FALSE;
-qboolean BotIsOwnTripmine(bot_t &pBot, const edict_t *pMine) { (void)pBot; return pMine == mock_own_tripmine; }
+qboolean BotIsTeamTripmine(bot_t &pBot, const edict_t *pMine) { (void)pBot; return pMine == mock_own_tripmine; }
 qboolean BotDeployTripmine(bot_t &pBot) { (void)pBot; return mock_BotDeployTripmine_ret; }
-void BotDuckUnderOwnTripmines(bot_t &pBot) { (void)pBot; }
+void BotDuckUnderTeamTripmines(bot_t &pBot) { (void)pBot; }
+void BotInterruptTripmine(bot_t &pBot) { pBot.f_tripmine_deploy_end = 0; }
 
 // commands.cpp functions
 void ProcessBotCfgFile(void) {}
@@ -1630,6 +1631,13 @@ static int test_BotLookForGrenades_grenade_visible(void)
    grenade->v.origin = Vector(100, 0, 0); // within 500 radius
 
    // Default trace is clear (visible)
+   ASSERT_TRUE(BotLookForGrenades(bot) == TRUE);
+
+   // sniper that stays in its place looks for grenades also when shooting at enemy
+   bot.pBotEnemy = mock_alloc_edict();
+   ASSERT_TRUE(BotLookForGrenades(bot) == FALSE);
+   bot.camp_type = WPT_GOAL_SNIPE;
+   bot.b_camp_in_place = TRUE;
    ASSERT_TRUE(BotLookForGrenades(bot) == TRUE);
 
    PASS();

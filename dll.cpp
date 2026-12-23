@@ -40,7 +40,6 @@ extern qboolean g_waypoint_on;
 extern qboolean g_auto_waypoint;
 extern qboolean g_path_waypoint;
 extern qboolean g_path_waypoint_enable;
-extern qboolean g_waypoint_updated;
 extern int num_waypoints;  // number of waypoints currently in use
 extern WAYPOINT waypoints[MAX_WAYPOINTS];
 extern float wp_display_time[MAX_WAYPOINTS];
@@ -506,19 +505,32 @@ static FORCE_STACK_ALIGN void ClientDisconnect( edict_t *pEntity )
 }
 
 
+static void CloseBotCfgFile(void)
+{
+   if (bot_cfg_fp == NULL)
+      return;
+
+   fclose(bot_cfg_fp);
+   bot_cfg_fp = NULL;
+}
+
+
 static FORCE_STACK_ALIGN void ServerDeactivate(void)
 {
    if(!gpGlobals->deathmatch)
       RETURN_META (MRES_IGNORED);
 
    // automatic saving in autowaypoint mode, only if there are changes!
-   if(g_auto_waypoint && g_waypoint_updated)
-      WaypointSave();
+   if(g_auto_waypoint)
+      WaypointAutoSave();
    if(wp_matrix_save_on_mapend)
    {
       WaypointSaveFloydsMatrix();
       wp_matrix_save_on_mapend = FALSE;
    }
+
+   // next map may not be deathmatch
+   CloseBotCfgFile();
 
    UTIL_FreeFuncBreakables();
 
@@ -695,16 +707,6 @@ static void StartFrameProcessAutowaypointing(void)
          }
       }
    }
-}
-
-
-static void CloseBotCfgFile(void)
-{
-   if (bot_cfg_fp == NULL)
-      return;
-
-   fclose(bot_cfg_fp);
-   bot_cfg_fp = NULL;
 }
 
 
@@ -904,8 +906,8 @@ static FORCE_STACK_ALIGN void StartFrame( void )
    }
    else
    {
-      JumpLinksThink(begin_time + 0.002);
-      CampSpotsThink(begin_time + 0.002);
+      if(JumpLinksThink(begin_time + 0.002))
+         CampSpotsThink(begin_time + 0.002);
    }
 
    RETURN_META (MRES_HANDLED);
