@@ -74,6 +74,8 @@ typedef int BOOL;
 #define WPT_GOAL_TRACK_SOUND  9
 #define WPT_GOAL_ENEMY     10
 #define WPT_GOAL_LEAVE_WATER 11
+#define WPT_GOAL_SNIPE     12
+#define WPT_GOAL_CAMP      13
 
 #define BOT_MAX_WATER_TIME 10.0f  // seconds in water before bot starts to look for way out
 #define BOT_LEAVE_WATER_TIME 30.0f  // seconds to try before giving up for a while
@@ -301,6 +303,16 @@ typedef struct
    float f_gauss_hold_time;          // keep charged shot for enemy until this time
    Vector v_combat_jump_dir;
    float f_combat_gaussjump_time;    // next time to consider gauss jump in combat
+
+   int camp_type;                    // WPT_GOAL_SNIPE or WPT_GOAL_CAMP when bot stays at camp_waypoint
+   int camp_waypoint;                // current or previous one, -1 = none
+   qboolean b_camp_in_place;         // stopped and ducked
+   float f_camp_arrive_time;         // time to stop walking to the exact place
+   float f_camp_end;
+   float f_camp_look_time;           // next time to look elsewhere
+   float f_next_camp_time;
+   Vector v_camp_watch;              // weapon that enemies come for
+   qboolean b_camper;                // likes to camp near strong weapons
 
    float f_sniper_aim_time;
 

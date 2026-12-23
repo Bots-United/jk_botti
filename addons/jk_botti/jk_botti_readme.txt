@@ -647,6 +647,24 @@ List of available settings:
       Bot escapes with tau jump when its health is not over this.
       Value: 0.0-100.0
 
+ - snipe_frequency
+      How often out of 100 times the bot that has crossbow or sniper rifle will
+      go to a place with a long view and shoot from there.
+      Value: 0-100 (0 = never)
+
+ - snipe_time
+      How long time in seconds bot stays there at most.
+      Value: 0.0-
+
+ - camp_frequency
+      How often out of 100 times the bot will wait for enemies near tau cannon
+      or gluon gun. Only one third of bots do this.
+      Value: 0-100 (0 = never)
+
+ - camp_time
+      How long time in seconds bot waits there at most.
+      Value: 0.0-
+
 Command - botweapon 
 
 Usage:

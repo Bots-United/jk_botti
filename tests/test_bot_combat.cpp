@@ -4702,6 +4702,42 @@ static int test_min_skill_secondary_path(void)
 }
 
 // BotShootAtEnemy feet-not-visible -> head aim (line 1789)
+static int sniping_weapon_index = -1;
+int BotSnipingWeaponIndex(bot_t &) { return sniping_weapon_index; }
+
+static int test_shoot_at_enemy_sniping(void)
+{
+   printf("BotShootAtEnemy when sniping:\n");
+   mock_reset();
+   setup_skill_settings();
+
+   edict_t *pBotEdict = mock_alloc_edict();
+   bot_t testbot;
+   setup_bot_for_test(testbot, pBotEdict);
+   testbot.pBotEnemy = create_enemy_player(Vector(1500, 0, 0));
+   mock_trace_line_fn = trace_nohit;
+   mock_trace_hull_fn = trace_nohit;
+   weapon_defs[VALVE_WEAPON_CROSSBOW].iAmmo1 = 4;
+   give_bot_weapon(testbot, VALVE_WEAPON_CROSSBOW, 5, 50, 0);
+   give_bot_weapon(testbot, VALVE_WEAPON_GLOCK, 17, 50, 0);
+   pBotEdict->v.weapons = (1u << VALVE_WEAPON_CROSSBOW) | (1u << VALVE_WEAPON_GLOCK);
+   testbot.weapon_skill = 1;
+
+   TEST("uses sniper weapon instead of current weapon");
+   int glock_index = testbot.current_weapon_index;
+   for (int i = 0; weapon_select[i].iId; i++)
+      if (weapon_select[i].iId == VALVE_WEAPON_CROSSBOW)
+         sniping_weapon_index = i;
+   BotShootAtEnemy(testbot);
+   ASSERT_INT(testbot.current_weapon_index, sniping_weapon_index);
+   ASSERT_TRUE(testbot.current_weapon_index != glock_index);
+   ASSERT_TRUE(testbot.pBotEnemy != NULL);
+   sniping_weapon_index = -1;
+   PASS();
+
+   return 0;
+}
+
 static int test_shoot_at_enemy_head_aim(void)
 {
    printf("BotShootAtEnemy feet not visible -> head aim:\n");
@@ -5134,6 +5170,8 @@ int main(void)
    rc |= test_min_skill_secondary_path();
    printf("\n");
    rc |= test_shoot_at_enemy_head_aim();
+   printf("\n");
+   rc |= test_shoot_at_enemy_sniping();
    printf("\n");
    rc |= test_shoot_at_enemy_fire_not_visible();
    printf("\n");

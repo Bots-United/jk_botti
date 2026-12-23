@@ -136,6 +136,9 @@ static int test_frequency_ints_range(void)
       ASSERT_TRUE(s.route_taujump_frequency >= 0 && s.route_taujump_frequency <= 100);
       ASSERT_TRUE(s.attack_taujump_frequency >= 0 && s.attack_taujump_frequency <= 100);
       ASSERT_TRUE(s.flee_taujump_frequency >= 0 && s.flee_taujump_frequency <= 100);
+      ASSERT_TRUE(s.snipe_frequency >= 0 && s.snipe_frequency <= 100);
+      ASSERT_TRUE(s.camp_frequency >= 0 && s.camp_frequency <= 100);
+      ASSERT_TRUE(s.snipe_time > 0 && s.camp_time > 0);
    }
 
    PASS();

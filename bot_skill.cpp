@@ -80,13 +80,19 @@ typedef struct
    float flee_taujump_distance; // max distance to flee enemy from
    float flee_taujump_health; // how much bot has health left when tries to escape
 
-#if 0
 32:
+   int snipe_frequency; // how often (out of 100 times) the bot with sniper weapon will go to a place with a long view
+   float snipe_time; // max time to stay there
+   int camp_frequency; // how often (out of 100 times) the bot that likes camping will wait for enemies near a strong weapon
+   float camp_time; // max time to wait
+
+#if 0
+36:
    qboolean can_shoot_through_walls; // can shoot through walls by sound
    int wallshoot_frequency; // how often (out of 100 times) the bot will try attack enemy behind wall
 #endif
 
-32:
+36:
    float hearing_sensitivity; // how well bot hears sounds
    float track_sound_time_min; // how long bot tracks one sound
    float track_sound_time_max;
@@ -113,8 +119,10 @@ bot_skill_settings_t default_skill_settings[5] = {
      TRUE, 50, 75, 50, 80, 100,
 //25:
      TRUE, 100, 100, 100, 1000.0, 400.0, 20.0,
-     //TRUE, 99,
 //32:
+     60, 30.0, 60, 12.0,
+     //TRUE, 99,
+//36:
      1.5, 20.0, 40.0 },
 
    // lvl2
@@ -135,8 +143,10 @@ bot_skill_settings_t default_skill_settings[5] = {
      TRUE, 35, 60, 35, 50, 90,
 //25:
      TRUE, 50, 50, 50, 1000.0, 400.0, 10.0,
-     //TRUE, 66,
 //32:
+     45, 30.0, 45, 12.0,
+     //TRUE, 66,
+//36:
      1.25, 15.0, 30.0 },
 
    // lvl3
@@ -157,8 +167,10 @@ bot_skill_settings_t default_skill_settings[5] = {
      TRUE, 20, 40, 20, 20, 70,
 //25:
      TRUE, 20, 20, 20, 1000.0, 400.0, 10.0,
-     //TRUE, 33,
 //32:
+     30, 25.0, 30, 10.0,
+     //TRUE, 33,
+//36:
      1.0, 10.0, 20.0 },
 
    // lvl4
@@ -179,8 +191,10 @@ bot_skill_settings_t default_skill_settings[5] = {
      TRUE, 10, 25, 10, 0, 40,
 //25:
      FALSE, 0, 0, 0, 1000.0, 400.0, 10.0,
-     //FALSE, 0,
 //32:
+     15, 20.0, 15, 8.0,
+     //FALSE, 0,
+//36:
      0.75, 7.5, 15.0 },
 
    // worst skill (lvl5)
@@ -201,8 +215,10 @@ bot_skill_settings_t default_skill_settings[5] = {
      FALSE, 5, 15, 5, 0, 0,
 //25:
      FALSE, 0, 0, 0, 1000.0, 400.0, 10.0,
-     //FALSE, 0,
 //32:
+     0, 20.0, 0, 8.0,
+     //FALSE, 0,
+//36:
      0.5, 5.0, 10.0 },
 };
 

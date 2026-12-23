@@ -1219,6 +1219,11 @@ static int test_longjump_conditions(void)
    ASSERT_FALSE(BotCombatJump(bot));
 
    setup_combat_longjump(500, 100);
+   bot.camp_type = WPT_GOAL_SNIPE;
+   bot.b_camp_in_place = TRUE;
+   ASSERT_FALSE(BotCombatJump(bot));
+
+   setup_combat_longjump(500, 100);
    boxes[0].mins[0] = boxes[0].mins[1] = -100;
    boxes[0].maxs[0] = boxes[0].maxs[1] = 100;
    ASSERT_FALSE(BotCombatJump(bot));

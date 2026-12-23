@@ -21,6 +21,7 @@
 #include "bot_skill.h"
 #include "bot_trace.h"
 #include "bot_jump.h"
+#include "bot_camp.h"
 
 extern WAYPOINT waypoints[MAX_WAYPOINTS];
 extern int num_waypoints;
@@ -1083,7 +1084,7 @@ qboolean BotCombatJump(bot_t &pBot)
       return BotIsTurningForCombatJump(pBot);
 
    if (pBot.f_secondary_charging > 0.0f || pBot.f_primary_charging > 0.0f ||
-       pBot.b_in_water || pBot.b_on_ladder || !pBot.b_on_ground || pBot.b_ducking)
+       pBot.b_in_water || pBot.b_on_ladder || !pBot.b_on_ground || pBot.b_ducking || BotIsHoldingCampPlace(pBot))
       return FALSE;
 
    return BotStartCombatGaussJump(pBot) || BotStartCombatLongjump(pBot);
