@@ -111,6 +111,7 @@ static void BotSpawnInit_TimersAndPhysics( bot_t &pBot )
 
    pBot.waypoint_origin = Vector(0, 0, 0);
    pBot.f_waypoint_time = 0.0;
+   pBot.f_waypoint_heading_time = 0.0;
    pBot.curr_waypoint_index = -1;
    pBot.prev_waypoint_index[0] = -1;
    pBot.prev_waypoint_index[1] = -1;
@@ -128,7 +129,12 @@ static void BotSpawnInit_TimersAndPhysics( bot_t &pBot )
    pBot.v_prev_waypoint_origin = Vector(0, 0, 0);
    pBot.f_waypoint_goal_time = 0.0;
    pBot.prev_waypoint_distance = 0.0;
+   pBot.prev_distance_waypoint = -1;
    pBot.f_last_item_found = 0.0;
+   pBot.f_item_heading_time = 0.0;
+   pBot.pBotPickupItem = NULL;
+   pBot.pIgnoredItem = NULL;
+   pBot.f_ignore_item_time = 0.0;
 
    pBot.pTrackSoundEdict = NULL;
    pBot.f_track_sound_time = 0.0;
@@ -1130,32 +1136,6 @@ static qboolean BotEntityIsVisible( bot_t &pBot, const Vector & dest )
 }
 
 
-static qboolean BotFindItemCheckExpiry(bot_t &pBot)
-{
-   // forget about our item if it's been five seconds
-   if (pBot.f_last_item_found > 0 && pBot.f_last_item_found + 5.0 < gpGlobals->time)
-   {
-      pBot.f_find_item = gpGlobals->time + 2.0;
-      pBot.f_last_item_found = -1;
-      pBot.pBotPickupItem = NULL;
-   }
-
-   // forget about item if it we picked it up
-   if (pBot.pBotPickupItem && ((pBot.pBotPickupItem->v.effects & EF_NODRAW) ||
-      !BotEntityIsVisible(pBot, UTIL_GetOriginWithExtent(pBot, pBot.pBotPickupItem))))
-   {
-      pBot.f_last_item_found = -1;
-      pBot.pBotPickupItem = NULL;
-   }
-
-   // halt the rest of the function
-   if (pBot.f_find_item > gpGlobals->time || pBot.pBotPickupItem)
-      return TRUE;
-
-   return FALSE;
-}
-
-
 static qboolean BotFindItemCheckFuncLadder(bot_t &pBot, edict_t *pent,
                                             Vector &entity_origin, const Vector &vecStart)
 {
@@ -1562,21 +1542,126 @@ static qboolean BotFindItem_CheckHealthArmorItems(bot_t &pBot, edict_t *pent,
 }
 
 
-static void BotFindItem_SetPickupTarget(bot_t &pBot, edict_t *pPickupEntity,
-   const Vector &pickup_origin)
+static qboolean BotFindItem_CanUse(bot_t &pBot, edict_t *pent, const char *item_name)
 {
-   edict_t *pEdict = pBot.pEdict;
+   int itemflag;
+
+   // check if entity is a weapon...
+   if ((itemflag = GetWeaponItemFlag(item_name)) != 0)
+      return BotFindItemCheckWeapon(pBot, pent, itemflag);
+
+   // tripmine is not in weapon select list as it isn't used against visible enemy
+   if (strcmp("weapon_tripmine", item_name) == 0)
+      return !(pent->v.effects & EF_NODRAW) && !BotIsCarryingWeapon(pBot, VALVE_WEAPON_TRIPMINE);
+
+   // pick up ammo
+   if ((itemflag = GetAmmoItemFlag(item_name)) != 0)
+      return BotFindItemCheckAmmo(pBot, pent, itemflag);
+
+   return BotFindItem_CheckHealthArmorItems(pBot, pent, pBot.pEdict, item_name);
+}
+
+
+qboolean BotIsIgnoringItem(const bot_t &pBot, const edict_t *pItem)
+{
+   return pItem != NULL && pItem == pBot.pIgnoredItem && pItem->serialnumber == pBot.ignored_item_serial &&
+          pBot.f_ignore_item_time > gpGlobals->time;
+}
+
+
+// Taken weaponbox is removed, others are hidden until they respawn.
+static qboolean BotFindItem_IsTaken(const edict_t *pItem)
+{
+   return FNullEnt(pItem) || pItem->free || (pItem->v.effects & EF_NODRAW);
+}
+
+
+// Is bot still going to the item that it found?
+static qboolean BotFindItem_IsStillWanted(bot_t &pBot)
+{
+   edict_t *pItem = pBot.pBotPickupItem;
+
+   if (BotFindItem_IsTaken(pItem) ||
+       // chargers, buttons and ladders are not kept, but searched again
+       !BotFindItem_CanUse(pBot, pItem, STRING(pItem->v.classname)))
+      return FALSE;
+
+   return BotEntityIsVisible(pBot, UTIL_GetOriginWithExtent(pBot, pItem));
+}
+
+
+// Called on every frame that bot could go to its item, also when stuck.
+static void BotFindItem_CheckTimeout(bot_t &pBot)
+{
+   float last_time = pBot.f_item_heading_time;
+
+   pBot.f_item_heading_time = gpGlobals->time;
+
+   if (pBot.pBotPickupItem == NULL || pBot.f_last_item_found <= 0)
+      return;
+
+   if (BotFindItem_IsTaken(pBot.pBotPickupItem))
+   {
+      pBot.f_last_item_found = -1;
+      pBot.pBotPickupItem = NULL;
+      return;
+   }
+
+   // time spent on other things, such as fighting, is not taken from the item
+   if (gpGlobals->time - last_time >= 0.2f)
+      pBot.f_last_item_found = fminf(pBot.f_last_item_found + gpGlobals->time - last_time, gpGlobals->time);
+
+   // forget about our item if it's been five seconds
+   if (pBot.f_last_item_found + 5.0 < gpGlobals->time)
+   {
+      if (BotFindItem_IsStillWanted(pBot))
+      {
+         pBot.f_find_item = gpGlobals->time + 2.0;
+         pBot.pIgnoredItem = pBot.pBotPickupItem;
+         pBot.ignored_item_serial = pBot.pBotPickupItem->serialnumber;
+         pBot.f_ignore_item_time = gpGlobals->time + 30.0f;
+      }
+
+      pBot.f_last_item_found = -1;
+      pBot.pBotPickupItem = NULL;
+   }
+}
+
+
+static qboolean BotFindItemCheckCurrent(bot_t &pBot)
+{
+   if (pBot.pBotPickupItem && !BotFindItem_IsStillWanted(pBot))
+   {
+      pBot.f_last_item_found = -1;
+      pBot.pBotPickupItem = NULL;
+   }
+
+   // keep going to the item
+   if (pBot.pBotPickupItem)
+   {
+      BotTurnToItem(pBot);
+      return TRUE;
+   }
+
+   // halt the rest of the function
+   if (pBot.f_find_item > gpGlobals->time)
+      return TRUE;
+
+   return FALSE;
+}
+
+
+static void BotFindItem_SetPickupTarget(bot_t &pBot, edict_t *pPickupEntity)
+{
+   pBot.pBotPickupItem = pPickupEntity;  // save the item bot is trying to get
+   pBot.f_last_item_found = gpGlobals->time;
+
+   // turning needs to continue on next frame, but func_ items need a new search
+   if (strncmp("func_", STRING(pPickupEntity->v.classname), 5) != 0)
+      pBot.f_find_item = gpGlobals->time;
 
    // let's head off toward that item...
-   Vector v_item = pickup_origin - pEdict->v.origin;
-
-   Vector bot_angles = UTIL_VecToAngles( v_item );
-
-   pEdict->v.ideal_yaw = bot_angles.y;
-
-   BotFixIdealYaw(pEdict);
-
-   pBot.pBotPickupItem = pPickupEntity;  // save the item bot is trying to get
+   BotTurnToItem(pBot);
 }
 
 
@@ -1584,7 +1669,6 @@ static void BotFindItem( bot_t &pBot )
 {
    edict_t *pent = NULL;
    edict_t *pPickupEntity = NULL;
-   Vector pickup_origin;
    Vector entity_origin;
    float radius = 500;
    qboolean can_pickup;
@@ -1592,10 +1676,9 @@ static void BotFindItem( bot_t &pBot )
    char item_name[40];
    Vector vecStart;
    Vector vecEnd;
-   int itemflag;
    edict_t *pEdict = pBot.pEdict;
 
-   if (BotFindItemCheckExpiry(pBot))
+   if (BotFindItemCheckCurrent(pBot))
       return;
 
    // try find again after 0.1sec
@@ -1642,32 +1725,10 @@ static void BotFindItem( bot_t &pBot )
          // check if line of sight to object is not blocked (i.e. visible)
          if (BotEntityIsVisible( pBot, vecEnd ))
          {
-            // check if entity is a weapon...
-            if ((itemflag = GetWeaponItemFlag(item_name)) != 0)
-            {
-               can_pickup = BotFindItemCheckWeapon(pBot, pent, itemflag);
-            }
+            can_pickup = BotFindItem_CanUse(pBot, pent, item_name) && !BotIsIgnoringItem(pBot, pent);
 
-            // tripmine is not in weapon select list as it isn't used against visible enemy
-            else if (strcmp("weapon_tripmine", item_name) == 0)
-            {
-               can_pickup = !(pent->v.effects & EF_NODRAW) && !BotIsCarryingWeapon(pBot, VALVE_WEAPON_TRIPMINE);
-            }
-
-            // pick up ammo
-            else if ((itemflag = GetAmmoItemFlag(item_name)) != 0)
-            {
-               can_pickup = BotFindItemCheckAmmo(pBot, pent, itemflag);
-            }
-
-            else
-            {
-               can_pickup = BotFindItem_CheckHealthArmorItems(pBot, pent, pEdict, item_name);
-
-               if (!can_pickup)
-                  BotFindItem_CheckSpecialEntity(pBot, pent, item_name);
-            }
-
+            if (!can_pickup)
+               BotFindItem_CheckSpecialEntity(pBot, pent, item_name);
          }  // end if object is visible
       }  // end else not "func_" entity
 
@@ -1680,14 +1741,13 @@ static void BotFindItem( bot_t &pBot )
          {
             min_distance = distance;        // update the minimum distance
             pPickupEntity = pent;        // remember this entity
-            pickup_origin = entity_origin;  // remember location of entity
          }
       }
    }  // end while loop
 
    if (pPickupEntity != NULL)
    {
-      BotFindItem_SetPickupTarget(pBot, pPickupEntity, pickup_origin);
+      BotFindItem_SetPickupTarget(pBot, pPickupEntity);
    }
 }
 
@@ -2015,7 +2075,10 @@ static void BotWanderHandleStuck(bot_t &pBot, float moved_distance)
       // the bot must be stuck!
 
       pBot.f_dont_avoid_wall_time = gpGlobals->time + 1.0;
-      pBot.f_look_for_waypoint_time = gpGlobals->time + 1.0;
+
+      // time spent with an item is not taken from the waypoint
+      if (pBot.pBotPickupItem == NULL)
+         pBot.f_look_for_waypoint_time = gpGlobals->time + 1.0;
 
       // try duck
       pEdict->v.button |= IN_DUCK;  // duck down and move forward
@@ -2035,7 +2098,10 @@ static void BotWanderHandleStuck(bot_t &pBot, float moved_distance)
       BotStatsStuck(pBot);
 
       pBot.f_dont_avoid_wall_time = gpGlobals->time + 1.0;
-      pBot.f_look_for_waypoint_time = gpGlobals->time + 1.0;
+
+      // time spent with an item is not taken from the waypoint
+      if (pBot.pBotPickupItem == NULL)
+         pBot.f_look_for_waypoint_time = gpGlobals->time + 1.0;
 
       if (BotCanJumpUp( pBot, &bCrouchJump ))  // can the bot jump onto something?
       {
@@ -2060,14 +2126,14 @@ static void BotWanderHandleStuck(bot_t &pBot, float moved_distance)
       else
       {
          BotRandomTurn(pBot);
+      }
 
-         // is the bot trying to get to an item?...
-         if (pBot.pBotPickupItem != NULL)
-         {
-            // don't look for items for a while since the bot
-            // could be stuck trying to get to an item
-            pBot.f_find_item = gpGlobals->time + 0.5;
-         }
+      // is the bot trying to get to an item?...
+      if (pBot.pBotPickupItem != NULL)
+      {
+         // don't look for items for a while since the bot
+         // could be stuck trying to get to an item
+         pBot.f_find_item = gpGlobals->time + 0.5;
       }
    }
 }
@@ -2210,6 +2276,8 @@ static void BotJustWanderAround(bot_t &pBot, float moved_distance)
    {
       pEdict->v.button |= IN_JUMP;
    }
+
+   BotFindItem_CheckTimeout(pBot);
 
    // check if bot should look for items now or not...
    if (!BotIsLeavingWater(pBot) && pBot.f_find_item <= gpGlobals->time)
@@ -2822,8 +2890,8 @@ static void BotThinkAdjustSpeedForWaypoint(bot_t &pBot)
          pBot.f_move_speed = pBot.f_max_speed / 3;  // slow down for doors
       }
 
-      // check if the next waypoint is a ladder waypoint...
-      if (waypoints[pBot.curr_waypoint_index].flags & W_FL_LADDER)
+      // check if the next waypoint is a ladder waypoint... (item is taken first)
+      if ((waypoints[pBot.curr_waypoint_index].flags & W_FL_LADDER) && pBot.pBotPickupItem == NULL)
       {
          // check if the waypoint is at the top of a ladder AND
          // the bot isn't currenly on a ladder...

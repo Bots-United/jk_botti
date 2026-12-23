@@ -195,6 +195,8 @@ void WaypointInit(void) {}
 // Controllable stubs (override weak defaults from engine_mock.cpp)
 // ============================================================
 
+static int num_turns_to_item = 0;
+void BotTurnToItem(bot_t &pBot) { (void)pBot; num_turns_to_item++; }
 static qboolean mock_BotHeadTowardWaypoint_ret = FALSE;
 qboolean BotHeadTowardWaypoint(bot_t &pBot) { (void)pBot; return mock_BotHeadTowardWaypoint_ret; }
 
@@ -1938,17 +1940,193 @@ static int test_BotFindItem_nodraw_ignored(void)
    return 0;
 }
 
+// Run item handling of frames when bot is free to go to the item
+static void look_for_items(bot_t &bot, float seconds)
+{
+   for (float end = gpGlobals->time + seconds; gpGlobals->time < end; )
+   {
+      gpGlobals->time += 0.05f;
+      BotFindItem_CheckTimeout(bot);
+      if (bot.f_find_item <= gpGlobals->time)
+         BotFindItem(bot);
+   }
+}
+
+static int test_BotFindItem_keeps_turning(void)
+{
+   TEST("BotFindItem: keeps turning to the item, for 5 seconds");
+   setup_engine_funcs();
+
+   edict_t *e = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, e);
+   e->v.health = 50;
+   bot.f_find_item = 0;
+
+   edict_t *healthkit = mock_alloc_edict();
+   mock_set_classname(healthkit, "item_healthkit");
+   healthkit->v.origin = Vector(100, 0, 0);
+   num_turns_to_item = 0;
+   BotFindItem(bot);
+   ASSERT_PTR_EQ(bot.pBotPickupItem, healthkit);
+   ASSERT_TRUE(bot.f_find_item <= gpGlobals->time);
+   ASSERT_INT(num_turns_to_item, 1);
+
+   // ran past it
+   e->v.origin = Vector(100, -50, 0);
+   look_for_items(bot, 4.5f);
+   ASSERT_PTR_EQ(bot.pBotPickupItem, healthkit);
+   ASSERT_TRUE(num_turns_to_item > 80);
+
+   look_for_items(bot, 0.7f);
+   ASSERT_PTR_NULL(bot.pBotPickupItem);
+   ASSERT_TRUE(bot.f_find_item > gpGlobals->time + 1);
+   PASS();
+
+   TEST("BotFindItem: item that bot could not get is ignored for a while");
+   e->v.origin = Vector(0, 0, 0);
+   gpGlobals->time += 3.0f;
+   BotFindItem(bot);
+   ASSERT_PTR_NULL(bot.pBotPickupItem);
+   ASSERT_TRUE(BotIsIgnoringItem(bot, healthkit));
+   bot.pIgnoredItem = NULL;
+   ASSERT_FALSE(BotIsIgnoringItem(bot, NULL));
+   bot.pIgnoredItem = healthkit;
+   healthkit->serialnumber++;
+   ASSERT_FALSE(BotIsIgnoringItem(bot, healthkit));
+   healthkit->serialnumber--;
+
+   // time of an item that is already gone
+   bot.f_last_item_found = gpGlobals->time - 6;
+   bot.f_find_item = 0;
+   look_for_items(bot, 0.01f);
+   ASSERT_TRUE(BotIsIgnoringItem(bot, healthkit));
+   ASSERT_TRUE(bot.f_find_item < gpGlobals->time + 1);
+   gpGlobals->time += 28.0f;
+   ASSERT_FALSE(BotIsIgnoringItem(bot, healthkit));
+   BotFindItem(bot);
+   ASSERT_PTR_EQ(bot.pBotPickupItem, healthkit);
+   PASS();
+
+   TEST("BotFindItem: fight does not use time of the item");
+   look_for_items(bot, 1.0f);
+   gpGlobals->time += 10.0f;
+   look_for_items(bot, 3.5f);
+   ASSERT_PTR_EQ(bot.pBotPickupItem, healthkit);
+   look_for_items(bot, 1.0f);
+   ASSERT_PTR_NULL(bot.pBotPickupItem);
+   ASSERT_TRUE(BotIsIgnoringItem(bot, healthkit));
+
+   bot.pBotPickupItem = healthkit;
+   bot.f_last_item_found = bot.f_item_heading_time = gpGlobals->time;
+   bot.f_item_heading_time -= 20;   // was found just now
+   BotFindItem_CheckTimeout(bot);
+   ASSERT_FLOAT(bot.f_last_item_found, gpGlobals->time);
+   PASS();
+
+   TEST("BotFindItem: gives up also when stuck all the time");
+   for (int i = 0; i < 3; i++)
+   {
+      bot.pBotPickupItem = healthkit;
+      bot.pIgnoredItem = NULL;
+      bot.f_last_item_found = gpGlobals->time;
+      healthkit->v.effects = (i == 1) ? EF_NODRAW : 0;
+      e->v.health = (i == 2) ? 100 : 50;
+      float start = gpGlobals->time;
+      while (bot.pBotPickupItem != NULL && gpGlobals->time < start + 10)
+      {
+         bot.f_find_item = gpGlobals->time + 0.5f;
+         look_for_items(bot, 0.1f);
+      }
+      // not ignored when taken by others (forgets at once) or not needed any more
+      ASSERT_FLOAT_NEAR(gpGlobals->time - start, (i == 1) ? 0.1f : 5.0f, 0.15f);
+      ASSERT_INT(BotIsIgnoringItem(bot, healthkit), i == 0);
+      ASSERT_INT(bot.f_find_item > gpGlobals->time + 1, i == 0);
+   }
+   e->v.health = 50;
+   PASS();
+
+   TEST("BotFindItem: item is forgotten when not needed or removed");
+   e->v.health = 100;
+   BotFindItem(bot);
+   ASSERT_PTR_NULL(bot.pBotPickupItem);
+   e->v.health = 50;
+   bot.pBotPickupItem = healthkit;
+   healthkit->free = 1;
+   ASSERT_FALSE(BotFindItem_IsStillWanted(bot));
+   healthkit->free = 0;
+   ASSERT_TRUE(BotFindItem_IsStillWanted(bot));
+   PASS();
+
+   TEST("BotWanderHandleStuck: item does not turn the bot back at once");
+   bot.pBotPickupItem = healthkit;
+   bot.f_find_item = 0;
+   bot.f_prev_speed = 300;
+   bot.f_look_for_waypoint_time = 0;
+   BotWanderHandleStuck(bot, 0.0f);
+   ASSERT_TRUE(bot.f_find_item > gpGlobals->time + 0.4f);
+   ASSERT_FLOAT(bot.f_look_for_waypoint_time, 0.0f);
+   bot.pBotPickupItem = NULL;
+   BotWanderHandleStuck(bot, 0.0f);
+   ASSERT_TRUE(bot.f_look_for_waypoint_time > gpGlobals->time);
+
+   bot.b_in_water = TRUE;
+   for (int i = 0; i < 2; i++)
+   {
+      bot.pBotPickupItem = i ? healthkit : NULL;
+      bot.f_look_for_waypoint_time = 0;
+      BotWanderHandleStuck(bot, 0.0f);
+      ASSERT_INT(bot.f_look_for_waypoint_time > gpGlobals->time, i == 0);
+   }
+   bot.b_in_water = FALSE;
+   PASS();
+
+   TEST("BotThinkAdjustSpeedForWaypoint: item is taken before going down a ladder");
+   bot.curr_waypoint_index = 0;
+   waypoints[0].flags = W_FL_LADDER;
+   bot.waypoint_origin = e->v.origin;
+   bot.b_on_ground = TRUE;
+   bot.b_on_ladder = FALSE;
+   bot.jump_state = JUMP_NONE;
+   for (int i = 0; i < 2; i++)
+   {
+      bot.pBotPickupItem = i ? healthkit : NULL;
+      bot.waypoint_top_of_ladder = TRUE;
+      bot.f_move_speed = 200;
+      BotThinkAdjustSpeedForWaypoint(bot);
+      ASSERT_FLOAT(bot.f_move_speed, i ? 200.0f : 20.0f);
+   }
+   waypoints[0].flags = 0;
+   PASS();
+
+   TEST("BotSpawnInit: forgets the item");
+   bot.pBotPickupItem = healthkit;
+   bot.pIgnoredItem = healthkit;
+   bot.f_ignore_item_time = gpGlobals->time + 30;
+   bot.f_waypoint_heading_time = 5;
+   BotSpawnInit(bot);
+   ASSERT_PTR_NULL(bot.pBotPickupItem);
+   ASSERT_PTR_NULL(bot.pIgnoredItem);
+   ASSERT_FLOAT(bot.f_ignore_item_time, 0.0f);
+   ASSERT_FLOAT(bot.f_item_heading_time, 0.0f);
+   ASSERT_INT(bot.prev_distance_waypoint, -1);
+   ASSERT_FLOAT(bot.f_waypoint_heading_time, 0.0f);
+   PASS();
+   return 0;
+}
+
 static int test_BotFindItem_forget_old(void)
 {
-   TEST("BotFindItem: forgets old item after 5 seconds");
+   TEST("BotFindItem: forgets item that is not usable");
    setup_engine_funcs();
 
    edict_t *e = mock_alloc_edict();
    edict_t *old_item = mock_alloc_edict();
+   mock_set_classname(old_item, "info_target");
    bot_t bot;
    setup_bot_for_test(bot, e);
 
-   bot.f_last_item_found = gpGlobals->time - 6.0f; // > 5 seconds ago
+   bot.f_last_item_found = gpGlobals->time;
    bot.pBotPickupItem = old_item;
    bot.f_find_item = 0;
 
@@ -1956,6 +2134,16 @@ static int test_BotFindItem_forget_old(void)
 
    ASSERT_PTR_NULL(bot.pBotPickupItem);
 
+   PASS();
+
+   TEST("BotFindItem: ladder is not searched on every frame");
+   num_waypoints = 0;
+   edict_t *ladder = mock_alloc_ladder(Vector(200, -16, 0), Vector(204, 16, 100));
+   bot.f_end_use_ladder_time = -10;
+   bot.f_find_item = 0;
+   BotFindItem(bot);
+   ASSERT_PTR_EQ(bot.pBotPickupItem, ladder);
+   ASSERT_FLOAT_NEAR(bot.f_find_item, gpGlobals->time + 0.1f, 0.01f);
    PASS();
    return 0;
 }
@@ -5693,6 +5881,7 @@ int main(void)
    fail |= test_BotFindItem_tripmine_shootable();
    fail |= test_BotFindItem_behind_fov();
    fail |= test_BotFindItem_nodraw_ignored();
+   fail |= test_BotFindItem_keeps_turning();
    fail |= test_BotFindItem_forget_old();
    fail |= test_BotFindItem_healthcharger();
    fail |= test_BotFindItem_nodraw_weapon();

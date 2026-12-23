@@ -863,6 +863,121 @@ static int test_random_moves(void)
 
 // ============================================================
 
+// Item right after a sharp turn
+// ============================================================
+
+static edict_t *pItem;
+
+static qboolean is_item_taken(void) { return (pItem->v.effects & EF_NODRAW) != 0; }
+
+static void setup_corner(int seed)
+{
+   setup_world(seed);
+
+   add_box(-900, -900, -64, 900, 900, 0);
+   add_box(-900, 100, 0, 200, 900, 300);
+   add_box(-900, -200, 0, 900, -100, 300);
+
+   add_waypoint(0, -600, 0, 36);
+   add_waypoint(1, -200, 0, 36);
+   add_waypoint(2, 260, 0, 36);
+   add_waypoint(3, 260, 130 + seed % 5 * 20, 36);
+   add_waypoint(4, 260, 600, 36);
+   for (int i = 0; i < 4; i++)
+      add_path(i, i + 1);
+   set_goal(3);
+   pItem = UTIL_FindEntityByClassname(NULL, "item_healthkit");
+}
+
+// Waypoint route with random sharp turns
+static void setup_zigzag(int seed)
+{
+   setup_world(seed);
+   add_box(-3000, -3000, -64, 3000, 3000, 0);
+
+   Vector v_place(0, 0, 36);
+   float yaw = 0;
+   for (int i = 0; i < 10; i++)
+   {
+      add_waypoint(i, v_place.x, v_place.y, v_place.z);
+      if (i > 0)
+         add_path(i - 1, i);
+      yaw += RANDOM_FLOAT2(-120, 120);
+      v_place = v_place + UTIL_AnglesToForward(Vector(0, yaw, 0)) * RANDOM_FLOAT2(70, 250);
+   }
+   set_goal(9);
+   pItem = UTIL_FindEntityByClassname(NULL, "item_healthkit");
+}
+
+static int test_zigzag(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      TEST("zigzag: slow turner does not circle around waypoints");
+      setup_zigzag(seed);
+      start_bot(Vector(0, 0, 37));
+      bot.bot_skill = 2 + seed % 3;
+      ASSERT_TRUE(run_until(is_item_taken, 40));
+      ASSERT_TRUE(bot.stats.nav_timeouts <= 1);
+      PASS();
+   }
+   return 0;
+}
+
+static qboolean is_getting_item(void) { return bot.pBotPickupItem == pItem; }
+
+static int test_unreachable_item(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      TEST("unreachable item: bot does not stay there, dies in the middle");
+      setup_world(seed);
+      add_box(-900, -900, -64, 900, 900, 0);
+      add_waypoint(0, -600, 0, 36);
+      add_waypoint(1, -300, 0, 36);
+      add_waypoint(2, 0, 0, 36);
+      add_waypoint(3, -300, 300, 36);
+      add_path(0, 1);
+      add_path(1, 2);
+      add_path(1, 3);
+      pItem = mock_alloc_edict();
+      mock_set_classname(pItem, "item_healthkit");
+      pItem->v.origin = Vector(0, 0, 130);
+      start_bot(Vector(-300, 0, 37));
+      ASSERT_TRUE(run_until(is_getting_item, 20));
+      sim_kill(bot_edict);
+      ASSERT_TRUE(run_until(is_alive, 10));
+      ASSERT_PTR_NULL(bot.pBotPickupItem);
+
+      float time = 0;
+      for (float end = gpGlobals->time + 60; gpGlobals->time < end; )
+      {
+         sim_frame();
+         time += is_getting_item() ? SIM_FRAME : 0;
+      }
+      ASSERT_TRUE(time < 16);
+      PASS();
+   }
+   return 0;
+}
+
+static int test_item_at_corner(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      TEST("corner: bot gets the item beside the route");
+      setup_corner(seed);
+      start_bot(Vector(-600, 0, 37));
+      bot.bot_skill = seed % 5;
+      ASSERT_TRUE(run_until(is_item_taken, 25));
+      ASSERT_INT(bot.stats.nav_timeouts, 0);
+      PASS();
+   }
+   return 0;
+}
+
+// ============================================================
+
 int main(void)
 {
    int fail = 0;
@@ -881,6 +996,9 @@ int main(void)
    fail |= test_ladder();
    fail |= test_breakable();
    fail |= test_death_in_camp();
+   fail |= test_item_at_corner();
+   fail |= test_zigzag();
+   fail |= test_unreachable_item();
    fail |= test_random_moves();
 
    printf("\n%d/%d tests passed\n", tests_passed, tests_run);

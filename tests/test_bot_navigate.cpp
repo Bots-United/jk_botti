@@ -61,6 +61,8 @@ static int mock_WaypointFindPath_count = 0;
 static int mock_WaypointFindPath_call = 0;
 
 static edict_t *mock_WaypointFindItem_result = NULL;
+static qboolean mock_BotIsIgnoringItem_result = FALSE;
+qboolean BotIsIgnoringItem(const bot_t &pBot, const edict_t *pItem) { (void)pBot; (void)pItem; return mock_BotIsIgnoringItem_result; }
 static int mock_WaypointFindNearestGoal_result = -1;
 static int mock_WaypointFindRandomGoal_result = -1;
 static int mock_WaypointFindNearestLand_result = -1;
@@ -253,6 +255,7 @@ static void reset_navigate_mocks(void)
    mock_WaypointFindPath_count = 0;
    mock_WaypointFindPath_call = 0;
    mock_WaypointFindItem_result = NULL;
+   mock_BotIsIgnoringItem_result = FALSE;
    mock_WaypointFindNearestGoal_result = -1;
    mock_WaypointFindRandomGoal_result = -1;
    mock_camp_goal = -1;
@@ -2496,6 +2499,8 @@ static int test_head_toward_timeout_resets(void)
    bot.curr_waypoint_index = 5;
    bot.waypoint_goal = 10;
    bot.f_waypoint_time = gpGlobals->time - 10.0f; // 10 seconds ago
+   bot.f_waypoint_heading_time = gpGlobals->time - 0.01f;
+   bot.prev_distance_waypoint = 5;
 
    setup_waypoint(5, Vector(100, 0, 0));
 
@@ -2507,6 +2512,7 @@ static int test_head_toward_timeout_resets(void)
    ASSERT_INT(bot.waypoint_goal, -1);
    ASSERT_INT(result, FALSE);
    ASSERT_INT(bot.stats.nav_timeouts, 1);
+   ASSERT_INT(bot.prev_distance_waypoint, -1);   // same one can be found again
    PASS();
    return 0;
 }
@@ -2691,6 +2697,268 @@ static int test_head_toward_camp_goal_reached(void)
    ASSERT_TRUE(BotIsCamping(bot));
    ASSERT_INT(bot.camp_type, WPT_GOAL_SNIPE);
    ASSERT_INT(bot.camp_waypoint, 0);
+   PASS();
+   return 0;
+}
+
+static int test_passing_waypoint(void)
+{
+   static const struct { int goal; float before, now; qboolean touching; float height, slowness; } cases[] = {
+      { -1, 140, 150, FALSE },   // turning towards it
+      { -1, 80, 90, TRUE },
+      { -1, 80, 300, FALSE },    // was somewhere else in between
+      { -1, 90, 80, FALSE },
+      { 0, 80, 90, FALSE },
+      { 0, 40, 45, TRUE },
+      { 0, 60, 45, TRUE, 60 },     // hangs higher than where bot can get
+      { 0, 80, 45, FALSE, 90 },
+      { -1, 140, 150, TRUE, 0, 2 },   // slow turner has a bigger circle
+      { -1, 190, 210, FALSE, 0, 2 },
+   };
+
+   TEST("CalcTouching: running past counts only when near");
+   for (unsigned int i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+   {
+      mock_reset();
+      reset_navigate_mocks();
+
+      edict_t *pEdict = mock_alloc_edict();
+      bot_t bot;
+      setup_bot_for_test(bot, pEdict);
+
+      skill_settings[bot.bot_skill].turn_slowness = fmaxf(cases[i].slowness, 1.0f);
+      setup_waypoint(0, Vector(cases[i].now, 0, cases[i].height), W_FL_HEALTH);
+      bot.curr_waypoint_index = 0;
+      bot.waypoint_goal = cases[i].goal;
+      bot.waypoint_origin = waypoints[0].origin;
+      bot.prev_waypoint_distance = cases[i].before;
+      ASSERT_INT(BotHeadTowardWaypointCalcTouching(bot), cases[i].touching);
+      ASSERT_FLOAT_NEAR(bot.prev_waypoint_distance, waypoints[0].origin.Length(), 0.01f);
+   }
+   PASS();
+
+   TEST("BotHeadTowardWaypoint: distance to old waypoint is forgotten");
+   mock_reset();
+   reset_navigate_mocks();
+
+   edict_t *pEdict = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, pEdict);
+   skill_settings[bot.bot_skill].turn_slowness = 1.0f;
+   setup_waypoint(1, Vector(80, 0, 0));
+   bot.prev_distance_waypoint = 0;
+   bot.prev_waypoint_distance = 60;
+   bot.curr_waypoint_index = 1;
+   bot.waypoint_origin = waypoints[1].origin;
+   ASSERT_FALSE(BotHeadTowardWaypointCalcTouching(bot));
+   ASSERT_FLOAT(bot.prev_waypoint_distance, 80.0f);
+   bot.prev_waypoint_distance = 60;
+   ASSERT_TRUE(BotHeadTowardWaypointCalcTouching(bot));
+   PASS();
+   return 0;
+}
+
+static int test_time_for_waypoint(void)
+{
+   mock_reset();
+   reset_navigate_mocks();
+
+   edict_t *pEdict = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, pEdict);
+   setup_waypoint(0, Vector(400, 0, 0));
+   mock_trace_hull_fn = trace_all_clear;
+
+   TEST("BotHeadTowardWaypoint: fighting does not use time of the waypoint");
+   gpGlobals->time = 100;
+   bot.curr_waypoint_index = 0;
+   bot.waypoint_origin = waypoints[0].origin;
+   bot.f_waypoint_time = 94;
+   bot.f_waypoint_heading_time = 96;
+   bot.prev_waypoint_distance = 60;
+   BotHeadTowardWaypoint(bot);
+   ASSERT_INT(bot.stats.nav_timeouts, 0);
+   ASSERT_INT(bot.curr_waypoint_index, 0);
+   ASSERT_FLOAT(bot.f_waypoint_time, 98.0f);
+   ASSERT_FLOAT(bot.f_waypoint_heading_time, 100.0f);
+   ASSERT_FLOAT(bot.prev_waypoint_distance, 400.0f);
+   PASS();
+
+   TEST("BotHeadTowardWaypoint: moving away in a fight is not running past");
+   pEdict->v.origin = Vector(310, 0, 0);
+   bot.f_waypoint_heading_time = 98;
+   bot.prev_waypoint_distance = 60;
+   BotHeadTowardWaypoint(bot);
+   ASSERT_INT(bot.curr_waypoint_index, 0);
+   ASSERT_FLOAT(bot.prev_waypoint_distance, 90.0f);
+   PASS();
+
+   TEST("BotHeadTowardWaypoint: waypoint time does not go to the future");
+   bot.f_waypoint_time = 99;
+   bot.f_waypoint_heading_time = 90;
+   BotHeadTowardWaypoint(bot);
+   ASSERT_FLOAT(bot.f_waypoint_time, 100.0f);
+   PASS();
+
+   TEST("BotHeadTowardWaypoint: fight after getting stuck does not use the time");
+   bot.f_waypoint_time = 93.5f;
+   bot.f_waypoint_heading_time = 94;
+   bot.f_look_for_waypoint_time = 95;
+   BotHeadTowardWaypoint(bot);
+   ASSERT_INT(bot.stats.nav_timeouts, 0);
+   ASSERT_FLOAT(bot.f_waypoint_time, 98.5f);
+   PASS();
+
+   TEST("BotHeadTowardWaypoint: getting stuck uses time of the waypoint");
+   bot.f_waypoint_time = 94;
+   bot.f_waypoint_heading_time = 98.9f;
+   bot.f_look_for_waypoint_time = 99.9f;
+   bot.prev_waypoint_distance = 60;
+   BotHeadTowardWaypoint_SkipOtherTime(bot);
+   ASSERT_FLOAT(bot.prev_waypoint_distance, 0.0f);
+   BotHeadTowardWaypoint_CheckTimeout(bot);
+   ASSERT_INT(bot.stats.nav_timeouts, 1);
+   ASSERT_INT(bot.curr_waypoint_index, -1);
+   PASS();
+   return 0;
+}
+
+static int test_slow_down_in_turn(void)
+{
+   static const struct { float x, y, speed; } cases[] = {
+      { 100, 0, 320 },     // in front
+      { 60, 19, 320 },
+      { 60, -45, 160 },
+      { 0, 75, 160 },      // half of the circle
+      { 0, -75, 160 },
+      { -30, 0, 64 },
+      { 0, 10, 50 },
+      { 0, 160, 320 },     // bot has space to turn
+   };
+
+   TEST("BotSlowDownInTurn: only for near target at the side");
+   mock_reset();
+   reset_navigate_mocks();
+
+   edict_t *pEdict = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, pEdict);
+   bot.b_on_ground = TRUE;
+   skill_settings[bot.bot_skill].turn_slowness = 1.0f;
+   for (unsigned int i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+   {
+      bot.f_move_speed = bot.f_max_speed;
+      bot.b_not_maxspeed = FALSE;
+      BotSlowDownInTurn(bot, Vector(cases[i].x, cases[i].y, 0));
+      ASSERT_FLOAT_NEAR(bot.f_move_speed, cases[i].speed, 0.1f);
+      ASSERT_INT(bot.b_not_maxspeed, cases[i].speed < bot.f_max_speed);
+   }
+
+   bot.f_move_speed = bot.f_max_speed;
+   for (int i = 0; i < 3; i++)
+   {
+      bot.b_on_ground = (i != 0);
+      bot.b_on_ladder = (i == 1);
+      bot.jump_state = (i == 2) ? JUMP_RUN_UP : JUMP_NONE;
+      BotSlowDownInTurn(bot, Vector(0, 75, 0));
+      ASSERT_FLOAT(bot.f_move_speed, 320.0f);
+   }
+   bot.jump_state = JUMP_NONE;
+
+   // slow turner has a bigger circle
+   bot.b_on_ground = TRUE;
+   skill_settings[bot.bot_skill].turn_slowness = 2.0f;
+   BotSlowDownInTurn(bot, Vector(0, 75, 0));
+   ASSERT_FLOAT_NEAR(bot.f_move_speed, 80.0f, 0.1f);
+   skill_settings[bot.bot_skill].turn_slowness = 1.0f;
+   PASS();
+
+   TEST("BotHeadTowardWaypoint: slow turn only to the goal");
+   for (int goal = 0; goal < 2; goal++)
+   {
+      setup_waypoint(goal, Vector(0, 100, 0));
+      mock_trace_hull_fn = trace_all_clear;
+      bot.b_on_ground = TRUE;
+      bot.f_move_speed = bot.f_max_speed;
+      bot.f_waypoint_time = bot.f_waypoint_heading_time = gpGlobals->time;
+      bot.prev_waypoint_distance = 0;
+      bot.curr_waypoint_index = 0;
+      bot.waypoint_origin = Vector(0, 100, 0);
+      bot.waypoint_goal = goal;
+      BotHeadTowardWaypoint(bot);
+      ASSERT_INT(bot.curr_waypoint_index, 0);
+      ASSERT_INT(bot.f_move_speed < bot.f_max_speed, goal == 0);
+   }
+   PASS();
+   return 0;
+}
+
+static int test_goal_item_is_picked_up_first(void)
+{
+   TEST("BotHeadTowardWaypoint: turns to item of the goal right away");
+   for (int found = 0; found < 2; found++)
+   {
+      mock_reset();
+      reset_navigate_mocks();
+
+      edict_t *pEdict = mock_alloc_edict();
+      bot_t bot;
+      setup_bot_for_test(bot, pEdict);
+      setup_waypoint(0, Vector(10, 0, 0), W_FL_HEALTH);
+      bot.curr_waypoint_index = bot.waypoint_goal = 0;
+      mock_WaypointFindItem_result = found ? mock_alloc_edict() : NULL;
+      BotHeadTowardWaypointHandleGoalReached(bot);
+      ASSERT_PTR_EQ(bot.pBotPickupItem, mock_WaypointFindItem_result);
+      ASSERT_FLOAT(bot.f_last_item_found, found ? gpGlobals->time : 0.0f);
+      ASSERT_FLOAT_NEAR(bot.f_find_item - gpGlobals->time, found ? 0.0f : 0.2f, 0.01f);
+   }
+   PASS();
+
+   TEST("BotHeadTowardWaypoint: item that bot could not get is not tried again");
+   mock_reset();
+   reset_navigate_mocks();
+   {
+      bot_t bot;
+      setup_bot_for_test(bot, mock_alloc_edict());
+      setup_waypoint(0, Vector(10, 0, 0), W_FL_HEALTH);
+      mock_WaypointFindItem_result = mock_alloc_edict();
+      bot.curr_waypoint_index = bot.waypoint_goal = 0;
+      mock_BotIsIgnoringItem_result = TRUE;
+      BotHeadTowardWaypointHandleGoalReached(bot);
+      ASSERT_PTR_NULL(bot.pBotPickupItem);
+      ASSERT_INT(bot.waypoint_goal, -1);
+   }
+   PASS();
+
+   TEST("BotHeadTowardWaypoint: aims at the item in the same frame");
+   mock_reset();
+   reset_navigate_mocks();
+   edict_t *pEdict = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, pEdict);
+   setup_waypoint(0, Vector(10, 0, 0), W_FL_HEALTH);
+   setup_waypoint(1, Vector(300, 0, 0));
+   mock_trace_hull_fn = trace_all_clear;
+   mock_WaypointFindPath_results[0] = 1;
+   mock_WaypointFindPath_count = 1;
+   mock_WaypointFindItem_result = mock_alloc_edict();
+   mock_WaypointFindItem_result->v.origin = Vector(0, 40, 0);
+   mock_set_classname(mock_WaypointFindItem_result, "item_healthkit");
+   bot.b_on_ground = TRUE;
+   bot.f_move_speed = bot.f_max_speed;
+   bot.curr_waypoint_index = bot.waypoint_goal = 0;
+   bot.waypoint_origin = waypoints[0].origin;
+   bot.f_waypoint_time = bot.f_waypoint_heading_time = gpGlobals->time;
+   ASSERT_TRUE(BotHeadTowardWaypoint(bot));
+   ASSERT_INT(bot.curr_waypoint_index, 1);
+   ASSERT_FLOAT_NEAR(pEdict->v.ideal_yaw, 90.0f, 0.1f);
+   ASSERT_TRUE(bot.f_move_speed < bot.f_max_speed);
+   PASS();
+
+   TEST("BotTurnToItem: ladder does not have origin");
+   bot.pBotPickupItem = mock_alloc_ladder(Vector(-300, -20, 0), Vector(-296, 20, 200));
+   BotTurnToItem(bot);
+   ASSERT_FLOAT_NEAR(fabs(pEdict->v.ideal_yaw), 180.0f, 0.1f);
    PASS();
    return 0;
 }
@@ -4657,6 +4925,7 @@ static int test_going_to_teleport(void)
    bot.curr_waypoint_index = 0;
    bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
+   bot.f_waypoint_heading_time = gpGlobals->time;
    bot.prev_waypoint_distance = 2;
 
    mock_trace_hull_fn = trace_all_clear;
@@ -5589,6 +5858,7 @@ static int test_climb_out_of_water(void)
    PASS();
 
    TEST("climb: swimming past land waypoint does not count as reaching it");
+   bot.pEdict->v.origin = bot.waypoint_origin + Vector(0, 60, 0);
    bot.prev_waypoint_distance = 10.0f;
    ASSERT_FALSE(BotHeadTowardWaypointCalcTouching(bot));
    bot.waypoint_goal = -1;
@@ -6073,6 +6343,10 @@ int main(void)
    failures += test_head_toward_jump_flag();
    failures += test_head_toward_goal_reached();
    failures += test_head_toward_camp_goal_reached();
+   failures += test_passing_waypoint();
+   failures += test_time_for_waypoint();
+   failures += test_slow_down_in_turn();
+   failures += test_goal_item_is_picked_up_first();
    failures += test_head_toward_goal_routing();
    failures += test_head_toward_ladder_flag();
    failures += test_head_toward_in_water_exit();
