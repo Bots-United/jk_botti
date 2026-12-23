@@ -615,6 +615,37 @@ List of available settings:
       over gaps when going to some place.
       Value: 0-100
 
+ - can_taujump
+      Can the bot jump with recoil of tau cannon.
+      Value: 0 or 1
+
+ - route_taujump_frequency
+      How often out of 100 times the bot will use tau jump to take shortcuts
+      to high places when going to some place.
+      Value: 0-100
+
+ - attack_taujump_frequency
+      How often out of 100 times the bot will tau jump towards enemy that is
+      far away.
+      Value: 0-100
+
+ - attack_taujump_distance
+      How far away enemy has to be for attack tau jump.
+      Value: 0.0-
+
+ - flee_taujump_frequency
+      How often out of 100 times the bot will tau jump away from enemy when
+      its health is low.
+      Value: 0-100
+
+ - flee_taujump_distance
+      Bot escapes with tau jump only from enemies closer than this.
+      Value: 0.0-
+
+ - flee_taujump_health
+      Bot escapes with tau jump when its health is not over this.
+      Value: 0.0-100.0
+
 Command - botweapon 
 
 Usage:

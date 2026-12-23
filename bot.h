@@ -147,7 +147,12 @@ typedef struct
    int dst;
    Vector v_launch;
    Vector v_land;
+   float f_charge;   // charge time of gauss, 0 for long jump
 } jump_link_t;
+
+// jump_link_t.src for jumps in combat, no waypoints
+#define JUMP_ATTACK  -1
+#define JUMP_FLEE    -2
 
 typedef struct
 {
@@ -288,7 +293,14 @@ typedef struct
    Vector v_jump_move;               // velocity wanted before the jump
    float f_jump_retry_time;          // no jumps until this time, previous one failed
    int jump_goal;                    // waypoint goal for which b_jump_for_goal was decided
-   qboolean b_jump_for_goal;
+   qboolean b_jump_for_goal;         // use long jumps
+   qboolean b_gaussjump_for_goal;
+
+   float f_gauss_charge_start;       // 0 when not charging for a jump
+   int gauss_charge_ammo;            // ammo before charging
+   float f_gauss_hold_time;          // keep charged shot for enemy until this time
+   Vector v_combat_jump_dir;
+   float f_combat_gaussjump_time;    // next time to consider gauss jump in combat
 
    float f_sniper_aim_time;
 

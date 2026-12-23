@@ -34,6 +34,55 @@ static void set_route(int a, int b, float distance)
 }
 
 // ============================================================
+// Gauss like in multiplayer game
+// ============================================================
+
+#define GAUSS_AMMO_INDEX 3
+
+static float gauss_start = 0;    // time when charging was started
+static int gauss_ammo = 0;       // in game, bot gets it one frame later
+static float gauss_released_charge = 0;
+
+void FakeClientCommand(edict_t *pBot, const char *arg1, const char *, const char *)
+{
+   if (pBot == bots[0].pEdict && strcmp(arg1, "weapon_gauss") == 0)
+      bots[0].current_weapon.iId = VALVE_WEAPON_GAUSS;
+}
+
+static void give_gauss(bot_t &bot)
+{
+   bot.pEdict->v.weapons |= 1 << VALVE_WEAPON_GAUSS;
+   bot.m_rgAmmo[GAUSS_AMMO_INDEX] = gauss_ammo = 50;
+}
+
+static void run_gauss(bot_t &bot)
+{
+   edict_t *e = bot.pEdict;
+
+   bot.m_rgAmmo[GAUSS_AMMO_INDEX] = gauss_ammo;
+
+   if (bot.current_weapon.iId != VALVE_WEAPON_GAUSS)
+      return;
+
+   if (e->v.button & IN_ATTACK2)
+   {
+      if (gauss_start <= 0)
+      {
+         gauss_start = gpGlobals->time;
+         gauss_ammo--;
+      }
+   }
+   else if (gauss_start > 0)
+   {
+      gauss_released_charge = gpGlobals->time - gauss_start;
+      gauss_start = 0;
+      e->v.velocity = e->v.velocity - UTIL_AnglesToForward(e->v.v_angle) * (1000.0f * MIN(gauss_released_charge, 1.5f) / 1.5f);
+      if (e->v.velocity.z > 0)
+         bot.b_on_ground = FALSE;
+   }
+}
+
+// ============================================================
 // Two platforms with a deep gap between them. Waypoints 0 and 1 are on both sides, 2 is the goal
 // behind waypoint 1 and 3 is behind waypoint 0.
 // ============================================================
@@ -64,6 +113,7 @@ static bot_t &setup_platforms(float gap, float height)
 
    edict_t *e = mock_alloc_edict();
    bot_t &bot = bots[0];
+   memset(&bot, 0, sizeof(bot));
    bot.pEdict = e;
    bot.is_used = TRUE;
    bot.bot_skill = 0;
@@ -77,8 +127,20 @@ static bot_t &setup_platforms(float gap, float height)
    e->v.origin = waypoints[0].origin;
    gpGlobals->time = 100;
 
+   weapon_defs[VALVE_WEAPON_GAUSS].iAmmo1 = GAUSS_AMMO_INDEX;
+   submod_id = SUBMOD_HLDM;
+   gauss_start = gauss_released_charge = 0;
+   gauss_ammo = 0;
+
    for (int i = 0; i < 5; i++)
    {
+      skill_settings[i].can_taujump = TRUE;
+      skill_settings[i].route_taujump_frequency = 100;
+      skill_settings[i].attack_taujump_frequency = 100;
+      skill_settings[i].flee_taujump_frequency = 100;
+      skill_settings[i].attack_taujump_distance = 1000;
+      skill_settings[i].flee_taujump_distance = 400;
+      skill_settings[i].flee_taujump_health = 20;
       skill_settings[i].can_longjump = TRUE;
       skill_settings[i].route_longjump_frequency = 100;
    }
@@ -109,6 +171,7 @@ static qboolean run_jump(bot_t &bot, float seconds)
    for (float t = 0; t < seconds; t += dt)
    {
       bot.b_longjump_do_jump = FALSE;
+      e->v.button = 0;
 
       if (!BotFollowJumpLink(bot, FALSE))
          return bot.f_jump_retry_time <= gpGlobals->time;
@@ -120,10 +183,20 @@ static qboolean run_jump(bot_t &bot, float seconds)
          bot.b_on_ground = FALSE;
       }
       else if (bot.b_on_ground)
-         e->v.velocity = bot.v_jump_move;
+      {
+         if (bot.jump_state == JUMP_RUN_UP)
+            e->v.velocity = bot.v_jump_move;
+         if (e->v.button & IN_JUMP)
+         {
+            e->v.velocity.z = JUMP_UP_SPEED;
+            bot.b_on_ground = FALSE;
+         }
+      }
 
       e->v.v_angle.x += (e->v.idealpitch - e->v.v_angle.x) * 0.5f;
       e->v.v_angle.y += UTIL_WrapAngle(e->v.ideal_yaw - e->v.v_angle.y) * 0.5f;
+
+      run_gauss(bot);
 
       Vector v_from = e->v.origin;
       Vector v_to = v_from + e->v.velocity * dt;
@@ -335,10 +408,10 @@ static int test_links_wait_for_matrix(void)
    // one waypoint at a time when there is no time left
    matrix_ready = TRUE;
    JumpLinksThink(0);
-   ASSERT_INT(jump_link_next_src, 1);
+   ASSERT_TRUE(jump_search_state != SEARCH_DONE);
 
    JumpLinksThink(UTIL_GetSecs() + 60);
-   ASSERT_INT(jump_link_next_src, num_waypoints);
+   ASSERT_INT(jump_search_state, SEARCH_DONE);
 
    int count = num_jump_links;
    JumpLinksThink(0);
@@ -374,13 +447,14 @@ static int test_links_keep_best(void)
    jump_link_t link;
    link.v_launch = link.v_land = Vector(0, 0, 0);
    link.src = 0;
+   link.f_charge = 0;
 
    for (int i = 1; i <= MAX_JUMPS_PER_WAYPOINT + 2; i++)
    {
       link.dst = i;
       waypoints[i].origin = waypoints[1].origin;
       dist[0][i] = 1000 + 100 * i;
-      JumpAddLink(link, JumpLinkSaving(0, i), 0);
+      JumpAddLink(link, JumpLinkSaving(link), 0, MAX_JUMP_LINKS);
    }
 
    ASSERT_INT(num_jump_links, MAX_JUMPS_PER_WAYPOINT);
@@ -389,7 +463,7 @@ static int test_links_keep_best(void)
    ASSERT_TRUE(has_link(0, MAX_JUMPS_PER_WAYPOINT + 2));
 
    link.dst = 1;
-   JumpAddLink(link, JumpLinkSaving(0, 1), 0);
+   JumpAddLink(link, JumpLinkSaving(link), 0, MAX_JUMP_LINKS);
    ASSERT_FALSE(has_link(0, 1));
 
    PASS();
@@ -628,6 +702,309 @@ static int test_jump_fell_before(void)
    return 0;
 }
 
+// ============================================================
+// Gauss jump
+// ============================================================
+
+static bot_t &setup_high_platform(float height)
+{
+   bot_t &bot = setup_platforms(100, height);
+   waypoints[1].origin.x = 200;
+   give_gauss(bot);
+   bot.b_longjump = FALSE;
+   return bot;
+}
+
+static int test_gauss_links(void)
+{
+   TEST("JumpLinksThink: gauss jump links to high places");
+
+   setup_high_platform(300);
+   find_links();
+   ASSERT_TRUE(has_link(0, 1));
+   ASSERT_FALSE(has_link(1, 0));
+   float low_charge = jump_links[0].f_charge;
+   ASSERT_TRUE(low_charge >= 0.5f && low_charge < 1.5f);
+
+   setup_high_platform(400);
+   find_links();
+   ASSERT_TRUE(has_link(0, 1));
+   ASSERT_TRUE(jump_links[0].f_charge > low_charge);
+
+   setup_high_platform(300);  // low ceiling
+   add_box(-600, -300, 200, 90, 300, 210);
+   find_links();
+   ASSERT_FALSE(has_link(0, 1));
+
+   setup_high_platform(300);  // no floor around the landing place
+   boxes[1].mins[1] = -4;
+   boxes[1].maxs[1] = 4;
+   find_links();
+   ASSERT_FALSE(has_link(0, 1));
+
+   setup_high_platform(800);  // too high
+   find_links();
+   ASSERT_INT(num_jump_links, 0);
+
+   PASS();
+   return 0;
+}
+
+static int test_gauss_jump_lands(void)
+{
+   TEST("BotFollowJumpLink: gauss jump lands on high places");
+
+   const float heights[] = { 150, 300, 400 };
+
+   for (int i = 0; i < 3; i++)
+      for (int skill = 0; skill < 3; skill++)
+      {
+         bot_t &bot = setup_high_platform(heights[i]);
+         bot.bot_skill = skill;
+         find_links();
+         bot.pEdict->v.origin.x -= 60;
+
+         ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+         ASSERT_TRUE(run_jump(bot, 8));
+         ASSERT_INT(bot.jump_state, JUMP_NONE);
+         ASSERT_TRUE(bot.pEdict->v.origin.x > 150);
+         ASSERT_FLOAT_NEAR(bot.pEdict->v.origin.z, heights[i] + 36, 1.0f);
+         ASSERT_FLOAT_NEAR(gauss_released_charge, bot.jump_link.f_charge, 0.15f);
+      }
+
+   PASS();
+   return 0;
+}
+
+static int test_gauss_route_conditions(void)
+{
+   TEST("BotJumpSelectRoute: gauss jump needs weapon, ammo and skill");
+   bot_t &bot = setup_high_platform(300);
+   find_links();
+
+   bot.m_rgAmmo[GAUSS_AMMO_INDEX] = 11;
+   ASSERT_INT(BotJumpSelectRoute(bot, 3), 3);
+   bot.m_rgAmmo[GAUSS_AMMO_INDEX] = 50;
+
+   bot.pEdict->v.weapons = 0;
+   ASSERT_INT(BotJumpSelectRoute(bot, 3), 3);
+   give_gauss(bot);
+
+   skill_settings[0].can_taujump = FALSE;
+   ASSERT_INT(BotJumpSelectRoute(bot, 3), 3);
+   skill_settings[0].can_taujump = TRUE;
+
+   submod_id = SUBMOD_BUBBLEMOD;
+   ASSERT_INT(BotJumpSelectRoute(bot, 3), 3);
+   submod_id = SUBMOD_HLDM;
+
+   skill_settings[0].route_taujump_frequency = 0;
+   bot.jump_goal = -1;
+   ASSERT_INT(BotJumpSelectRoute(bot, 3), 3);
+   skill_settings[0].route_taujump_frequency = 100;
+   bot.jump_goal = -1;
+
+   ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+
+   PASS();
+   return 0;
+}
+
+static int test_gauss_jump_blocked(void)
+{
+   TEST("BotFollowJumpLink: cancelled gauss jump shoots up");
+   bot_t &bot = setup_high_platform(300);
+   find_links();
+   ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+   add_box(-600, -300, 200, 90, 300, 210);
+
+   while (bot.jump_state != JUMP_NONE)
+      ASSERT_FALSE(run_jump(bot, 0.02f));
+   ASSERT_INT(bot.jump_state, JUMP_NONE);
+   ASSERT_INT(bot.curr_waypoint_index, -1);
+   ASSERT_TRUE(gauss_released_charge == 0);
+
+   bot.f_move_speed = 320;
+   ASSERT_TRUE(BotFollowJumpLink(bot, FALSE));
+   ASSERT_FLOAT(bot.f_move_speed, 0);
+
+   run_jump(bot, 1.5f);
+   run_gauss(bot);
+   ASSERT_TRUE(gauss_released_charge > 0);
+   ASSERT_TRUE(bot.pEdict->v.v_angle.x < -70);
+   ASSERT_FLOAT_NEAR(bot.pEdict->v.origin.z, 36, 1.0f);
+
+   PASS();
+   return 0;
+}
+
+static int test_gauss_jump_enemy(void)
+{
+   TEST("BotFollowJumpLink: charged shot is kept for enemy");
+   bot_t &bot = setup_high_platform(300);
+   find_links();
+   ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+   while (bot.f_gauss_charge_start <= 0)
+      run_jump(bot, 0.1f);
+
+   bot.pBotEnemy = mock_alloc_edict();
+   bot.pEdict->v.button = 0;
+   ASSERT_FALSE(BotFollowJumpLink(bot, TRUE));
+   ASSERT_INT(bot.jump_state, JUMP_NONE);
+   ASSERT_INT(bot.charging_weapon_id, VALVE_WEAPON_GAUSS);
+   ASSERT_TRUE(bot.f_secondary_charging > 0 && bot.f_secondary_charging <= gpGlobals->time);
+
+   gpGlobals->time += 0.5f;
+   bot.pEdict->v.button = 0;
+   ASSERT_FALSE(BotFollowJumpLink(bot, TRUE));
+   ASSERT_TRUE(bot.pEdict->v.button & IN_ATTACK2);
+
+   // combat code released it
+   bot.f_secondary_charging = -1;
+   bot.pEdict->v.button = 0;
+   BotFollowJumpLink(bot, TRUE);
+   ASSERT_FALSE(bot.pEdict->v.button & IN_ATTACK2);
+
+   PASS();
+   return 0;
+}
+
+// ============================================================
+// Gauss jump in combat
+// ============================================================
+
+static bot_t &setup_combat(float enemy_distance, float health)
+{
+   bot_t &bot = setup_platforms(300, 0);
+   num_boxes = 0;
+   add_box(-3000, -3000, -64, 3000, 3000, 0);
+   give_gauss(bot);
+
+   bot.pBotEnemy = mock_alloc_edict();
+   bot.pEdict->v.origin = Vector(0, 0, 36);
+   bot.pEdict->v.health = health;
+   bot.pBotEnemy->v.origin = Vector(enemy_distance, 0, 36);
+
+   return bot;
+}
+
+static int test_gauss_attack(void)
+{
+   TEST("BotCombatGaussJump: jumps towards far away enemy");
+   bot_t &bot = setup_combat(1200, 100);
+
+   ASSERT_TRUE(BotCombatGaussJump(bot));
+   ASSERT_INT(bot.jump_link.src, JUMP_ATTACK);
+   ASSERT_TRUE(BotCombatGaussJump(bot));
+
+   // enemy is not seen when looking backwards
+   bot.pBotEnemy = NULL;
+   run_jump(bot, 4);
+   ASSERT_INT(bot.jump_state, JUMP_NONE);
+   ASSERT_TRUE(bot.pEdict->v.origin.x > 700 && bot.pEdict->v.origin.x < 1200);
+   ASSERT_TRUE(fabs(bot.pEdict->v.ideal_yaw) < 1.0f);
+   ASSERT_FLOAT(bot.f_longjump_time, 0);
+
+   PASS();
+   return 0;
+}
+
+static int test_gauss_flee(void)
+{
+   TEST("BotCombatGaussJump: escapes when health is low");
+   bot_t &bot = setup_combat(200, 15);
+
+   ASSERT_TRUE(BotCombatGaussJump(bot));
+   ASSERT_INT(bot.jump_link.src, JUMP_FLEE);
+   run_jump(bot, 4);
+   ASSERT_INT(bot.jump_state, JUMP_NONE);
+   ASSERT_TRUE(bot.pEdict->v.origin.x < -500);
+   ASSERT_TRUE(fabs(bot.pEdict->v.v_angle.y) < 1.0f);  // looks at enemy
+
+   PASS();
+   return 0;
+}
+
+static int test_gauss_combat_conditions(void)
+{
+   TEST("BotCombatGaussJump: not used when there is no need or room");
+
+   ASSERT_FALSE(BotCombatGaussJump(setup_combat(800, 100)));   // near enough
+   ASSERT_FALSE(BotCombatGaussJump(setup_combat(600, 15)));    // enemy is not close
+
+   bot_t &bot = setup_combat(1200, 100);
+   bot.f_combat_gaussjump_time = gpGlobals->time + 1;
+   ASSERT_FALSE(BotCombatGaussJump(bot));
+
+   setup_combat(1200, 100);
+   bot.m_rgAmmo[GAUSS_AMMO_INDEX] = 3;
+   ASSERT_FALSE(BotCombatGaussJump(bot));
+
+   setup_combat(1200, 100);
+   skill_settings[0].attack_taujump_frequency = 0;
+   ASSERT_FALSE(BotCombatGaussJump(bot));
+
+   setup_combat(200, 15);
+   skill_settings[0].flee_taujump_frequency = 0;
+   ASSERT_FALSE(BotCombatGaussJump(bot));
+
+   setup_combat(200, 15);  // wall behind
+   add_box(-120, -300, 0, -100, 300, 300);
+   ASSERT_FALSE(BotCombatGaussJump(bot));
+
+   setup_combat(200, 15);  // pit behind
+   boxes[0].mins[0] = -300;
+   ASSERT_FALSE(BotCombatGaussJump(bot));
+
+   PASS();
+   return 0;
+}
+
+static int test_gauss_combat_gives_up(void)
+{
+   TEST("BotCombatGaussJump: stops at edge and gives up");
+   bot_t &bot = setup_combat(1200, 100);
+   ASSERT_TRUE(BotCombatGaussJump(bot));
+   boxes[0].maxs[0] = 100;
+
+   run_jump(bot, 3);
+   ASSERT_INT(bot.jump_state, JUMP_NONE);
+   ASSERT_TRUE(bot.pEdict->v.origin.x < 116);
+   ASSERT_FLOAT_NEAR(bot.pEdict->v.origin.z, 36, 1.0f);
+
+   PASS();
+   return 0;
+}
+
+static int test_find_landing(void)
+{
+   TEST("JumpFindLanding: wall, steep slope, water and long fall");
+   bot_t &bot = setup_combat(1200, 100);
+   Vector v_start(0, 0, 37), v_land;
+
+   ASSERT_TRUE(JumpFindLanding(v_start, Vector(500, 0, 268), bot.pEdict, v_land));
+   ASSERT_FLOAT_NEAR(v_land.x, 335, 5);
+
+   // slides down along the wall
+   add_box(200, -300, 0, 220, 300, 300);
+   ASSERT_TRUE(JumpFindLanding(v_start, Vector(500, 0, 268), bot.pEdict, v_land));
+   ASSERT_FLOAT_NEAR(v_land.x, 184, 1);
+   ASSERT_FLOAT_NEAR(v_land.z, 36, 1);
+
+   // start inside a wall
+   ASSERT_FALSE(JumpFindLanding(Vector(210, 0, 37), Vector(500, 0, 268), bot.pEdict, v_land));
+
+   // too high fall
+   ASSERT_FALSE(JumpFindLanding(v_start, Vector(0, 0, 700), bot.pEdict, v_land));
+
+   mock_point_contents_fn = water_on_right;
+   boxes[1].mins[0] = 1000;
+   ASSERT_FALSE(JumpFindLanding(v_start, Vector(500, 0, 268), bot.pEdict, v_land));
+
+   PASS();
+   return 0;
+}
+
 int main(void)
 {
    int fail = 0;
@@ -657,6 +1034,18 @@ int main(void)
    fail |= test_jump_interrupted();
    fail |= test_jump_missed();
    fail |= test_jump_fell_before();
+
+   fail |= test_gauss_links();
+   fail |= test_gauss_jump_lands();
+   fail |= test_gauss_route_conditions();
+   fail |= test_gauss_jump_blocked();
+   fail |= test_gauss_jump_enemy();
+
+   fail |= test_gauss_attack();
+   fail |= test_gauss_flee();
+   fail |= test_gauss_combat_conditions();
+   fail |= test_gauss_combat_gives_up();
+   fail |= test_find_landing();
 
    printf("\n%d/%d tests passed\n", tests_passed, tests_run);
    return fail;
