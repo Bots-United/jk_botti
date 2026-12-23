@@ -32,6 +32,7 @@ qboolean JumpFlightIsClear(const Vector &v_start, const Vector &v_velocity, floa
 int BotJumpSelectRoute(bot_t &pBot, int next_waypoint);
 qboolean BotFollowJumpLink(bot_t &pBot, qboolean did_shoot);
 void BotStopJump(bot_t &pBot);
+void BotInterruptJump(bot_t &pBot);
 
 qboolean BotCombatJump(bot_t &pBot);
 

@@ -27,6 +27,7 @@
 #include "bot_jump.h"
 #include "bot_camp.h"
 #include "bot_lift.h"
+#include "bot_teleport.h"
 
 #include "engine_mock.h"
 
@@ -194,11 +195,14 @@ static void mock_pfnTraceHull(const float *v1, const float *v2,
    ptr->vecEndPos[2] = v2[2];
 }
 
-// Traces against model as if it was solid box from absmin to absmax.
+// Traces against model as if it was solid box from absmin to absmax, expanded by size of the hull.
 static void mock_pfnTraceModel(const float *v1, const float *v2, int hullNumber,
                                edict_t *pent, TraceResult *ptr)
 {
-   (void)hullNumber;
+   float side = (hullNumber == point_hull) ? 0.0f : 16.0f;
+   float height = (hullNumber == human_hull) ? 36.0f : (hullNumber == head_hull) ? 18.0f : 0.0f;
+   const Vector mins = pent->v.absmin - Vector(side, side, height);
+   const Vector maxs = pent->v.absmax + Vector(side, side, height);
    float enter = 0.0f, leave = 1.0f;
    int axis = -1;
 
@@ -210,13 +214,13 @@ static void mock_pfnTraceModel(const float *v1, const float *v2, int hullNumber,
 
       if (delta == 0.0f)
       {
-         if (v1[i] < pent->v.absmin[i] || v1[i] > pent->v.absmax[i])
+         if (v1[i] < mins[i] || v1[i] > maxs[i])
             leave = -1.0f;
          continue;
       }
 
-      float t1 = (((delta > 0.0f) ? pent->v.absmin[i] : pent->v.absmax[i]) - v1[i]) / delta;
-      float t2 = (((delta > 0.0f) ? pent->v.absmax[i] : pent->v.absmin[i]) - v1[i]) / delta;
+      float t1 = (((delta > 0.0f) ? mins[i] : maxs[i]) - v1[i]) / delta;
+      float t2 = (((delta > 0.0f) ? maxs[i] : mins[i]) - v1[i]) / delta;
 
       if (t1 >= enter)
       {
@@ -507,6 +511,7 @@ __attribute__((weak)) void BotRemoveEnemy(bot_t &pBot, qboolean b_keep_tracking,
 
 // bot_jump.cpp
 __attribute__((weak)) void JumpLinksReset(void) {}
+__attribute__((weak)) void BotInterruptJump(bot_t &pBot) { pBot.jump_state = JUMP_NONE; }
 __attribute__((weak)) qboolean JumpLinksThink(double end_time) { (void)end_time; return TRUE; }
 __attribute__((weak)) int BotJumpSelectRoute(bot_t &pBot, int next_waypoint) { (void)pBot; return next_waypoint; }
 __attribute__((weak)) qboolean BotFollowJumpLink(bot_t &pBot, qboolean did_shoot) { (void)did_shoot; return pBot.jump_state != JUMP_NONE; }
@@ -526,6 +531,14 @@ __attribute__((weak)) qboolean BotIsAvoidingLift(const bot_t &pBot, int lift_end
 __attribute__((weak)) qboolean BotIsUsingLift(const bot_t &pBot) { (void)pBot; return FALSE; }
 __attribute__((weak)) qboolean BotIsOnLiftAtWaypoint(const bot_t &pBot) { (void)pBot; return FALSE; }
 __attribute__((weak)) qboolean BotUseLiftRoute(bot_t &pBot, qboolean did_shoot) { (void)pBot; (void)did_shoot; return FALSE; }
+
+// bot_teleport.cpp
+__attribute__((weak)) void TeleportsReset(void) {}
+__attribute__((weak)) void TeleportAddMaster(edict_t *pent, const char *master) { (void)pent; (void)master; }
+__attribute__((weak)) void BotCheckTeleport(bot_t &pBot) { (void)pBot; }
+__attribute__((weak)) void BotGiveUpTeleport(bot_t &pBot) { (void)pBot; }
+__attribute__((weak)) qboolean BotIsUsingTeleport(const bot_t &pBot) { (void)pBot; return FALSE; }
+__attribute__((weak)) qboolean BotIsAvoidingTeleport(const bot_t &pBot, int index) { (void)pBot; (void)index; return FALSE; }
 
 __attribute__((weak)) qboolean BotCamp(bot_t &pBot, qboolean did_shoot) { (void)did_shoot; return BotIsCamping(pBot); }
 __attribute__((weak)) int BotSnipingWeaponIndex(bot_t &pBot) { (void)pBot; return -1; }

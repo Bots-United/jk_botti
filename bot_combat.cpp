@@ -25,6 +25,7 @@
 #include "bot_jump.h"
 #include "bot_camp.h"
 #include "bot_lift.h"
+#include "bot_teleport.h"
 #include "player.h"
 
 extern bot_weapon_t weapon_defs[MAX_WEAPONS];
@@ -766,7 +767,7 @@ void BotRemoveEnemy( bot_t &pBot, qboolean b_keep_tracking, const char *reason )
    pBot.f_next_find_visible_sound_enemy_time = gpGlobals->time + 0.2f;
 
    // update bot waypoint after combat
-   if (!BotIsUsingLift(pBot))
+   if (!BotIsUsingLift(pBot) && !BotIsUsingTeleport(pBot))
       pBot.curr_waypoint_index = WaypointFindNearest(pEdict, 1024);
 }
 
@@ -2290,7 +2291,7 @@ static qboolean BotIsGoodTimeForTripmine(bot_t &pBot)
       return FALSE;
 
    if (pBot.curr_waypoint_index == -1 || (waypoints[pBot.curr_waypoint_index].flags &
-       (W_FL_LADDER | W_FL_DOOR | W_FL_CROUCH | W_FL_LIFT_START | W_FL_LIFT_END)))
+       (W_FL_LADDER | W_FL_DOOR | W_FL_CROUCH | W_FL_LIFT_START | W_FL_LIFT_END | W_FL_TELEPORT)))
       return FALSE;
 
    // walk away from the mine to direction where bot is already going to

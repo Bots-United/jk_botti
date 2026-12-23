@@ -70,7 +70,7 @@ void CampSpotsReset(void)
 
 static qboolean CampWaypointIsUsable(int index)
 {
-   return !(waypoints[index].flags & (W_FL_DELETED | W_FL_AIMING | W_FL_LADDER | W_FL_LIFT_START | W_FL_LIFT_END)) &&
+   return !(waypoints[index].flags & (W_FL_DELETED | W_FL_AIMING | W_FL_LADDER | W_FL_LIFT_START | W_FL_LIFT_END | W_FL_TELEPORT)) &&
       POINT_CONTENTS(waypoints[index].origin) == CONTENTS_EMPTY;
 }
 

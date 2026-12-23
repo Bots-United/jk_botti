@@ -154,6 +154,9 @@ void LiftsReset(void) { lifts_reset_called++; }
 static char lift_manager_target[32];
 void LiftAddManagerTarget(edict_t *, const char *target) { snprintf(lift_manager_target, sizeof(lift_manager_target), "%s", target); }
 
+static char teleport_master[32];
+void TeleportAddMaster(edict_t *, const char *master) { snprintf(teleport_master, sizeof(teleport_master), "%s", master); }
+
 static int waypoint_load_called = 0;
 qboolean WaypointLoad(edict_t *pEntity) { (void)pEntity; waypoint_load_called++; return FALSE; }
 
@@ -1247,6 +1250,33 @@ static int test_dispatch_keyvalue_multi_manager(void)
    api_post_table.pfnKeyValue(pManager, &kvd);
 
    ASSERT_STR(lift_manager_target, "lift1");
+
+   PASS();
+   return 0;
+}
+
+static int test_dispatch_keyvalue_trigger_teleport(void)
+{
+   TEST("DispatchKeyValue_Post trigger_teleport: saves master");
+
+   reset_test_state();
+   teleport_master[0] = 0;
+
+   edict_t *pTeleport = mock_alloc_edict();
+   mock_set_classname(pTeleport, "trigger_teleport");
+
+   KeyValueData kvd;
+   kvd.szKeyName = (char*)"target";
+   kvd.szValue = (char*)"dest";
+   kvd.szClassName = (char*)"trigger_teleport";
+   kvd.fHandled = 0;
+   api_post_table.pfnKeyValue(pTeleport, &kvd);
+   ASSERT_STR(teleport_master, "");
+
+   kvd.szKeyName = (char*)"master";
+   kvd.szValue = (char*)"ms1";
+   api_post_table.pfnKeyValue(pTeleport, &kvd);
+   ASSERT_STR(teleport_master, "ms1");
 
    PASS();
    return 0;
@@ -3019,6 +3049,7 @@ int main(void)
    fail |= test_dispatch_keyvalue_func_plat_height();
    fail |= test_dispatch_keyvalue_func_door_lip();
    fail |= test_dispatch_keyvalue_multi_manager();
+   fail |= test_dispatch_keyvalue_trigger_teleport();
    fail |= test_dispatch_keyvalue_deathmatch_0_ignored();
 
    printf("=== ClientConnect tests ===\n");

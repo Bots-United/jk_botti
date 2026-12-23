@@ -124,6 +124,12 @@ void BotRemoveEnemy(bot_t &pBot, qboolean b_keep_tracking, const char *reason)
 
 static qboolean mock_on_lift_at_waypoint = FALSE;
 qboolean BotIsOnLiftAtWaypoint(const bot_t &) { return mock_on_lift_at_waypoint; }
+static int mock_avoided_teleport = -1;
+static int num_teleports_given_up = 0;
+qboolean BotIsUsingTeleport(const bot_t &pBot) { return pBot.curr_waypoint_index != -1 && (waypoints[pBot.curr_waypoint_index].flags & W_FL_TELEPORT); }
+qboolean BotIsAvoidingTeleport(const bot_t &, int index) { return index == mock_avoided_teleport; }
+void BotGiveUpTeleport(bot_t &pBot) { num_teleports_given_up += BotIsUsingTeleport(pBot); }
+
 static int mock_avoided_lift = -1;
 qboolean BotIsAvoidingLift(const bot_t &, int lift_end) { return lift_end == mock_avoided_lift; }
 
@@ -4636,6 +4642,48 @@ static int test_head_toward_lift_run_past(void)
    return 0;
 }
 
+static int test_going_to_teleport(void)
+{
+   TEST("BotHeadTowardWaypoint: teleport is not reached before it moves the bot");
+   mock_reset();
+   reset_navigate_mocks();
+
+   edict_t *pEdict = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, pEdict);
+
+   setup_waypoint(0, Vector(5, 0, 0), W_FL_TELEPORT);
+   bot.curr_waypoint_index = 0;
+   bot.waypoint_origin = waypoints[0].origin;
+   bot.f_waypoint_time = gpGlobals->time;
+   bot.prev_waypoint_distance = 2;
+
+   mock_trace_hull_fn = trace_all_clear;
+   BotHeadTowardWaypoint(bot);
+   ASSERT_INT(bot.curr_waypoint_index, 0);
+   ASSERT_FLOAT(bot.prev_waypoint_distance, 2.0f);
+   PASS();
+
+   TEST("BotHeadTowardWaypoint: teleport that does not work is given up");
+   num_teleports_given_up = 0;
+   gpGlobals->time += 6.0f;
+   BotHeadTowardWaypoint_CheckTimeout(bot);
+   ASSERT_INT(num_teleports_given_up, 1);
+   ASSERT_INT(bot.curr_waypoint_index, -1);
+   PASS();
+
+   TEST("BotLookForDrop: teleport can be in a pit");
+   bot.curr_waypoint_index = 0;
+   pEdict->v.ideal_yaw = 0;
+   BotLookForDrop(bot);
+   ASSERT_FLOAT(pEdict->v.ideal_yaw, 0.0f);
+   bot.curr_waypoint_index = -1;
+   BotLookForDrop(bot);
+   ASSERT_TRUE(pEdict->v.ideal_yaw != 0.0f);
+   PASS();
+   return 0;
+}
+
 static int test_avoided_lift(void)
 {
    TEST("BotHeadTowardWaypoint: goal behind avoided lift is dropped");
@@ -4661,6 +4709,17 @@ static int test_avoided_lift(void)
    mock_avoided_lift = 1;
    BotHeadTowardWaypointFindNextRoute(bot, FALSE);
    mock_avoided_lift = -1;
+
+   ASSERT_INT(bot.waypoint_goal, -1);
+   ASSERT_TRUE(bot.curr_waypoint_index != 1);
+
+   // same with teleport
+   bot.curr_waypoint_index = 0;
+   bot.waypoint_goal = 2;
+   bot.f_waypoint_goal_time = gpGlobals->time + 10;
+   mock_avoided_teleport = 1;
+   BotHeadTowardWaypointFindNextRoute(bot, FALSE);
+   mock_avoided_teleport = -1;
 
    ASSERT_INT(bot.waypoint_goal, -1);
    ASSERT_TRUE(bot.curr_waypoint_index != 1);
@@ -6100,6 +6159,7 @@ int main(void)
    failures += test_head_toward_lift_end_min_distance();
    failures += test_head_toward_lift_run_past();
    failures += test_avoided_lift();
+   failures += test_going_to_teleport();
    failures += test_head_toward_item_wp_min_distance();
    failures += test_head_toward_weapon_goal_exclude_points();
    failures += test_can_jump_up_right_duck_blocked();

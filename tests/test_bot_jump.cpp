@@ -953,6 +953,31 @@ static int test_gauss_hold_ends(void)
    return 0;
 }
 
+static int test_interrupt_jump(void)
+{
+   TEST("BotInterruptJump: charged shot is handed over to combat code");
+   bot_t &bot = setup_high_platform(300);
+   find_links();
+   ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+   while (bot.f_gauss_charge_start <= 0)
+      run_jump(bot, 0.1f);
+   bot.curr_waypoint_index = 1;
+   BotInterruptJump(bot);
+   ASSERT_INT(bot.jump_state, JUMP_NONE);
+   ASSERT_FLOAT(bot.f_gauss_charge_start, 0);
+   ASSERT_INT(bot.charging_weapon_id, VALVE_WEAPON_GAUSS);
+   ASSERT_FLOAT(bot.f_secondary_charging, gpGlobals->time);
+   ASSERT_INT(bot.curr_waypoint_index, 1);
+
+   // nothing to hand over
+   bot.f_secondary_charging = -1;
+   BotInterruptJump(bot);
+   ASSERT_FLOAT(bot.f_secondary_charging, -1);
+
+   PASS();
+   return 0;
+}
+
 static int test_gauss_jump_enemy(void)
 {
    TEST("BotFollowJumpLink: charged shot is kept for enemy");
@@ -1439,6 +1464,7 @@ int main(void)
    fail |= test_gauss_jump_blocked();
    fail |= test_gauss_charge_ammo_pickup();
    fail |= test_gauss_hold_ends();
+   fail |= test_interrupt_jump();
    fail |= test_gauss_jump_enemy();
 
    fail |= test_gauss_attack();

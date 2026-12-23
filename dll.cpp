@@ -30,6 +30,7 @@
 #include "bot_jump.h"
 #include "bot_camp.h"
 #include "bot_lift.h"
+#include "bot_teleport.h"
 
 extern enginefuncs_t g_engfuncs;
 extern globalvars_t  *gpGlobals;
@@ -221,6 +222,7 @@ static void SpawnInitWorld(void)
 
    // do level initialization stuff here...
    LiftsReset();
+   TeleportsReset();
    WaypointInit();
    WaypointLoad(NULL);
 
@@ -380,6 +382,11 @@ static FORCE_STACK_ALIGN void DispatchKeyValue_Post( edict_t *pentKeyvalue, KeyV
       else if(FIsClassname(pentKeyvalue, "multi_manager"))
       {
          LiftAddManagerTarget(pentKeyvalue, pkvd->szKeyName);
+      }
+      else if(FIsClassname(pentKeyvalue, "trigger_teleport"))
+      {
+         if (FStrEq(pkvd->szKeyName, "master"))
+            TeleportAddMaster(pentKeyvalue, pkvd->szValue);
       }
    }
 
