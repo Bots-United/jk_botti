@@ -215,6 +215,8 @@ static qboolean is_at_goal(void)
    return is_alive() && fabs(v_away.z) < 60 && v_away.Make2D().Length() < goal_radius;
 }
 static qboolean is_flying(void) { return bot.jump_state == JUMP_FLYING; }
+static qboolean is_running_up(void) { return bot.jump_state == JUMP_RUN_UP; }
+static qboolean is_past_launch(void) { return bot_edict->v.origin.x > bot.jump_link.v_launch.x + 24; }
 static qboolean is_not_jumping(void) { return bot.jump_state == JUMP_NONE; }
 static qboolean is_enemy_dead(void) { return enemy_edict->v.deadflag != DEAD_NO; }
 static qboolean is_on_ladder(void) { return bot_edict->v.movetype == MOVETYPE_FLY; }
@@ -306,6 +308,40 @@ static int test_gap_basic(void)
       start_bot(Vector(-500, 0, 40));
       ASSERT_TRUE(run_until(is_at_goal, 60));
       ASSERT_INT(bot.stats.jumps + bot.stats.jumps_failed, 0);
+      PASS();
+   }
+   return 0;
+}
+
+static int test_fast_run_up(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      TEST("gap: bot comes too fast to the launch place");
+      setup_gap(seed);
+      start_bot(Vector(-500, 0, 40));
+      ASSERT_TRUE(run_until(is_running_up, 20));
+      bot_edict->v.origin = Vector(-20, seed % 5 * 4 - 8, 36);
+      bot_edict->v.velocity = Vector(300, 0, 0);
+      bot_edict->v.v_angle.y = 22;   // not able to jump right away
+      sim_link(bot_edict);
+      ASSERT_TRUE(run_until(is_past_launch, 1));
+      ASSERT_TRUE(is_running_up());
+      ASSERT_TRUE(run_until(is_at_goal, 20));
+      ASSERT_INT(bot.stats.jumps, 1);
+      ASSERT_INT(sim_player(bot_edict).spawns, 1);
+      PASS();
+
+      TEST("gap: bot comes from the side of the launch place");
+      setup_gap(seed);
+      start_bot(Vector(-500, 0, 40));
+      ASSERT_TRUE(run_until(is_running_up, 20));
+      bot_edict->v.origin = Vector(-90, (seed & 1) ? -75 : 75, 36);
+      bot_edict->v.velocity = Vector(200, 0, 0);
+      sim_link(bot_edict);
+      ASSERT_TRUE(run_until(is_at_goal, 20));
+      ASSERT_INT(bot.stats.jumps, 1);
+      ASSERT_INT(sim_player(bot_edict).spawns, 1);
       PASS();
    }
    return 0;
@@ -833,6 +869,7 @@ int main(void)
 
    printf("=== scenario tests ===\n");
    fail |= test_gap_basic();
+   fail |= test_fast_run_up();
    fail |= test_enemy_lost_in_air();
    fail |= test_mine_near_launch();
    fail |= test_teleport_basic();
