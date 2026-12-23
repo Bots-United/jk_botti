@@ -164,8 +164,9 @@ static int waypoint_save_called = 0;
 void WaypointAutoSave(void) { waypoint_save_called++; }
 
 static qboolean jump_search_done = TRUE;
+static int jump_links_think_called = 0;
 static int camp_spots_think_called = 0;
-qboolean JumpLinksThink(double end_time) { (void)end_time; return jump_search_done; }
+qboolean JumpLinksThink(double end_time) { (void)end_time; jump_links_think_called++; return jump_search_done; }
 void CampSpotsThink(double end_time) { (void)end_time; camp_spots_think_called++; }
 
 static int waypoint_save_floyds_called = 0;
@@ -2844,7 +2845,12 @@ static int test_startframe_waypoint_slow_floyds(void)
    waypoint_slow_floyds_state_ret = 0;
 
    // Should not crash and the loop should enter
+   jump_links_think_called = camp_spots_think_called = 0;
    api_table.pfnStartFrame();
+
+   // routes are needed for finding jumps and camping places
+   ASSERT_INT(jump_links_think_called, 0);
+   ASSERT_INT(camp_spots_think_called, 0);
 
    PASS();
    return 0;

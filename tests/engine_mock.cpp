@@ -509,6 +509,10 @@ __attribute__((weak)) void BotLookForDrop(bot_t &pBot) { (void)pBot; }
 __attribute__((weak)) void BotRemoveEnemy(bot_t &pBot, qboolean b_keep_tracking, const char *reason)
 { (void)pBot; (void)b_keep_tracking; (void)reason; }
 
+// bot_combat.cpp
+__attribute__((weak)) qboolean BotIsNearTeamTripmine(bot_t &pBot, const Vector &v_place, float margin, float min_age)
+{ (void)pBot; (void)v_place; (void)margin; (void)min_age; return FALSE; }
+
 // bot_jump.cpp
 __attribute__((weak)) void JumpLinksReset(void) {}
 __attribute__((weak)) void BotInterruptJump(bot_t &pBot) { pBot.jump_state = JUMP_NONE; }

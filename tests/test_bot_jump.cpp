@@ -87,6 +87,14 @@ static void run_gauss(bot_t &bot)
 // behind waypoint 1 and 3 is behind waypoint 0.
 // ============================================================
 
+static qboolean mine_near = FALSE;
+static Vector v_mine_place;
+qboolean BotIsNearTeamTripmine(bot_t &pBot, const Vector &v_place, float margin, float min_age)
+{
+   (void)pBot; (void)margin; (void)min_age;
+   return mine_near && (v_place - v_mine_place).Length() < 200.0f;
+}
+
 static bot_t &setup_platforms(float gap, float height)
 {
    mock_reset();
@@ -94,6 +102,7 @@ static bot_t &setup_platforms(float gap, float height)
    JumpLinksReset();
    num_jump_hazards = 0;
    matrix_ready = TRUE;
+   mine_near = FALSE;
 
    add_box(-600, -300, -64, 0, 300, 0);
    add_box(gap, -300, height - 64, gap + 600, 300, height);
@@ -508,6 +517,87 @@ static int test_route_uses_link(void)
    ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
    ASSERT_INT(bot.jump_state, JUMP_RUN_UP);
    ASSERT_INT(bot.jump_link.dst, 1);
+
+   PASS();
+   return 0;
+}
+
+static int test_route_mine_at_launch(void)
+{
+   TEST("BotJumpSelectRoute: no jump next to tripmine of own team");
+   bot_t &bot = setup_platforms(300, 0);
+   find_links();
+   mine_near = TRUE;
+
+   v_mine_place = waypoints[0].origin;
+   ASSERT_INT(BotJumpSelectRoute(bot, 3), 3);
+   ASSERT_INT(bot.jump_state, JUMP_NONE);
+   v_mine_place = waypoints[2].origin;
+   ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+
+   PASS();
+   return 0;
+}
+
+static int test_jump_waypoint_changed(void)
+{
+   TEST("BotFollowJumpLink: continues from landing place after losing enemy");
+   for (int state = JUMP_RUN_UP; state <= JUMP_FLYING; state++)
+   {
+      bot_t &bot = setup_platforms(250, 0);
+      find_links();
+      bot.curr_waypoint_index = BotJumpSelectRoute(bot, 3);
+      ASSERT_INT(bot.curr_waypoint_index, 1);
+      for (int i = 0; i < 100 && bot.jump_state != state; i++)
+         run_jump(bot, 0.02f);
+      ASSERT_INT(bot.jump_state, state);
+      bot.curr_waypoint_index = 0;
+      ASSERT_TRUE(run_jump(bot, 6));
+      ASSERT_TRUE(bot.pEdict->v.origin.x > 250);
+      ASSERT_INT(bot.curr_waypoint_index, 1);
+      ASSERT_TRUE(bot.waypoint_origin == waypoints[1].origin);
+   }
+   PASS();
+   return 0;
+}
+
+static int test_jump_stuck_in_air(void)
+{
+   TEST("BotFollowJumpLink: gives up when jump never ends");
+   bot_t &bot = setup_platforms(250, 0);
+   find_links();
+   bot.curr_waypoint_index = BotJumpSelectRoute(bot, 3);
+   bot.jump_state = JUMP_FLYING;
+   bot.b_on_ground = FALSE;
+   bot.f_jump_state_time = gpGlobals->time;
+
+   // slow fall in low gravity is not cut
+   bot.f_longjump_time = gpGlobals->time + 8.0f;
+   gpGlobals->time += 8.5f;
+   ASSERT_TRUE(BotFollowJumpLink(bot, FALSE));
+   ASSERT_INT(bot.jump_state, JUMP_FLYING);
+   gpGlobals->time += 1.0f;
+   ASSERT_FALSE(BotFollowJumpLink(bot, FALSE));
+   ASSERT_INT(bot.jump_state, JUMP_NONE);
+   ASSERT_INT(bot.curr_waypoint_index, -1);
+   ASSERT_TRUE(bot.f_jump_retry_time > gpGlobals->time);
+
+   // planned time can be much shorter than the flight, also in combat
+   for (int i = 0; i < 2; i++)
+   {
+      bot.jump_link.src = i ? JUMP_ATTACK : 0;
+      bot.curr_waypoint_index = 1;
+      bot.jump_state = JUMP_FLYING;
+      bot.f_jump_state_time = gpGlobals->time;
+      bot.f_longjump_time = gpGlobals->time + 1.0f;
+      gpGlobals->time += JUMP_MAX_FLIGHT_TIME + 0.5f;
+      BotFollowJumpLink(bot, FALSE);
+      ASSERT_INT(bot.jump_state, JUMP_FLYING);
+      gpGlobals->time += 1.0f;
+      BotFollowJumpLink(bot, FALSE);
+      ASSERT_INT(bot.jump_state, JUMP_NONE);
+      ASSERT_INT(bot.curr_waypoint_index, -1);
+   }
 
    PASS();
    return 0;
@@ -1447,6 +1537,9 @@ int main(void)
 
    fail |= test_route_uses_link();
    fail |= test_route_goes_to_link();
+   fail |= test_route_mine_at_launch();
+   fail |= test_jump_waypoint_changed();
+   fail |= test_jump_stuck_in_air();
    fail |= test_route_without_link();
    fail |= test_route_skill();
 

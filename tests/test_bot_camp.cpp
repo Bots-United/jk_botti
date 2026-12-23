@@ -230,6 +230,9 @@ static int test_goal_snipe(void)
    ASSERT_INT(camp_next_waypoint, 0);
    ASSERT_FALSE(BotFindCampGoal(bot));  // spots not known yet
    find_spots();
+   camp_next_waypoint = num_waypoints - 1;
+   ASSERT_FALSE(BotFindCampGoal(bot));  // better ones can still be found
+   camp_next_waypoint = num_waypoints;
    ASSERT_TRUE(BotFindCampGoal(bot));
    ASSERT_INT(bot.wpt_goal_type, WPT_GOAL_SNIPE);
    ASSERT_TRUE(bot.waypoint_goal >= 0 && bot.waypoint_goal < 10);

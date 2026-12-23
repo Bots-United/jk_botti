@@ -22,6 +22,10 @@
 #include "box_world.h"
 #include "test_common.h"
 
+static int jump_links_reset_count = 0, camp_spots_reset_count = 0;
+void JumpLinksReset(void) { jump_links_reset_count++; }
+void CampSpotsReset(void) { camp_spots_reset_count++; }
+
 // ============================================================
 // Test helpers
 // ============================================================
@@ -2874,6 +2878,25 @@ static int test_WaypointDrawBeam(void)
 // Tests: WaypointRouteInit
 // ============================================================
 
+static int test_waypoint_searches_reset(void)
+{
+   TEST("jumps and camping places are searched again when waypoints change");
+   reset_waypoint_state();
+   setup_waypoint(0, Vector(0, 0, 0), 0, 0);
+   setup_waypoint(1, Vector(100, 0, 0), 0, 0);
+
+   jump_links_reset_count = camp_spots_reset_count = 0;
+   WaypointRouteInit(TRUE);
+   ASSERT_TRUE(jump_links_reset_count > 0 && camp_spots_reset_count > 0);
+
+   jump_links_reset_count = camp_spots_reset_count = 0;
+   WaypointInit();
+   ASSERT_TRUE(jump_links_reset_count > 0 && camp_spots_reset_count > 0);
+
+   PASS();
+   return 0;
+}
+
 static int test_WaypointRouteInit(void)
 {
    printf("WaypointRouteInit:\n");
@@ -5011,6 +5034,17 @@ static int test_WaypointConnectLadders(void)
 
    edict_t *pLadder;
 
+   TEST("lift next to ladder is not part of the ladder");
+   const int lift_flags[] = { 0, W_FL_LIFT_START, W_FL_LIFT_END };
+   for (int i = 0; i < 3; i++)
+   {
+      setup_ladder_room();
+      setup_waypoint(2, Vector(-20, 0, 120), lift_flags[i], 0);
+      ASSERT_TRUE(WaypointConnectLadders());
+      ASSERT_INT(!!(waypoints[2].flags & W_FL_LADDER), !i);
+   }
+   PASS();
+
    TEST("ladder without waypoints connects floors both ways");
    setup_ladder_room();
    ASSERT_FALSE(ladder_has_route(0, 1));
@@ -5599,8 +5633,11 @@ static int test_WaypointConnectTeleports(void)
       pEntity->v.origin = waypoints[4].origin + Vector(0, -10, 0);
       ASSERT_INT(WaypointFindNearest(pEntity, 50.0f), -1);
       ASSERT_TRUE(WaypointFindReachable(pEntity, 400.0f) != 4);
+
+      // showing waypoints does not affect bots
       g_waypoint_on = TRUE;
-      ASSERT_INT(WaypointFindNearest(pEntity, 50.0f), 4);
+      ASSERT_INT(WaypointFindNearest(pEntity, 50.0f), -1);
+      ASSERT_TRUE(WaypointFindReachable(pEntity, 400.0f) != 4);
       g_waypoint_on = FALSE;
 
       int exclude[] = { -1 }, found[8];
@@ -5940,6 +5977,19 @@ static int test_teleport_cleanup(void)
    ASSERT_TRUE(ladder_has_route(1, 3));
    PASS();
 
+   TEST("way forward from teleport comes from water repair");
+   setup_teleport_room();
+   waypoints[2].origin = Vector(1000, 0, 36);
+   waypoints[3].origin = Vector(1300, 0, 36);
+   paths[2].last_idx_used = paths[3].last_idx_used = 0;
+   mock_point_contents_fn = [](const float *v) { return (v[0] > 620.0f && v[0] < 1250.0f && v[2] < 80.0f) ? CONTENTS_WATER : CONTENTS_EMPTY; };
+   ASSERT_FALSE(WaypointConnectTeleports());
+   ASSERT_INT(count_teleport_waypoints(), 0);
+   ASSERT_TRUE(WaypointRepair());
+   ASSERT_INT(count_teleport_waypoints(), 1);
+   ASSERT_TRUE(ladder_has_route(0, 3));
+   PASS();
+
    TEST("falling to the first one of teleports above each other");
    for (int i = 0; i < 2; i++)
    {
@@ -6037,6 +6087,7 @@ int main()
    rc |= test_WaypointBlockList();
    rc |= test_WaypointSlowFloydsHelpers();
    rc |= test_WaypointDrawBeam();
+   rc |= test_waypoint_searches_reset();
    rc |= test_WaypointRouteInit();
    rc |= test_WaypointAutowaypointing();
    rc |= test_WaypointThink();
