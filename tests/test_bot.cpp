@@ -4778,6 +4778,57 @@ static int test_BotDoRandom_longjump_path_clear(void)
    return 0;
 }
 
+static void trace_wall_on_left(const float *v1, const float *v2, int, int, edict_t *, TraceResult *ptr)
+{
+   ptr->flFraction = (v2[1] > v1[1] + 1.0f) ? 0.2f : 1.0f;
+   for (int i = 0; i < 3; i++)
+      ptr->vecEndPos[i] = v1[i] + (v2[i] - v1[i]) * ptr->flFraction;
+}
+
+static int test_BotDoRandom_longjump_turns_to_clear_side(void)
+{
+   TEST("BotDoRandom: combat longjump, wall on one side -> other side");
+
+   // try both sides first
+   for (int first = 0; first < 2; first++)
+   {
+      setup_engine_funcs();
+
+      edict_t *e = mock_alloc_edict();
+      edict_t *enemy = mock_alloc_edict();
+      enemy->v.origin = Vector(400, 0, 0);
+      enemy->v.flags = FL_CLIENT;
+
+      bot_t bot;
+      setup_alive_bot(bot, e);
+      bot.b_on_ground = TRUE;
+      bot.b_longjump = TRUE;
+      bot.pBotEnemy = enemy;
+      bot.f_move_speed = 100.0f;
+      e->v.v_angle = Vector(0, 0, 0);
+      e->v.ideal_yaw = 10;
+
+      for (int i = 0; i < 5; i++)
+      {
+         skill_settings[i].random_jump_frequency = 0;
+         skill_settings[i].random_duck_frequency = 0;
+         skill_settings[i].random_longjump_frequency = 100;
+         skill_settings[i].can_longjump = 1;
+      }
+
+      mock_random_long_ret = first ? 75 : 25;
+      mock_trace_hull_fn = trace_wall_on_left;
+
+      BotDoRandomJumpingAndDuckingAndLongJumping(bot, 10.0f);
+
+      ASSERT_TRUE(bot.b_combat_longjump == TRUE);
+      ASSERT_FLOAT_NEAR(e->v.ideal_yaw, -30.0f, 0.01f);
+   }
+
+   PASS();
+   return 0;
+}
+
 static int test_BotDoRandom_none_selected_cooldowns(void)
 {
    TEST("BotDoRandom: no action selected -> updates cooldowns");
@@ -5607,6 +5658,7 @@ int main(void)
    fail |= test_BotDoRandom_timer_active_return();
    fail |= test_BotDoRandom_item_pickup_skip();
    fail |= test_BotDoRandom_longjump_path_clear();
+   fail |= test_BotDoRandom_longjump_turns_to_clear_side();
    fail |= test_BotDoRandom_none_selected_cooldowns();
 
    // Phase 6: BotThink combat
