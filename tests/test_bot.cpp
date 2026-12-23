@@ -4741,7 +4741,7 @@ static int test_BotDoRandom_longjump_path_clear(void)
 
    edict_t *e = mock_alloc_edict();
    edict_t *enemy = mock_alloc_edict();
-   enemy->v.origin = Vector(500, 0, 0);
+   enemy->v.origin = Vector(400, 0, 0);
    enemy->v.flags = FL_CLIENT;
 
    bot_t bot;
@@ -4862,6 +4862,54 @@ static int test_BotDoRandom_none_selected_cooldowns(void)
 // ============================================================
 // Phase 6: BotThink combat
 // ============================================================
+
+static float last_forwardmove, last_sidemove;
+
+static void capture_RunPlayerMove(edict_t *, const float *, float forwardmove, float sidemove, float, unsigned short, byte, byte)
+{
+   last_forwardmove = forwardmove;
+   last_sidemove = sidemove;
+}
+
+static int test_BotThink_jump_run_up(void)
+{
+   TEST("BotThink: jump run-up moves independent of view");
+   setup_engine_funcs();
+   g_engfuncs.pfnRunPlayerMove = capture_RunPlayerMove;
+
+   edict_t *e = mock_alloc_edict();
+   bot_t bot;
+   setup_alive_bot(bot, e);
+   e->v.flags |= FL_ONGROUND;
+   bot.jump_state = JUMP_RUN_UP;
+   bot.v_jump_move = Vector(0, 200, 0);
+   bot.f_pause_time = gpGlobals->time + 5;
+   bot.f_strafe_direction = 1.0f;
+   e->v.v_angle = Vector(20, 0, 0);
+   e->v.ideal_yaw = 0;
+
+   // wall avoidance, jumping and slowing down for waypoints are not in use
+   num_waypoints = 1;
+   waypoints[0].flags = W_FL_CROUCH;
+   bot.curr_waypoint_index = 0;
+   e->v.origin = Vector(0, 0, 100);
+
+   BotThink(bot);
+
+   ASSERT_FLOAT_NEAR(last_forwardmove, 0.0f, 0.1f);
+   ASSERT_FLOAT_NEAR(fabs(last_sidemove), 200.0f, 0.1f);
+   ASSERT_TRUE(bot.f_pause_time <= 0);
+   ASSERT_INT(e->v.button & (IN_DUCK | IN_JUMP), 0);
+
+   e->v.v_angle.y = e->v.ideal_yaw = 90;
+   BotThink(bot);
+
+   ASSERT_FLOAT_NEAR(last_forwardmove, 200.0f, 0.1f);
+   ASSERT_FLOAT_NEAR(last_sidemove, 0.0f, 0.1f);
+
+   PASS();
+   return 0;
+}
 
 static int test_BotThink_enemy_shoot(void)
 {
@@ -5662,6 +5710,7 @@ int main(void)
    fail |= test_BotDoRandom_none_selected_cooldowns();
 
    // Phase 6: BotThink combat
+   fail |= test_BotThink_jump_run_up();
    fail |= test_BotThink_enemy_shoot();
    fail |= test_BotThink_enemy_zoom_off();
    fail |= test_BotThink_enemy_eagle_spot_off();

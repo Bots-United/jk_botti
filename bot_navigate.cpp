@@ -19,6 +19,7 @@
 #include "bot_weapons.h"
 #include "bot_sound.h"
 #include "bot_trace.h"
+#include "bot_jump.h"
 
 
 extern WAYPOINT waypoints[MAX_WAYPOINTS];
@@ -1188,6 +1189,8 @@ static qboolean BotHeadTowardWaypointFindNextRoute(bot_t &pBot, qboolean waypoin
    {
       // get the next waypoint to reach goal...
       i = WaypointRouteFromTo(pBot.curr_waypoint_index, pBot.waypoint_goal);
+
+      i = BotJumpSelectRoute(pBot, i);
 
       if (i != WAYPOINT_UNREACHABLE)  // can we get to the goal from here?
       {

@@ -21,6 +21,7 @@
 #include "bot_config_init.h"
 #include "bot_name_sanitize.h"
 #include "bot_trace.h"
+#include "bot_jump.h"
 
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -188,6 +189,11 @@ static void BotSpawnInit_SpecialAbilities( bot_t &pBot )
    pBot.f_combat_longjump = 0.0;
    pBot.f_longjump_time = 0.0;
    pBot.b_combat_longjump = FALSE;
+
+   pBot.jump_state = JUMP_NONE;
+   pBot.f_jump_retry_time = 0.0;
+   pBot.jump_goal = -1;
+   pBot.b_jump_for_goal = FALSE;
 
    pBot.b_see_tripmine = FALSE;
    pBot.b_shoot_tripmine = FALSE;
@@ -2410,7 +2416,8 @@ static qboolean BotRandomMovementCanStart(bot_t &pBot)
    edict_t *pEdict = pBot.pEdict;
 
    // random jump or duck or longjump?
-   if (pBot.f_random_jump_time > gpGlobals->time ||
+   if (pBot.jump_state != JUMP_NONE ||
+       pBot.f_random_jump_time > gpGlobals->time ||
        pBot.f_random_duck_time > gpGlobals->time ||
        pBot.f_combat_longjump > gpGlobals->time ||
        pBot.b_combat_longjump)
@@ -2815,10 +2822,15 @@ static qboolean BotThinkHandleEnemy(bot_t &pBot)
 static void BotThinkHandleNavigation(bot_t &pBot, qboolean did_shoot, float moved_distance)
 {
    edict_t *pEdict = pBot.pEdict;
+   qboolean is_jumping = BotFollowJumpLink(pBot, did_shoot);
 
    if(did_shoot)
    {
       pBot.f_tripmine_deploy_end = 0;
+   }
+   else if (is_jumping)
+   {
+      pBot.f_pause_time = 0;
    }
    else if (BotDeployTripmine(pBot))
    {
@@ -2877,7 +2889,7 @@ static void BotThinkAdjustSpeedForWaypoint(bot_t &pBot)
    edict_t *pEdict = pBot.pEdict;
 
    // does the bot have a waypoint?
-   if (pBot.curr_waypoint_index != -1)
+   if (pBot.curr_waypoint_index != -1 && pBot.jump_state == JUMP_NONE)
    {
       // check if the next waypoint is a door waypoint...
       if (waypoints[pBot.curr_waypoint_index].flags & W_FL_DOOR)
@@ -2954,8 +2966,16 @@ static void BotThinkFinalizeMovement(bot_t &pBot)
    else
       f_strafe_speed = pBot.f_strafe_direction * pBot.f_move_speed;
 
+   // direction of movement does not depend on view when getting ready to jump
+   if(pBot.jump_state == JUMP_RUN_UP)
+   {
+      Vector v_angle(0, pEdict->v.v_angle.y, 0);
+
+      f_strafe_speed = DotProduct(pBot.v_jump_move, UTIL_AnglesToRight(v_angle));
+      pBot.f_move_speed = DotProduct(pBot.v_jump_move, UTIL_AnglesToForward(v_angle));
+   }
    // normalize strafe and move to keep speed at normal level
-   if(f_strafe_speed != 0.0f || pBot.f_move_speed != 0.0f)
+   else if(f_strafe_speed != 0.0f || pBot.f_move_speed != 0.0f)
    {
       Vector2D calc;
 
@@ -3101,7 +3121,7 @@ void BotThink( bot_t &pBot )
 
    // if the bot is not underwater AND not in the air (or on ladder),
    // check if the bot is about to fall off high ledge or into water...
-   if (!pBot.b_in_water && pBot.b_on_ground && !pBot.b_on_ladder &&
+   if (!pBot.b_in_water && pBot.b_on_ground && !pBot.b_on_ladder && pBot.jump_state == JUMP_NONE &&
        (pBot.f_drop_check_time < gpGlobals->time))
    {
       pBot.f_drop_check_time = gpGlobals->time + 0.05;
@@ -3144,7 +3164,10 @@ void BotThink( bot_t &pBot )
       pBot.f_strafe_time = gpGlobals->time + 2.0f;
    }
 
-   BotDoStrafe(pBot);
+   if (pBot.jump_state == JUMP_NONE)
+      BotDoStrafe(pBot);
+   else
+      pBot.f_strafe_direction = 0;
 
    if (pBot.f_duck_time > gpGlobals->time)
       pEdict->v.button |= IN_DUCK;  // need to duck (crowbar attack, and random combat ducking)

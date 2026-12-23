@@ -136,6 +136,19 @@ typedef struct
    float f_time;  // when placed
 } own_tripmine_t;
 
+// bot.jump_state
+#define JUMP_NONE    0
+#define JUMP_RUN_UP  1
+#define JUMP_FLYING  2
+
+typedef struct
+{
+   int src;          // waypoints
+   int dst;
+   Vector v_launch;
+   Vector v_land;
+} jump_link_t;
+
 typedef struct
 {
    qboolean is_used;
@@ -268,6 +281,14 @@ typedef struct
    qboolean b_combat_longjump;
    float f_longjump_time;
    qboolean b_longjump_do_jump;
+
+   int jump_state;                   // jump over a gap on the route
+   jump_link_t jump_link;
+   float f_jump_state_time;
+   Vector v_jump_move;               // velocity wanted before the jump
+   float f_jump_retry_time;          // no jumps until this time, previous one failed
+   int jump_goal;                    // waypoint goal for which b_jump_for_goal was decided
+   qboolean b_jump_for_goal;
 
    float f_sniper_aim_time;
 

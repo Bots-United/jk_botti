@@ -219,6 +219,7 @@ SRC = 	bot.cpp \
 	bot_combat.cpp \
 	bot_trace.cpp \
 	bot_config_init.cpp \
+	bot_jump.cpp \
 	bot_models.cpp \
 	bot_navigate.cpp \
 	bot_query_hook.cpp \

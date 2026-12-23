@@ -24,6 +24,7 @@
 #include "waypoint.h"
 #include "bot_sound.h"
 #include "player.h"
+#include "bot_jump.h"
 
 #include "engine_mock.h"
 
@@ -486,6 +487,12 @@ __attribute__((weak)) qboolean BotCheckWallOnBack(bot_t &pBot) { (void)pBot; ret
 __attribute__((weak)) void BotLookForDrop(bot_t &pBot) { (void)pBot; }
 __attribute__((weak)) void BotRemoveEnemy(bot_t &pBot, qboolean b_keep_tracking, const char *reason)
 { (void)pBot; (void)b_keep_tracking; (void)reason; }
+
+// bot_jump.cpp
+__attribute__((weak)) void JumpLinksReset(void) {}
+__attribute__((weak)) void JumpLinksThink(double end_time) { (void)end_time; }
+__attribute__((weak)) int BotJumpSelectRoute(bot_t &pBot, int next_waypoint) { (void)pBot; return next_waypoint; }
+__attribute__((weak)) qboolean BotFollowJumpLink(bot_t &pBot, qboolean did_shoot) { (void)did_shoot; return pBot.jump_state != JUMP_NONE; }
 
 // bot_sound.cpp (weak: overridden by test_bot_sound.cpp which links bot_sound.o)
 __attribute__((weak)) void CSound::Clear(void) {}

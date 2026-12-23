@@ -27,6 +27,7 @@
 
 #include "bot_query_hook.h"
 #include "bot_trace.h"
+#include "bot_jump.h"
 
 extern enginefuncs_t g_engfuncs;
 extern globalvars_t  *gpGlobals;
@@ -900,6 +901,8 @@ static FORCE_STACK_ALIGN void StartFrame( void )
             break;
       }
    }
+   else
+      JumpLinksThink(begin_time + 0.002);
 
    RETURN_META (MRES_HANDLED);
 }

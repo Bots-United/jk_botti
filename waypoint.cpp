@@ -25,6 +25,7 @@
 #include "waypoint.h"
 #include "bot_weapons.h"
 #include "player.h"
+#include "bot_jump.h"
 
 #define Z_PREFIX
 #include "zlib/zlib.h"
@@ -201,6 +202,8 @@ void WaypointInit(void)
       WaypointFree();  // must free previously allocated path memory
 
    WaypointSlowFloydsStop();
+
+   JumpLinksReset();
 
    shortest_path = NULL;
    from_to = NULL;
@@ -3799,6 +3802,7 @@ static void WaypointRouteInitBuildDirectPaths(unsigned int array_size)
 static void WaypointRouteInit(qboolean ForceRebuild)
 {
    WaypointSlowFloydsStop();
+   JumpLinksReset();
 
    wp_matrix_initialized = FALSE;
    wp_matrix_save_on_mapend = FALSE;

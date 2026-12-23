@@ -609,6 +609,11 @@ List of available settings:
  - random_longjump_frequency
       How often out of 100 times the bot will do random longjump.
       Value: 0-100
+ 
+ - route_longjump_frequency
+      How often out of 100 times the bot will use longjump to take shortcuts
+      over gaps when going to some place.
+      Value: 0-100
 
 Command - botweapon 
 
