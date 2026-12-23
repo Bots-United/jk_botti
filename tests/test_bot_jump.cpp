@@ -555,7 +555,6 @@ static int test_jump_waypoint_changed(void)
       ASSERT_TRUE(run_jump(bot, 6));
       ASSERT_TRUE(bot.pEdict->v.origin.x > 250);
       ASSERT_INT(bot.curr_waypoint_index, 1);
-      ASSERT_TRUE(bot.waypoint_origin == waypoints[1].origin);
    }
    PASS();
    return 0;

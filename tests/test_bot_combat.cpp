@@ -1114,17 +1114,16 @@ static int test_bot_remove_enemy_tracking(void)
    PASS();
 
    TEST("bot goes to nearest waypoint after a fight");
-   waypoints[3].origin = Vector(100, 50, 0);
    mock_nearest_waypoint = 3;
    testbot.pBotEnemy = pEnemy;
    testbot.curr_waypoint_index = 5;
-   testbot.waypoint_origin = Vector(-900, 0, 0);
    BotRemoveEnemy(testbot, FALSE, "test");
    ASSERT_INT(testbot.curr_waypoint_index, 3);
-   ASSERT_TRUE(testbot.waypoint_origin == waypoints[3].origin);
    PASS();
 
    TEST("botdontshoot: waypoint is kept when there is no enemy");
+   mock_nearest_waypoint = 3;
+   testbot.pBotEnemy = NULL;
    testbot.curr_waypoint_index = 5;
    b_botdontshoot = TRUE;
    BotFindEnemy(testbot);

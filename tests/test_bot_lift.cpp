@@ -87,7 +87,6 @@ static void place_bot(bot_t &bot, float x, float y, float z)
 static void set_waypoint(bot_t &bot, int index)
 {
    bot.curr_waypoint_index = index;
-   bot.waypoint_origin = waypoints[index].origin;
 }
 
 static bot_t &setup_lift(const char *classname, const char *targetname, int spawnflags)
@@ -785,7 +784,6 @@ static int test_ride_missed(void)
    place_bot(bot, 200, 0, 36);
    ASSERT_FALSE(step(bot));
    ASSERT_INT(bot.curr_waypoint_index, 1);
-   ASSERT_TRUE(bot.waypoint_origin == waypoints[1].origin);
 
    // lift is away
    move_lift(TRAVEL / 2);

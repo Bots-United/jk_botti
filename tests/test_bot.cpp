@@ -2083,7 +2083,7 @@ static int test_BotFindItem_keeps_turning(void)
    TEST("BotThinkAdjustSpeedForWaypoint: item is taken before going down a ladder");
    bot.curr_waypoint_index = 0;
    waypoints[0].flags = W_FL_LADDER;
-   bot.waypoint_origin = e->v.origin;
+   waypoints[0].origin = e->v.origin;
    bot.b_on_ground = TRUE;
    bot.b_on_ladder = FALSE;
    bot.jump_state = JUMP_NONE;

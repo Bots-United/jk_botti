@@ -109,7 +109,6 @@ static void BotSpawnInit_TimersAndPhysics( bot_t &pBot )
    pBot.v_prev_origin = Vector(9999.0, 9999.0, 9999.0);
    pBot.f_speed_check_time = gpGlobals->time;
 
-   pBot.waypoint_origin = Vector(0, 0, 0);
    pBot.f_waypoint_time = 0.0;
    pBot.f_waypoint_heading_time = 0.0;
    pBot.curr_waypoint_index = -1;
@@ -2898,7 +2897,7 @@ static void BotThinkAdjustSpeedForWaypoint(bot_t &pBot)
             // is the bot on "ground" above the ladder?
             if (pBot.b_on_ground)
             {
-               float waypoint_distance = (pEdict->v.origin - pBot.waypoint_origin).Length();
+               float waypoint_distance = (pEdict->v.origin - waypoints[pBot.curr_waypoint_index].origin).Length();
 
                if (waypoint_distance <= 20.0f)  // if VERY close...
                   pBot.f_move_speed = 20.0f;  // go VERY slow

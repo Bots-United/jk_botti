@@ -245,10 +245,7 @@ void BotCheckTeleport(bot_t &pBot)
    // nearest waypoint is searched if this place is not known
    pBot.curr_waypoint_index = arrival;
    if (arrival != -1)
-   {
-      pBot.waypoint_origin = waypoints[arrival].origin;
       pBot.v_prev_waypoint_origin = v_origin;
-   }
 
    pBot.f_waypoint_time = gpGlobals->time;
    pBot.prev_waypoint_distance = 0;

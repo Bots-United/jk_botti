@@ -294,7 +294,6 @@ static void BotFindWaypoint_UpdateBotState( bot_t &pBot, int select_index )
       pBot.v_prev_waypoint_origin = waypoints[pBot.curr_waypoint_index].origin;
 
    pBot.curr_waypoint_index = select_index;
-   pBot.waypoint_origin = waypoints[select_index].origin;
 
    pBot.f_waypoint_time = gpGlobals->time;
 }
@@ -835,19 +834,14 @@ void BotCheckWaterTime(bot_t &pBot)
 // Bot that is already heading there does not get more time.
 void BotSetWaypoint(bot_t &pBot, int index)
 {
-   if (index != -1)
-   {
-      pBot.waypoint_origin = waypoints[index].origin;
-
-      if (index != pBot.curr_waypoint_index)
-      {
-         pBot.f_waypoint_time = gpGlobals->time;
-         pBot.v_prev_waypoint_origin = Vector(0, 0, 0);
-         pBot.waypoint_top_of_ladder = FALSE;
-      }
-   }
+   if (index == pBot.curr_waypoint_index)
+      return;
 
    pBot.curr_waypoint_index = index;
+   pBot.f_waypoint_time = gpGlobals->time;
+   pBot.prev_distance_waypoint = -1;
+   pBot.v_prev_waypoint_origin = Vector(0, 0, 0);
+   pBot.waypoint_top_of_ladder = FALSE;
 }
 
 
@@ -878,7 +872,6 @@ static qboolean BotHeadTowardWaypointFindInitial(bot_t &pBot)
    }
 
    pBot.curr_waypoint_index = i;
-   pBot.waypoint_origin = waypoints[i].origin;
 
    pBot.f_waypoint_time = gpGlobals->time;
 
@@ -959,7 +952,7 @@ static void BotClimbOutOfWater(bot_t &pBot)
    // is there wall in front of bot?
    TraceResult tr;
    Vector v_src = pEdict->v.origin - Vector(0, 0, 16);
-   Vector v_forward = pBot.waypoint_origin - pEdict->v.origin;
+   Vector v_forward = waypoints[pBot.curr_waypoint_index].origin - pEdict->v.origin;
    v_forward.z = 0;
 
    if (v_forward.Length() < 1.0f)
@@ -1047,7 +1040,7 @@ static qboolean BotHeadTowardWaypointCheckVisibility(bot_t &pBot)
       return TRUE;
 
    // edge of the pool hides waypoint when bot is right below it
-   if (BotIsClimbingToLand(pBot) && (pBot.waypoint_origin - pEdict->v.origin).Make2D().Length() < 128.0f)
+   if (BotIsClimbingToLand(pBot) && (waypoints[pBot.curr_waypoint_index].origin - pEdict->v.origin).Make2D().Length() < 128.0f)
       return TRUE;
 
    // check if we can still see our target waypoint...
@@ -1082,7 +1075,6 @@ static qboolean BotHeadTowardWaypointCheckVisibility(bot_t &pBot)
    }
 
    pBot.curr_waypoint_index = i;
-   pBot.waypoint_origin = waypoints[i].origin;
 
    pBot.f_waypoint_time = gpGlobals->time;
 
@@ -1112,7 +1104,7 @@ static qboolean BotHeadTowardWaypointCalcTouching(bot_t &pBot)
    }
 
    // find the distance to the target waypoint
-   float waypoint_distance = (pEdict->v.origin - pBot.waypoint_origin).Length();
+   float waypoint_distance = (pEdict->v.origin - waypoints[pBot.curr_waypoint_index].origin).Length();
 
    // set the minimum distance from waypoint to be considered "touching" it
    float min_distance = 50.0;
@@ -1158,7 +1150,7 @@ static qboolean BotHeadTowardWaypointCalcTouching(bot_t &pBot)
    qboolean swim_to_ladder = BotIsSwimmingToLadder(pBot);
 
    if (swim_to_ladder)
-      waypoint_distance = (pEdict->v.origin - pBot.waypoint_origin).Make2D().Length();
+      waypoint_distance = (pEdict->v.origin - waypoints[pBot.curr_waypoint_index].origin).Make2D().Length();
 
    // small moves on ladder do not mean that floor beside it was reached
    qboolean leaving_ladder = pBot.b_on_ladder && !(waypoints[pBot.curr_waypoint_index].flags & W_FL_LADDER);
@@ -1167,7 +1159,7 @@ static qboolean BotHeadTowardWaypointCalcTouching(bot_t &pBot)
    qboolean is_lift = (waypoints[pBot.curr_waypoint_index].flags & (W_FL_LIFT_START | W_FL_LIFT_END)) != 0;
 
    // distance grows also when bot is still turning towards a waypoint that is farther away
-   Vector v_away = pEdict->v.origin - pBot.waypoint_origin;
+   Vector v_away = pEdict->v.origin - waypoints[pBot.curr_waypoint_index].origin;
    float pass_distance = (pBot.curr_waypoint_index == pBot.waypoint_goal) ? PASS_GOAL_DISTANCE : PASS_WAYPOINT_DISTANCE * BotTurnSlowness(pBot);
    qboolean is_near = v_away.Make2D().Length() <= pass_distance && fabs(v_away.z) <= PASS_HEIGHT;
 
@@ -1273,7 +1265,6 @@ static qboolean BotHeadTowardWaypointCheckUnderwaterExit(bot_t &pBot)
       return FALSE;
 
    pBot.curr_waypoint_index = i;
-   pBot.waypoint_origin = waypoints[i].origin;
 
    pBot.f_waypoint_time = gpGlobals->time;
 
@@ -1324,7 +1315,6 @@ static qboolean BotHeadTowardWaypointFindNextRoute(bot_t &pBot, qboolean waypoin
             pBot.v_prev_waypoint_origin = waypoints[pBot.curr_waypoint_index].origin;
 
          pBot.curr_waypoint_index = i;
-         pBot.waypoint_origin = waypoints[i].origin;
 
          pBot.f_waypoint_time = gpGlobals->time;
       }
@@ -1474,7 +1464,7 @@ static void BotCheckNarrowPath( bot_t &pBot )
    }
 
    // path direction (2D)
-   Vector v_path = pBot.waypoint_origin - pEdict->v.origin;
+   Vector v_path = waypoints[pBot.curr_waypoint_index].origin - pEdict->v.origin;
    v_path.z = 0;
    float path_len = v_path.Length();
    if (path_len < 1.0f)
@@ -1544,7 +1534,7 @@ static void BotHeadTowardWaypoint_UpdateViewAngles( bot_t &pBot )
 
    // keep turning towards the waypoint...
 
-   Vector v_direction = pBot.waypoint_origin - pEdict->v.origin;
+   Vector v_direction = waypoints[pBot.curr_waypoint_index].origin - pEdict->v.origin;
 
    // get below (or above) the ladder waypoint first, otherwise bot surfaces next to the ladder
    if (BotIsSwimmingToLadder(pBot) && v_direction.Make2D().Length() > 8.0f)
@@ -1553,7 +1543,7 @@ static void BotHeadTowardWaypoint_UpdateViewAngles( bot_t &pBot )
    // narrow path: follow the path line (prev_wpt -> curr_wpt) instead of aiming directly
    if (pBot.b_narrow_path && !pBot.v_prev_waypoint_origin.is_zero_vector())
    {
-      Vector v_path = pBot.waypoint_origin - pBot.v_prev_waypoint_origin;
+      Vector v_path = waypoints[pBot.curr_waypoint_index].origin - pBot.v_prev_waypoint_origin;
       float path_len = v_path.Length();
 
       if (path_len > 1.0f)
@@ -1634,7 +1624,7 @@ qboolean BotHeadTowardWaypoint( bot_t &pBot )
    if (pBot.pBotPickupItem != NULL && !pBot.b_in_water)
       BotTurnToItem(pBot);
    else if (pBot.curr_waypoint_index == pBot.waypoint_goal)
-      BotSlowDownInTurn(pBot, pBot.waypoint_origin);
+      BotSlowDownInTurn(pBot, waypoints[pBot.curr_waypoint_index].origin);
 
    return TRUE;
 }

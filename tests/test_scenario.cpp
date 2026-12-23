@@ -986,7 +986,6 @@ static int test_moved_in_fight(void)
 
       // was going to this one when the fight started
       bot.curr_waypoint_index = 1;
-      bot.waypoint_origin = waypoints[1].origin;
       BotRemoveEnemy(bot, FALSE, "test");
       ASSERT_INT(bot.curr_waypoint_index, 2);
 
