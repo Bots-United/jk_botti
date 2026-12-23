@@ -133,6 +133,9 @@ static int test_frequency_ints_range(void)
       ASSERT_TRUE(s.random_duck_frequency >= 0 && s.random_duck_frequency <= 100);
       ASSERT_TRUE(s.random_longjump_frequency >= 0 && s.random_longjump_frequency <= 100);
       ASSERT_TRUE(s.route_longjump_frequency >= 0 && s.route_longjump_frequency <= 100);
+      ASSERT_TRUE(s.route_taujump_frequency >= 0 && s.route_taujump_frequency <= 100);
+      ASSERT_TRUE(s.attack_taujump_frequency >= 0 && s.attack_taujump_frequency <= 100);
+      ASSERT_TRUE(s.flee_taujump_frequency >= 0 && s.flee_taujump_frequency <= 100);
    }
 
    PASS();
@@ -179,6 +182,8 @@ static int test_longjump_best_worst(void)
 
    ASSERT_INT(default_skill_settings[BEST_BOT_LEVEL].can_longjump, TRUE);
    ASSERT_INT(default_skill_settings[WORST_BOT_LEVEL].can_longjump, FALSE);
+   ASSERT_INT(default_skill_settings[BEST_BOT_LEVEL].can_taujump, TRUE);
+   ASSERT_INT(default_skill_settings[WORST_BOT_LEVEL].can_taujump, FALSE);
    PASS();
    return 0;
 }

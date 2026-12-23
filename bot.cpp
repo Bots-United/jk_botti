@@ -194,6 +194,11 @@ static void BotSpawnInit_SpecialAbilities( bot_t &pBot )
    pBot.f_jump_retry_time = 0.0;
    pBot.jump_goal = -1;
    pBot.b_jump_for_goal = FALSE;
+   pBot.b_gaussjump_for_goal = FALSE;
+   pBot.f_gauss_charge_start = 0.0;
+   pBot.gauss_charge_ammo = 0;
+   pBot.f_gauss_hold_time = 0.0;
+   pBot.f_combat_gaussjump_time = 0.0;
 
    pBot.b_see_tripmine = FALSE;
    pBot.b_shoot_tripmine = FALSE;
@@ -2794,7 +2799,11 @@ static qboolean BotThinkHandleEnemy(bot_t &pBot)
    // does have an enemy?
    if (pBot.pBotEnemy != NULL)
    {
-      if(BotWeaponCanAttack(pBot, FALSE) && (!pBot.b_low_health || pBot.f_last_time_attacked > gpGlobals->time - 3.0f))
+      if(BotCombatGaussJump(pBot))
+      {
+         DidShootAtEnemy = TRUE;  // looks away from enemy
+      }
+      else if(BotWeaponCanAttack(pBot, FALSE) && (!pBot.b_low_health || pBot.f_last_time_attacked > gpGlobals->time - 3.0f))
       {
          BotShootAtEnemy( pBot );  // shoot at the enemy
          DidShootAtEnemy = (pBot.pBotEnemy != NULL);

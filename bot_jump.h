@@ -12,16 +12,27 @@
 #define LONGJUMP_UP_SPEED  299.33f  // sqrt(2 * 800 * 56)
 #define LONGJUMP_MAX_PITCH 45.0f    // looking down makes the jump shorter
 
-#define MAX_JUMP_LINKS     1024
+// Normal jump. Released secondary attack of gauss is fired after it in the same frame.
+#define JUMP_UP_SPEED      268.33f  // sqrt(2 * 800 * 45)
+
+// Recoil of gauss is 5 times the damage, which is 200 * charge / 1.5s in multiplayer.
+#define GAUSS_MIN_CHARGE   0.5f
+#define GAUSS_MAX_CHARGE   1.5f
+#define GAUSS_MAX_KICK     1000.0f
+
+#define MAX_JUMP_LINKS     1024  // for each type
 
 void JumpLinksReset(void);
 void JumpLinksThink(double end_time);
 
 float JumpFlightTime(float up_speed, float height);
+qboolean JumpFindLanding(const Vector &v_start, const Vector &v_velocity, edict_t *pSkip, Vector &v_land);
 qboolean JumpFlightIsClear(const Vector &v_start, const Vector &v_velocity, float time, IGNORE_MONSTERS igmon, edict_t *pSkip);
 
 int BotJumpSelectRoute(bot_t &pBot, int next_waypoint);
 qboolean BotFollowJumpLink(bot_t &pBot, qboolean did_shoot);
 void BotStopJump(bot_t &pBot);
+
+qboolean BotCombatGaussJump(bot_t &pBot);
 
 #endif // BOT_JUMP_H

@@ -69,23 +69,24 @@ typedef struct
    int random_longjump_frequency; // how often (out of 100 times) the bot will do random longjump instead of random jump
    int route_longjump_frequency; // how often (out of 100 times) the bot will take shortcuts over gaps with longjump
 
-#if 0
 25:
-   qboolean can_taujump; // can tau jump? (waypoint taujump, attack/flee taujump)
+   qboolean can_taujump; // can tau jump? (route taujump, attack/flee taujump)
 
+   int route_taujump_frequency; // how often (out of 100 times) the bot will take shortcuts to high places with tau jump
    int attack_taujump_frequency; // how often (out of 100 times) the bot will do tau jump at far away enemy
    int flee_taujump_frequency; // how often (out of 100 times) the bot will taujump away from enemy
 
    float attack_taujump_distance; // how far enemy have to be to bot to use tau jump
    float flee_taujump_distance; // max distance to flee enemy from
    float flee_taujump_health; // how much bot has health left when tries to escape
-   float flee_taujump_escape_distance; // how long way bot tries to move away
 
+#if 0
+32:
    qboolean can_shoot_through_walls; // can shoot through walls by sound
    int wallshoot_frequency; // how often (out of 100 times) the bot will try attack enemy behind wall
 #endif
 
-34:
+32:
    float hearing_sensitivity; // how well bot hears sounds
    float track_sound_time_min; // how long bot tracks one sound
    float track_sound_time_max;
@@ -111,9 +112,9 @@ bot_skill_settings_t default_skill_settings[5] = {
 //19:
      TRUE, 50, 75, 50, 100, 100,
 //25:
-     //TRUE, 100, 100, 1000.0, 400.0, 20.0, 1000.0,
+     TRUE, 100, 100, 100, 1000.0, 400.0, 20.0,
      //TRUE, 99,
-//34:
+//32:
      1.5, 20.0, 40.0 },
 
    // lvl2
@@ -133,9 +134,9 @@ bot_skill_settings_t default_skill_settings[5] = {
 //19:
      TRUE, 35, 60, 35, 90, 90,
 //25:
-     //TRUE, 50, 50, 1000.0, 400.0, 10.0, 1000.0,
+     TRUE, 50, 50, 50, 1000.0, 400.0, 10.0,
      //TRUE, 66,
-//34:
+//32:
      1.25, 15.0, 30.0 },
 
    // lvl3
@@ -155,9 +156,9 @@ bot_skill_settings_t default_skill_settings[5] = {
 //19:
      TRUE, 20, 40, 20, 70, 70,
 //25:
-     //TRUE, 20, 20, 1000.0, 400.0, 10.0, 1000.0,
+     TRUE, 20, 20, 20, 1000.0, 400.0, 10.0,
      //TRUE, 33,
-//34:
+//32:
      1.0, 10.0, 20.0 },
 
    // lvl4
@@ -177,9 +178,9 @@ bot_skill_settings_t default_skill_settings[5] = {
 //19:
      TRUE, 10, 25, 10, 40, 40,
 //25:
-     //TRUE, 0, 0, 0.0, 0.0, 0.0, 0.0,
+     FALSE, 0, 0, 0, 1000.0, 400.0, 10.0,
      //FALSE, 0,
-//34:
+//32:
      0.75, 7.5, 15.0 },
 
    // worst skill (lvl5)
@@ -199,9 +200,9 @@ bot_skill_settings_t default_skill_settings[5] = {
 //19:
      FALSE, 5, 15, 5, 0, 0,
 //25:
-     //FALSE, 0, 0, 0.0, 0.0, 0.0, 0.0,
+     FALSE, 0, 0, 0, 1000.0, 400.0, 10.0,
      //FALSE, 0,
-//34:
+//32:
      0.5, 5.0, 10.0 },
 };
 
