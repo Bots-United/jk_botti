@@ -36,6 +36,9 @@ void BotFindEnemy( bot_t &pBot );
 void BotShootAtEnemy( bot_t &pBot );
 qboolean BotShootTripmine( bot_t &pBot );
 qboolean BotDetonateSatchel( bot_t &pBot );
+qboolean BotIsOwnTripmine( bot_t &pBot, const edict_t *pMine );
+qboolean BotDeployTripmine( bot_t &pBot );
+void BotDuckUnderOwnTripmines( bot_t &pBot );
 
 // bot_models.cpp:
 void LoadBotModels(void);

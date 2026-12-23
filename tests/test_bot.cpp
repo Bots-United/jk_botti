@@ -135,6 +135,11 @@ void BotShootAtEnemy(bot_t &pBot) { (void)pBot; mock_BotShootAtEnemy_count++; }
 static qboolean mock_BotShootTripmine_ret_early = FALSE;
 qboolean BotShootTripmine(bot_t &pBot) { (void)pBot; return mock_BotShootTripmine_ret_early; }
 qboolean BotDetonateSatchel(bot_t &pBot) { (void)pBot; return FALSE; }
+static edict_t *mock_own_tripmine = NULL;
+static qboolean mock_BotDeployTripmine_ret = FALSE;
+qboolean BotIsOwnTripmine(bot_t &pBot, const edict_t *pMine) { (void)pBot; return pMine == mock_own_tripmine; }
+qboolean BotDeployTripmine(bot_t &pBot) { (void)pBot; return mock_BotDeployTripmine_ret; }
+void BotDuckUnderOwnTripmines(bot_t &pBot) { (void)pBot; }
 
 // commands.cpp functions
 void ProcessBotCfgFile(void) {}
@@ -1753,6 +1758,66 @@ static int test_BotFindItem_tripmine(void)
 
    ASSERT_TRUE(bot.b_see_tripmine == TRUE);
    ASSERT_PTR_EQ(bot.tripmine_edict, tripmine);
+
+   PASS();
+   return 0;
+}
+
+static int test_BotFindItem_own_tripmine(void)
+{
+   TEST("BotFindItem: own tripmine is ignored");
+   setup_engine_funcs();
+
+   edict_t *e = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, e);
+   bot.f_find_item = 0;
+   bot.pBotPickupItem = NULL;
+   bot.b_see_tripmine = FALSE;
+
+   edict_t *tripmine = mock_alloc_edict();
+   mock_set_classname(tripmine, "monster_tripmine");
+   tripmine->v.origin = Vector(100, 0, 0);
+   mock_own_tripmine = tripmine;
+
+   BotFindItem(bot);
+   mock_own_tripmine = NULL;
+
+   ASSERT_TRUE(bot.b_see_tripmine == FALSE);
+
+   PASS();
+   return 0;
+}
+
+static int test_BotFindItem_weapon_tripmine(void)
+{
+   TEST("BotFindItem: picks up tripmines when bot has none");
+   setup_engine_funcs();
+
+   edict_t *e = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, e);
+
+   edict_t *item = mock_alloc_edict();
+   mock_set_classname(item, "weapon_tripmine");
+   item->v.origin = Vector(100, 0, 0);
+
+   bot.f_find_item = 0;
+   bot.pBotPickupItem = NULL;
+   e->v.weapons = 1u << VALVE_WEAPON_TRIPMINE;
+   BotFindItem(bot);
+   ASSERT_PTR_NULL(bot.pBotPickupItem);
+
+   bot.f_find_item = 0;
+   e->v.weapons = 0;
+   item->v.effects = EF_NODRAW;
+   BotFindItem(bot);
+   ASSERT_PTR_NULL(bot.pBotPickupItem);
+
+   bot.f_find_item = 0;
+   item->v.effects = 0;
+   BotFindItem(bot);
+   ASSERT_PTR_EQ(bot.pBotPickupItem, item);
 
    PASS();
    return 0;
@@ -3712,6 +3777,30 @@ static int test_BotThink_lift_end_waypoint(void)
    return 0;
 }
 
+static int test_BotThink_deploying_tripmine(void)
+{
+   TEST("BotThink: placing tripmine replaces wandering, shooting cancels it");
+   setup_engine_funcs();
+
+   edict_t *e = mock_alloc_edict();
+   bot_t bot;
+   setup_alive_bot(bot, e);
+   mock_BotOffLadder_count = 0;
+
+   bot.f_tripmine_deploy_end = gpGlobals->time + 3.0f;
+   mock_BotDeployTripmine_ret = TRUE;
+   BotThinkHandleNavigation(bot, FALSE, 10.0f);
+   mock_BotDeployTripmine_ret = FALSE;
+   ASSERT_INT(mock_BotOffLadder_count, 0);
+   ASSERT_TRUE(bot.f_tripmine_deploy_end > 0);
+
+   BotThinkHandleNavigation(bot, TRUE, 10.0f);
+   ASSERT_FLOAT(bot.f_tripmine_deploy_end, 0.0f);
+
+   PASS();
+   return 0;
+}
+
 static int test_BotThink_pause_look_idealpitch(void)
 {
    TEST("BotThink: paused with idealpitch > 30 -> looks");
@@ -5409,6 +5498,8 @@ int main(void)
    fail |= test_BotFindItem_battery();
    fail |= test_BotFindItem_weaponbox();
    fail |= test_BotFindItem_tripmine();
+   fail |= test_BotFindItem_own_tripmine();
+   fail |= test_BotFindItem_weapon_tripmine();
    fail |= test_BotFindItem_tripmine_shootable();
    fail |= test_BotFindItem_behind_fov();
    fail |= test_BotFindItem_nodraw_ignored();
@@ -5444,6 +5535,7 @@ int main(void)
    fail |= test_BotThink_crouch_waypoint();
    fail |= test_BotThink_recently_attacked_resets_pause();
    fail |= test_BotThink_lift_end_waypoint();
+   fail |= test_BotThink_deploying_tripmine();
    fail |= test_BotThink_pause_look_idealpitch();
 
    // BotJustWanderAround

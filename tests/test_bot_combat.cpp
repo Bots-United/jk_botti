@@ -2610,6 +2610,346 @@ static int test_bot_shoot_tripmine(void)
 }
 
 // ============================================================
+// Placing tripmines
+// ============================================================
+
+// corridor along x-axis: walls at sides, floor below
+static float corridor_y_min, corridor_y_max, corridor_floor;
+static edict_t *corridor_wall_edict;
+static float corridor_wall_slope;
+
+static void trace_corridor(const float *v1, const float *v2,
+                           int fNoMonsters, int hullNumber,
+                           edict_t *pentToSkip, TraceResult *ptr)
+{
+   (void)fNoMonsters; (void)hullNumber; (void)pentToSkip;
+   float frac = 1.0f;
+   Vector normal(0, 0, 0);
+
+   if (v2[1] > corridor_y_max)
+   {
+      frac = (corridor_y_max - v1[1]) / (v2[1] - v1[1]);
+      normal = Vector(0, -1, 0);
+   }
+   else if (v2[1] < corridor_y_min)
+   {
+      frac = (corridor_y_min - v1[1]) / (v2[1] - v1[1]);
+      normal = Vector(0, 1, 0);
+   }
+   else if (v2[2] < corridor_floor)
+   {
+      frac = (corridor_floor - v1[2]) / (v2[2] - v1[2]);
+      normal = Vector(0, 0, 1);
+   }
+
+   if (normal.y != 0 && corridor_wall_slope != 0)
+      normal = Vector(corridor_wall_slope, normal.y, 0).Normalize();
+
+   ptr->flFraction = frac;
+   ptr->pHit = frac < 1.0f ? corridor_wall_edict : NULL;
+   for (int i = 0; i < 3; i++)
+   {
+      ptr->vecEndPos[i] = v1[i] + (v2[i] - v1[i]) * frac;
+      ptr->vecPlaneNormal[i] = normal[i];
+   }
+}
+
+// bot walks in a 160 units wide corridor with tripmines and MP5 in hand
+static edict_t *setup_tripmine_bot(bot_t &pBot)
+{
+   mock_reset();
+   setup_skill_settings();
+
+   edict_t *pEdict = mock_alloc_edict();
+   setup_bot_for_test(pBot, pEdict);
+
+   corridor_y_min = -80;
+   corridor_y_max = 80;
+   corridor_floor = -36;
+   corridor_wall_edict = NULL;
+   corridor_wall_slope = 0;
+   mock_trace_line_fn = trace_corridor;
+
+   weapon_defs[VALVE_WEAPON_MP5].iId = VALVE_WEAPON_MP5;
+   safe_strcopy(weapon_defs[VALVE_WEAPON_MP5].szClassname, sizeof(weapon_defs[0].szClassname), "weapon_9mmAR");
+
+   memset(&waypoints[0], 0, sizeof(waypoints[0]));
+   pBot.curr_waypoint_index = 0;
+   pBot.b_on_ground = TRUE;
+   pBot.f_last_time_attacked = -100;
+   pBot.current_weapon.iId = VALVE_WEAPON_MP5;
+   pEdict->v.weapons = (1u << VALVE_WEAPON_TRIPMINE) | (1u << VALVE_WEAPON_MP5);
+   pEdict->v.velocity = Vector(300, 0, 0);
+
+   return pEdict;
+}
+
+static edict_t *create_placed_tripmine(edict_t *pOwner, const Vector &origin, float yaw)
+{
+   edict_t *pMine = mock_alloc_edict();
+   mock_set_classname(pMine, "monster_tripmine");
+   pMine->v.origin = origin;
+   pMine->v.angles = Vector(0, yaw, 0);
+   pMine->v.owner = pOwner;
+   return pMine;
+}
+
+static int test_deploy_tripmine(void)
+{
+   printf("BotDeployTripmine:\n");
+   bot_t testbot;
+   edict_t *pEdict = setup_tripmine_bot(testbot);
+
+   TEST("starts in corridor: stands still, faces wall");
+   testbot.f_move_speed = 320;
+   ASSERT_INT(BotDeployTripmine(testbot), TRUE);
+   ASSERT_TRUE(testbot.f_tripmine_deploy_end > gpGlobals->time);
+   ASSERT_INT(testbot.tripmine_prev_weapon_id, VALVE_WEAPON_MP5);
+   ASSERT_FLOAT_NEAR(fabs(pEdict->v.ideal_yaw), 90.0f, 0.1f);
+   ASSERT_FLOAT_NEAR(testbot.f_move_speed, 0.0f, 0.01f);
+   PASS();
+
+   TEST("does not fire with old weapon in hand");
+   pEdict->v.v_angle = Vector(0, pEdict->v.ideal_yaw, 0);
+   ASSERT_INT(BotDeployTripmine(testbot), TRUE);
+   ASSERT_FALSE(pEdict->v.button & IN_ATTACK);
+   PASS();
+
+   TEST("does not fire before facing the wall");
+   testbot.current_weapon.iId = VALVE_WEAPON_TRIPMINE;
+   pEdict->v.v_angle = Vector(0, 0, 0);
+   ASSERT_INT(BotDeployTripmine(testbot), TRUE);
+   ASSERT_FALSE(pEdict->v.button & IN_ATTACK);
+   PASS();
+
+   TEST("fires when facing the wall");
+   pEdict->v.v_angle = Vector(0, pEdict->v.ideal_yaw, 0);
+   ASSERT_INT(BotDeployTripmine(testbot), TRUE);
+   ASSERT_TRUE(pEdict->v.button & IN_ATTACK);
+   PASS();
+
+   TEST("remembers placed mine and ends");
+   edict_t *pMine = create_placed_tripmine(pEdict, Vector(0, 72, 28), -90);
+   ASSERT_INT(BotIsOwnTripmine(testbot, pMine), FALSE);
+   ASSERT_INT(BotDeployTripmine(testbot), FALSE);
+   ASSERT_FLOAT_NEAR(testbot.f_tripmine_deploy_end, 0.0f, 0.01f);
+   ASSERT_TRUE(testbot.f_tripmine_search_time >= gpGlobals->time + 10.0f);
+   // owner changes to wall when mine is activated
+   pMine->v.owner = NULL;
+   ASSERT_INT(BotIsOwnTripmine(testbot, pMine), TRUE);
+   PASS();
+
+   TEST("other's mine is not own");
+   edict_t *pOther = create_placed_tripmine(NULL, Vector(0, 72, 28), -90);
+   ASSERT_INT(BotIsOwnTripmine(testbot, pOther), FALSE);
+   PASS();
+
+   TEST("exploded mine and reused edict are not own");
+   mock_set_classname(pMine, "monster_satchel");
+   ASSERT_INT(BotIsOwnTripmine(testbot, pMine), FALSE);
+   mock_set_classname(pMine, "monster_tripmine");
+   pMine->v.origin.x += 500;
+   ASSERT_INT(BotIsOwnTripmine(testbot, pMine), FALSE);
+   PASS();
+
+   TEST("other's mine does not end placing, own does also when near other own mine");
+   pEdict = setup_tripmine_bot(testbot);
+   ASSERT_INT(BotDeployTripmine(testbot), TRUE);
+   create_placed_tripmine(mock_alloc_edict(), Vector(300, 72, 28), -90);
+   ASSERT_INT(BotDeployTripmine(testbot), TRUE);
+   for (int i = 0; i < 2; i++)
+   {
+      testbot.f_tripmine_deploy_end = gpGlobals->time + 3.0f;
+      pMine = create_placed_tripmine(pEdict, Vector(i * 100, 72, 28), -90);
+      ASSERT_INT(BotDeployTripmine(testbot), FALSE);
+      ASSERT_INT(BotIsOwnTripmine(testbot, pMine), TRUE);
+   }
+   PASS();
+
+   TEST("gives up after timeout");
+   setup_tripmine_bot(testbot);
+   ASSERT_INT(BotDeployTripmine(testbot), TRUE);
+   gpGlobals->time += 3.1f;
+   ASSERT_INT(BotDeployTripmine(testbot), FALSE);
+   ASSERT_FLOAT_NEAR(testbot.f_tripmine_deploy_end, 0.0f, 0.01f);
+   ASSERT_INT(BotDeployTripmine(testbot), FALSE);
+   PASS();
+
+   TEST("gives up when bot stopped in wrong place");
+   pEdict = setup_tripmine_bot(testbot);
+   ASSERT_INT(BotDeployTripmine(testbot), TRUE);
+   testbot.current_weapon.iId = VALVE_WEAPON_TRIPMINE;
+   pEdict->v.v_angle = Vector(0, pEdict->v.ideal_yaw, 0);
+   corridor_y_min = -200;
+   corridor_y_max = 200;
+   ASSERT_INT(BotDeployTripmine(testbot), TRUE);
+   ASSERT_FALSE(pEdict->v.button & IN_ATTACK);
+   pEdict->v.velocity = Vector(0, 0, 0);
+   ASSERT_INT(BotDeployTripmine(testbot), FALSE);
+   ASSERT_FLOAT_NEAR(testbot.f_tripmine_deploy_end, 0.0f, 0.01f);
+   PASS();
+
+   TEST("gives up when enemy is found");
+   setup_tripmine_bot(testbot);
+   ASSERT_INT(BotDeployTripmine(testbot), TRUE);
+   testbot.pBotEnemy = create_enemy_player(Vector(500, 0, 0));
+   ASSERT_INT(BotDeployTripmine(testbot), FALSE);
+   ASSERT_FLOAT_NEAR(testbot.f_tripmine_deploy_end, 0.0f, 0.01f);
+   PASS();
+
+   return 0;
+}
+
+static int test_deploy_tripmine_conditions(void)
+{
+   printf("BotDeployTripmine conditions:\n");
+   bot_t testbot;
+   edict_t *pEdict;
+
+   TEST("no tripmines");
+   pEdict = setup_tripmine_bot(testbot);
+   pEdict->v.weapons = 1u << VALVE_WEAPON_MP5;
+   ASSERT_INT(BotDeployTripmine(testbot), FALSE);
+   PASS();
+
+   TEST("recently attacked");
+   setup_tripmine_bot(testbot);
+   testbot.f_last_time_attacked = gpGlobals->time - 1.0f;
+   ASSERT_INT(BotDeployTripmine(testbot), FALSE);
+   PASS();
+
+   TEST("on ladder");
+   setup_tripmine_bot(testbot);
+   testbot.b_on_ladder = TRUE;
+   ASSERT_INT(BotDeployTripmine(testbot), FALSE);
+   PASS();
+
+   TEST("no waypoint or special waypoint");
+   setup_tripmine_bot(testbot);
+   testbot.curr_waypoint_index = -1;
+   ASSERT_INT(BotDeployTripmine(testbot), FALSE);
+   testbot.curr_waypoint_index = 0;
+   waypoints[0].flags = W_FL_LIFT_START;
+   ASSERT_INT(BotDeployTripmine(testbot), FALSE);
+   PASS();
+
+   TEST("standing still");
+   pEdict = setup_tripmine_bot(testbot);
+   pEdict->v.velocity = Vector(0, 0, 0);
+   ASSERT_INT(BotDeployTripmine(testbot), FALSE);
+   PASS();
+
+   TEST("open area: wall too far");
+   setup_tripmine_bot(testbot);
+   corridor_y_min = -200;
+   corridor_y_max = 200;
+   ASSERT_INT(BotDeployTripmine(testbot), FALSE);
+   PASS();
+
+   TEST("open area: other side too far");
+   setup_tripmine_bot(testbot);
+   corridor_y_min = -80;
+   corridor_y_max = 600;
+   for (int i = 0; i < 20; i++)
+   {
+      testbot.f_tripmine_search_time = 0;
+      ASSERT_INT(BotDeployTripmine(testbot), FALSE);
+   }
+   PASS();
+
+   TEST("moving wall");
+   setup_tripmine_bot(testbot);
+   corridor_wall_edict = mock_alloc_edict();
+   ASSERT_INT(BotDeployTripmine(testbot), FALSE);
+   PASS();
+
+   TEST("wall not facing the bot");
+   setup_tripmine_bot(testbot);
+   corridor_wall_slope = 1;
+   ASSERT_INT(BotDeployTripmine(testbot), FALSE);
+   PASS();
+
+   TEST("floor too low or too high for ducking under");
+   setup_tripmine_bot(testbot);
+   corridor_floor = -100;
+   ASSERT_INT(BotDeployTripmine(testbot), FALSE);
+   setup_tripmine_bot(testbot);
+   corridor_floor = -10;
+   ASSERT_INT(BotDeployTripmine(testbot), FALSE);
+   PASS();
+
+   TEST("own mine nearby or all placed");
+   pEdict = setup_tripmine_bot(testbot);
+   for (int i = 0; i < MAX_OWN_TRIPMINES; i++)
+   {
+      own_tripmine_t &mine = testbot.own_tripmines[i];
+      mine.v_origin = Vector(200 + i * 1000, 72, 28);
+      mine.v_end = Vector(200 + i * 1000, -80, 28);
+      mine.pEdict = create_placed_tripmine(NULL, mine.v_origin, -90);
+      mine.f_time = 0;
+   }
+   mock_set_classname(testbot.own_tripmines[1].pEdict, "");
+   ASSERT_INT(BotDeployTripmine(testbot), FALSE);
+   testbot.f_tripmine_search_time = 0;
+   mock_set_classname(testbot.own_tripmines[0].pEdict, "");
+   ASSERT_INT(BotDeployTripmine(testbot), TRUE);
+   testbot.f_tripmine_deploy_end = 0;
+   testbot.f_tripmine_search_time = 0;
+   testbot.f_pause_time = 0;
+   mock_set_classname(testbot.own_tripmines[0].pEdict, "monster_tripmine");
+   mock_set_classname(testbot.own_tripmines[1].pEdict, "monster_tripmine");
+   pEdict->v.origin.x = -5000;
+   ASSERT_INT(BotDeployTripmine(testbot), FALSE);
+   PASS();
+
+   return 0;
+}
+
+static int test_duck_under_own_tripmines(void)
+{
+   printf("BotDuckUnderOwnTripmines:\n");
+   bot_t testbot;
+   edict_t *pEdict = setup_tripmine_bot(testbot);
+   own_tripmine_t &mine = testbot.own_tripmines[0];
+
+   mine.v_origin = Vector(150, 72, 28);
+   mine.v_end = Vector(150, -80, 28);
+   mine.pEdict = create_placed_tripmine(NULL, mine.v_origin, -90);
+   mine.f_time = gpGlobals->time;
+
+   TEST("beam not active yet");
+   pEdict->v.button = IN_JUMP;
+   BotDuckUnderOwnTripmines(testbot);
+   ASSERT_INT(pEdict->v.button, IN_JUMP);
+   PASS();
+
+   TEST("ducks and does not jump near beam");
+   gpGlobals->time += 5.0f;
+   BotDuckUnderOwnTripmines(testbot);
+   ASSERT_INT(pEdict->v.button, IN_DUCK);
+   PASS();
+
+   TEST("stands up when far enough from beam");
+   pEdict->v.button = 0;
+   pEdict->v.origin.x = 350;
+   BotDuckUnderOwnTripmines(testbot);
+   ASSERT_INT(pEdict->v.button, 0);
+   PASS();
+
+   TEST("beam on other floor or beyond its end is ignored");
+   pEdict->v.button = 0;
+   pEdict->v.origin = Vector(150, 0, 300);
+   BotDuckUnderOwnTripmines(testbot);
+   ASSERT_INT(pEdict->v.button, 0);
+   pEdict->v.origin = Vector(150, 400, 0);
+   BotDuckUnderOwnTripmines(testbot);
+   ASSERT_INT(pEdict->v.button, 0);
+   PASS();
+
+   return 0;
+}
+
+// ============================================================
 // Original breakable tests (preserved)
 // ============================================================
 
@@ -4728,6 +5068,9 @@ int main(void)
    rc |= test_bot_detonate_satchel();
    printf("\n");
    rc |= test_bot_shoot_tripmine();
+   rc |= test_deploy_tripmine();
+   rc |= test_deploy_tripmine_conditions();
+   rc |= test_duck_under_own_tripmines();
    printf("\n");
 
    // Original breakable tests
