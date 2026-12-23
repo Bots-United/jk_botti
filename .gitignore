@@ -14,6 +14,7 @@ tests/bench_*
 !tests/bench_*.cpp
 !tests/bench_*.h
 tmp/
+__pycache__/
 *.gcda
 *.gcno
 *.gcov
