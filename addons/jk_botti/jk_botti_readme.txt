@@ -59,8 +59,8 @@ CPU intensive operation this can only be done on map change.
 
 With 'autowaypoint' enabled, missing connections of ladders and missing routes
 from water to land are also added on map start. These are kept in memory, and
-are saved to the waypoint file only with 'waypoint save' command or together
-with new waypoints from player movement.
+are saved to the waypoint file only together with new waypoints from player
+movement.
 
 Lifts (func_plat and func_door moving up) get waypoints on map start, and
 missing ones or missing paths are added to existing files. Bots find buttons

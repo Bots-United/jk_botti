@@ -245,7 +245,8 @@ int WaypointFindRunawayPath(int runner, int enemy) { (void)runner; (void)enemy; 
 
 void BotRemoveEnemy(bot_t &pBot, qboolean b_keep_tracking, const char *reason) { pBot.pBotEnemy = NULL; (void)b_keep_tracking; (void)reason; }
 
-void BotLookForDrop(bot_t &pBot) { (void)pBot; }
+static int mock_look_for_drop_count = 0;
+void BotLookForDrop(bot_t &pBot) { (void)pBot; mock_look_for_drop_count++; }
 float wp_display_time[MAX_WAYPOINTS];
 qboolean g_waypoint_on = FALSE;
 qboolean g_auto_waypoint = FALSE;
@@ -664,9 +665,21 @@ static int test_BotSpawnInit_resets_fields(void)
    bot.b_see_tripmine = TRUE;
    bot.blinded_time = 999;
    bot.curr_waypoint_index = 5;
+   bot.jump_state = JUMP_FLYING;
+   bot.camp_type = WPT_GOAL_SNIPE;
+   bot.f_next_camp_time = 999;
+   bot.b_last_origin_known = TRUE;
+   bot.pLiftControl = e;
+   bot.f_tripmine_deploy_end = 999;
 
    BotSpawnInit(bot);
 
+   ASSERT_INT(bot.jump_state, JUMP_NONE);
+   ASSERT_INT(bot.camp_type, WPT_GOAL_NONE);
+   ASSERT_FLOAT(bot.f_next_camp_time, gpGlobals->time);
+   ASSERT_FALSE(bot.b_last_origin_known);
+   ASSERT_PTR_NULL(bot.pLiftControl);
+   ASSERT_FLOAT(bot.f_tripmine_deploy_end, 0.0f);
    ASSERT_FLOAT(bot.f_frame_accumulator, 1.0f / 30.0f);
    ASSERT_PTR_NULL(bot.pBotEnemy);
    ASSERT_FLOAT(bot.f_pause_time, 0.0f);
@@ -5044,6 +5057,47 @@ static int test_BotThink_runaway_to_teleport(void)
    return 0;
 }
 
+static int test_BotThink_grenade_on_lift(void)
+{
+   TEST("BotThink: grenade -> does not back off from lift");
+   for (int i = 0; i < 2; i++)
+   {
+      setup_engine_funcs();
+      edict_t *e = mock_alloc_edict();
+      bot_t bot;
+      setup_alive_bot(bot, e);
+      bot.f_grenade_search_time = gpGlobals->time + 10.0f;
+      bot.f_grenade_found_time = gpGlobals->time;
+      bot.f_lift_hold_time = i ? gpGlobals->time : 0;
+      BotThink(bot);
+      ASSERT_INT(bot.f_prev_speed < 0.0f, !i);
+   }
+
+   PASS();
+   return 0;
+}
+
+static int test_BotThink_drop_check(void)
+{
+   TEST("BotThink: does not avoid drop when jumping over it");
+   for (int i = 0; i < 2; i++)
+   {
+      setup_engine_funcs();
+      edict_t *e = mock_alloc_edict();
+      bot_t bot;
+      setup_alive_bot(bot, e);
+      e->v.flags |= FL_ONGROUND;
+      bot.f_drop_check_time = 0;
+      bot.jump_state = i ? JUMP_RUN_UP : JUMP_NONE;
+      mock_look_for_drop_count = 0;
+      BotThink(bot);
+      ASSERT_INT(mock_look_for_drop_count, !i);
+   }
+
+   PASS();
+   return 0;
+}
+
 static int test_BotThink_grenade_found(void)
 {
    TEST("BotThink: grenade near bot -> time set, moves back");
@@ -5721,6 +5775,8 @@ int main(void)
    fail |= test_BotThink_enemy_cant_attack_runaway();
    fail |= test_BotThink_runaway_to_teleport();
    fail |= test_BotThink_grenade_found();
+   fail |= test_BotThink_grenade_on_lift();
+   fail |= test_BotThink_drop_check();
 
    // Phase 6b: f_last_time_attacked retreat logic
    fail |= test_BotThink_low_health_not_attacked_no_seek();

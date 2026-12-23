@@ -2966,6 +2966,13 @@ static int test_duck_under_own_tripmines(void)
    ASSERT_INT(pEdict->v.button, IN_JUMP);
    PASS();
 
+   TEST("new mine is avoided when selecting place for jump");
+   ASSERT_FALSE(BotIsNearTeamTripmine(testbot, Vector(0, 0, 0), 0.0f, 1.5f));
+   ASSERT_TRUE(BotIsNearTeamTripmine(testbot, Vector(0, 0, 0), 0.0f, 0.0f));
+   ASSERT_FALSE(BotIsNearTeamTripmine(testbot, Vector(-40, 0, 0), 0.0f, 0.0f));
+   ASSERT_TRUE(BotIsNearTeamTripmine(testbot, Vector(-40, 0, 0), 24.0f, 0.0f));
+   PASS();
+
    TEST("ducks and does not jump near beam");
    gpGlobals->time += 5.0f;
    BotDuckUnderTeamTripmines(testbot);

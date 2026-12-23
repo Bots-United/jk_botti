@@ -39,6 +39,7 @@ qboolean BotDetonateSatchel( bot_t &pBot );
 qboolean BotIsTeamTripmine( bot_t &pBot, const edict_t *pMine );
 qboolean BotDeployTripmine( bot_t &pBot );
 void BotInterruptTripmine( bot_t &pBot );
+qboolean BotIsNearTeamTripmine( bot_t &pBot, const Vector &v_place, float margin, float min_age );
 void BotDuckUnderTeamTripmines( bot_t &pBot );
 
 // bot_models.cpp:

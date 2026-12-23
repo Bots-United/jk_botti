@@ -2443,42 +2443,51 @@ void BotInterruptTripmine(bot_t &pBot)
 }
 
 
-// Tripmines are placed so that bots of the same team can pass them by ducking
-void BotDuckUnderTeamTripmines(bot_t &pBot)
+// Is place so close to beam that bot has to duck there?
+qboolean BotIsNearTeamTripmine(bot_t &pBot, const Vector &v_place, float margin, float min_age)
 {
-   edict_t *pEdict = pBot.pEdict;
    const own_tripmine_t *next;
    int index = 0;
-
-   // ducking does not help on ladder, and would change the jump
-   if (pBot.b_on_ladder || pBot.jump_state == JUMP_FLYING)
-      return;
 
    while ((next = BotNextTeamTripmine(pBot, index)) != NULL)
    {
       const own_tripmine_t &mine = *next;
 
-      // mine is activated 2.5 seconds after placing
-      if (mine.f_time + 1.5f > gpGlobals->time ||
-          fabs(mine.v_origin.z - pEdict->v.origin.z) > 100.0f)
+      if (mine.f_time + min_age > gpGlobals->time || fabs(mine.v_origin.z - v_place.z) > 100.0f)
          continue;
 
       Vector2D v_beam = (mine.v_end - mine.v_origin).Make2D();
-      Vector2D v_bot = (pEdict->v.origin - mine.v_origin).Make2D();
+      Vector2D v_bot = (v_place - mine.v_origin).Make2D();
       float length_square = DotProduct(v_beam, v_beam);
       float along = (length_square > 1.0f) ? DotProduct(v_bot, v_beam) / length_square : 0.0f;
       Vector2D v_away = v_bot - v_beam * (along < 0 ? 0 : (along > 1 ? 1 : along));
 
       // ducking takes 0.4 seconds, also when leaving as bot can turn back suddenly
-      if (v_away.Length() < 180.0f)
-      {
-         // jump is needed for climbing out of water
-         if (!pBot.b_in_water)
-            pEdict->v.button &= ~IN_JUMP;
-         pEdict->v.button |= IN_DUCK;
-         return;
-      }
+      if (v_away.Length() < 180.0f + margin)
+         return TRUE;
    }
+
+   return FALSE;
+}
+
+
+// Tripmines are placed so that bots of the same team can pass them by ducking
+void BotDuckUnderTeamTripmines(bot_t &pBot)
+{
+   edict_t *pEdict = pBot.pEdict;
+
+   // ducking does not help on ladder, and would change the jump
+   if (pBot.b_on_ladder || pBot.jump_state == JUMP_FLYING)
+      return;
+
+   // mine is activated 2.5 seconds after placing
+   if (!BotIsNearTeamTripmine(pBot, pEdict->v.origin, 0.0f, 1.5f))
+      return;
+
+   // jump is needed for climbing out of water
+   if (!pBot.b_in_water)
+      pEdict->v.button &= ~IN_JUMP;
+   pEdict->v.button |= IN_DUCK;
 }
 
 

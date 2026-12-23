@@ -622,7 +622,9 @@ int BotJumpSelectRoute(bot_t &pBot, int next_waypoint)
 
       float distance = WaypointDistanceFromTo(src, link.src) + JumpLinkCost(link) + WaypointDistanceFromTo(link.dst, goal);
 
-      if (distance < best_distance && (link.f_charge <= 0.0f || BotCanGaussJump(pBot, link.f_charge)))
+      // bot ducks near the mines and cannot jump
+      if (distance < best_distance && (link.f_charge <= 0.0f || BotCanGaussJump(pBot, link.f_charge)) &&
+          !BotIsNearTeamTripmine(pBot, link.v_launch, JUMP_MIN_MARGIN, 0.0f))
       {
          best = i;
          best_distance = distance;
@@ -1209,6 +1211,13 @@ static void BotJumpRunUp(bot_t &pBot)
 
 static void BotJumpCheckLanding(bot_t &pBot)
 {
+   if (MAX(pBot.f_longjump_time, pBot.f_jump_state_time + JUMP_MAX_FLIGHT_TIME) + 1.0f < gpGlobals->time)
+   {
+      BotAbortJump(pBot, "stuck in air");
+      pBot.curr_waypoint_index = -1;
+      return;
+   }
+
    if (pBot.f_jump_state_time + 0.2f > gpGlobals->time || (!pBot.b_on_ground && !pBot.b_in_water && !pBot.b_on_ladder))
       return;
 
@@ -1231,6 +1240,10 @@ static void BotJumpCheckLanding(bot_t &pBot)
 
    BotStopJump(pBot);
    pBot.f_waypoint_time = gpGlobals->time;
+
+   // losing enemy during the jump selects the nearest waypoint, which can be on the wrong side of the gap
+   pBot.curr_waypoint_index = pBot.jump_link.dst;
+   pBot.waypoint_origin = waypoints[pBot.jump_link.dst].origin;
 }
 
 

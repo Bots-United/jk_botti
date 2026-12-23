@@ -238,13 +238,6 @@ static inline int WaypointHull(int flags)
 }
 
 
-// Bot cannot stay at teleport. All waypoints are found when editing them.
-static inline qboolean WaypointIsHiddenTeleport(int index)
-{
-   return (waypoints[index].flags & W_FL_TELEPORT) && !g_waypoint_on;
-}
-
-
 // free the linked list of waypoint path nodes...
 static void WaypointFree(void)
 {
@@ -1232,7 +1225,8 @@ static qboolean WaypointConnectLadders(void)
       {
          float half_height = (waypoints[i].flags & W_FL_CROUCH) ? 18.0f : 36.0f;
 
-         if (!WaypointIsNavigable(i) || (waypoints[i].flags & W_FL_TELEPORT) || !WaypointTouchesLadder(waypoints[i].origin, half_height, pLadder))
+         if (!WaypointIsNavigable(i) || (waypoints[i].flags & (W_FL_TELEPORT | W_FL_LIFT_START | W_FL_LIFT_END)) ||
+             !WaypointTouchesLadder(waypoints[i].origin, half_height, pLadder))
             continue;
 
          if (!(waypoints[i].flags & W_FL_LADDER))
@@ -2028,8 +2022,7 @@ void WaypointAddLift(edict_t * pent, const Vector &start, const Vector &end)
 }
 
 
-// find the nearest waypoint to the source postition and return the index
-int WaypointFindNearest(const Vector &v_origin, const Vector &v_offset, edict_t *pEntity, float range, qboolean b_traceline)
+static int WaypointFindNearestWithout(int skip_flags, const Vector &v_origin, const Vector &v_offset, edict_t *pEntity, float range, qboolean b_traceline)
 {
    int index, min_index;
    float distance;
@@ -2046,13 +2039,7 @@ int WaypointFindNearest(const Vector &v_origin, const Vector &v_offset, edict_t 
 
    for (index=0; index < num_waypoints; index++)
    {
-      if (waypoints[index].flags & W_FL_DELETED)
-         continue;  // skip any deleted waypoints
-
-      if (waypoints[index].flags & W_FL_AIMING)
-         continue;  // skip any aiming waypoints
-
-      if (WaypointIsHiddenTeleport(index))
+      if (waypoints[index].flags & skip_flags)
          continue;
 
       distance = (waypoints[index].origin - v_origin).Length();
@@ -2074,6 +2061,13 @@ int WaypointFindNearest(const Vector &v_origin, const Vector &v_offset, edict_t 
    }
 
    return min_index;
+}
+
+
+// find the nearest waypoint to the source postition and return the index, bot cannot stay at teleport
+int WaypointFindNearest(const Vector &v_origin, const Vector &v_offset, edict_t *pEntity, float range, qboolean b_traceline)
+{
+   return WaypointFindNearestWithout(W_FL_DELETED | W_FL_AIMING | W_FL_TELEPORT, v_origin, v_offset, pEntity, range, b_traceline);
 }
 
 
@@ -3585,11 +3579,8 @@ int WaypointFindReachable(edict_t *pEntity, float range)
 
    for (i=0; i < num_waypoints; i++)
    {
-      if (waypoints[i].flags & (W_FL_DELETED | W_FL_AIMING))
+      if (waypoints[i].flags & (W_FL_DELETED | W_FL_AIMING | W_FL_TELEPORT))
          continue;  // skip any deleted & aiming waypoints
-
-      if (WaypointIsHiddenTeleport(i))
-         continue;
 
       distance = (waypoints[i].origin - pEntity->v.origin).Length();
 
@@ -3627,7 +3618,7 @@ void WaypointPrintInfo(edict_t *pEntity)
    int flags;
 
    // find the nearest waypoint...
-   index = WaypointFindNearest(pEntity, 50.0);
+   index = WaypointFindNearestWithout(W_FL_DELETED | W_FL_AIMING, pEntity->v.origin, pEntity->v.view_ofs, pEntity, 50.0f, FALSE);
 
    if (index == -1)
       return;
