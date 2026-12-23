@@ -51,7 +51,7 @@ void BotTraceUpdateCache(void)
 }
 
 
-static void BotTraceLog(bot_t &pBot, const char *message)
+void BotTraceLog(bot_t &pBot, const char *message)
 {
    edict_t *pEdict = pBot.pEdict;
 

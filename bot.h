@@ -157,6 +157,33 @@ typedef struct
 #define JUMP_FLEE    -2
 #define JUMP_DODGE   -3
 
+// Counted since bot joined or map started
+typedef struct
+{
+   float f_alive;                    // seconds
+   float f_no_waypoint;              // without waypoint and enemy
+   float f_enemy;
+   float f_ladder;
+   float f_water;
+   float f_distance;                 // teleporting is not included
+   int nav_timeouts;
+   int stuck;
+   int items;
+   int jumps, jumps_failed;          // on route
+   int combat_jumps;
+   int lifts, lifts_failed;
+   int teleports, teleports_failed;
+
+   float f_nav_timeout_time;
+   float f_stuck_time;
+   float f_item_time;
+   float f_last_time;
+   Vector v_last_origin;
+   qboolean b_last_known;            // FALSE after respawn and teleporting
+   qboolean b_riding_lift;
+   int ridden_lift;                  // valid when b_riding_lift
+} bot_stats_t;
+
 typedef struct
 {
    qboolean is_used;
@@ -389,6 +416,8 @@ typedef struct
 
    bot_current_weapon_t current_weapon;  // one current weapon for each bot
    int m_rgAmmo[MAX_AMMO_SLOTS];  // total ammo amounts (1 array for each bot)
+
+   bot_stats_t stats;
 } bot_t;
 
 #define MAX_TEAMS 32

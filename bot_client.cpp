@@ -15,6 +15,7 @@
 #include "bot_func.h"
 #include "bot_client.h"
 #include "bot_weapons.h"
+#include "bot_stats.h"
 #include "player.h"
 
 // types of damage to ignore...
@@ -245,6 +246,7 @@ void BotClient_Valve_AmmoPickup(void *p, int bot_index)
       ammount = *(int *)p;
 
       bots[bot_index].m_rgAmmo[index] += ammount;
+      BotStatsPickup(bots[bot_index]);
 
       ammo_index = bots[bot_index].current_weapon.iId;
 
@@ -260,6 +262,7 @@ void BotClient_Valve_AmmoPickup(void *p, int bot_index)
 // This message gets sent when the bot picks up a weapon.
 void BotClient_Valve_WeaponPickup(void *p, int bot_index)
 {
+   BotStatsPickup(bots[bot_index]);
 }
 
 
@@ -270,6 +273,8 @@ void BotClient_Valve_ItemPickup(void *p, int bot_index)
    char itemname[64];
 
    safe_strcopy(itemname, sizeof(itemname), (char *)p);
+
+   BotStatsPickup(bots[bot_index]);
 
    if (strcmp(itemname, "item_longjump") == 0)
    {

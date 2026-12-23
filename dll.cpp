@@ -27,6 +27,7 @@
 
 #include "bot_query_hook.h"
 #include "bot_trace.h"
+#include "bot_stats.h"
 #include "bot_jump.h"
 #include "bot_camp.h"
 #include "bot_lift.h"
@@ -492,6 +493,8 @@ static FORCE_STACK_ALIGN void ClientDisconnect( edict_t *pEntity )
       {
          if (bots[i].is_used && bots[i].pEdict == pEntity)
          {
+            BotStatsLog(bots[i]);
+
             // someone kicked this bot off of the server...
 
             bots[i].is_used = FALSE;  // this slot is now free to use
@@ -521,6 +524,8 @@ static FORCE_STACK_ALIGN void ServerDeactivate(void)
 {
    if(!gpGlobals->deathmatch)
       RETURN_META (MRES_IGNORED);
+
+   BotStatsLogAll();
 
    // automatic saving in autowaypoint mode, only if there are changes!
    if(g_auto_waypoint)

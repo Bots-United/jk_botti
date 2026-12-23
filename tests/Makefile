@@ -139,14 +139,14 @@ test_bot.o: test_bot.cpp ../bot.cpp
 	${CXX} ${TEST_CXXFLAGS} -c $< -o $@
 
 BOT_OBJS = engine_mock.o test_bot.o \
-	bot_trace.o bot_config_init.o bot_weapons.o util.o safe_snprintf.o random_num.o
+	bot_trace.o bot_stats.o bot_config_init.o bot_weapons.o util.o safe_snprintf.o random_num.o
 
 test_bot: $(BOT_OBJS)
 	${CXX} $(COVERAGE_FLAGS) -o $@ $(BOT_OBJS) -lm
 
 # commands tests
 COMMANDS_OBJS = engine_mock.o test_commands.o \
-	commands.o bot_trace.o bot_weapons.o util.o safe_snprintf.o random_num.o
+	commands.o bot_trace.o bot_stats.o bot_weapons.o util.o safe_snprintf.o random_num.o
 
 test_commands: $(COMMANDS_OBJS)
 	${CXX} $(COVERAGE_FLAGS) -o $@ $(COMMANDS_OBJS) -lm
@@ -156,7 +156,7 @@ dll.o: ../dll.cpp
 	${CXX} ${TEST_CXXFLAGS} -UVER_NOTE -DVER_NOTE='"test"' -UVER_MAJOR -DVER_MAJOR=0 -UVER_MINOR -DVER_MINOR=0 -UVARIANT_VERSION_SUFFIX -c $< -o $@
 
 DLL_OBJS = engine_mock.o test_dll.o \
-	dll.o bot_trace.o bot_weapons.o bot_sound.o util.o safe_snprintf.o random_num.o
+	dll.o bot_trace.o bot_stats.o bot_weapons.o bot_sound.o util.o safe_snprintf.o random_num.o
 
 test_dll: $(DLL_OBJS)
 	${CXX} $(COVERAGE_FLAGS) -o $@ $(DLL_OBJS) -lm
@@ -249,7 +249,19 @@ BOT_TELEPORT_OBJS = engine_mock.o test_bot_teleport.o \
 test_bot_teleport: $(BOT_TELEPORT_OBJS)
 	${CXX} $(COVERAGE_FLAGS) -o $@ $(BOT_TELEPORT_OBJS) -lm
 
-ALL_TESTS = test_name_sanitize test_posdata_list test_bot_combat test_bot_weapons test_util test_util_math test_bot_chat test_safe_snprintf test_random_num test_neuralnet test_geneticalg test_waypoint test_bot_navigate test_bot_skill test_bot_sound test_h_export test_bot_config_init test_bot_models test_bot_client test_bot test_commands test_dll test_engine test_bot_trace test_bot_jump test_bot_camp test_bot_lift test_bot_teleport test_bot_query_hook test_bot_query_hook_linux test_bot_query_hook_win32 test_shim
+bot_stats.o: ../bot_stats.h
+
+# bot_stats tests (bot_stats.cpp is #included in test file, not linked separately)
+test_bot_stats.o: test_bot_stats.cpp ../bot_stats.cpp ../bot_stats.h
+	${CXX} ${TEST_CXXFLAGS} -c $< -o $@
+
+BOT_STATS_OBJS = engine_mock.o test_bot_stats.o \
+	bot_trace.o bot_weapons.o util.o safe_snprintf.o random_num.o
+
+test_bot_stats: $(BOT_STATS_OBJS)
+	${CXX} $(COVERAGE_FLAGS) -o $@ $(BOT_STATS_OBJS) -lm
+
+ALL_TESTS = test_name_sanitize test_posdata_list test_bot_combat test_bot_weapons test_util test_util_math test_bot_chat test_safe_snprintf test_random_num test_neuralnet test_geneticalg test_waypoint test_bot_navigate test_bot_skill test_bot_sound test_h_export test_bot_config_init test_bot_models test_bot_client test_bot test_commands test_dll test_engine test_bot_trace test_bot_jump test_bot_camp test_bot_lift test_bot_teleport test_bot_stats test_bot_query_hook test_bot_query_hook_linux test_bot_query_hook_win32 test_shim
 
 all: $(ALL_TESTS)
 
@@ -282,6 +294,7 @@ run: $(ALL_TESTS)
 	./test_bot_camp
 	./test_bot_lift
 	./test_bot_teleport
+	./test_bot_stats
 	./test_bot_query_hook
 	./test_bot_query_hook_linux
 	./test_bot_query_hook_win32
@@ -318,6 +331,7 @@ valgrind: $(ALL_TESTS)
 	$(VALGRIND) ./test_bot_camp
 	$(VALGRIND) ./test_bot_lift
 	$(VALGRIND) ./test_bot_teleport
+	$(VALGRIND) ./test_bot_stats
 	$(VALGRIND) ./test_bot_query_hook
 	$(VALGRIND) ./test_bot_query_hook_linux
 	$(VALGRIND) ./test_bot_query_hook_win32

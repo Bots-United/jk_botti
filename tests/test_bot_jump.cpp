@@ -581,6 +581,9 @@ static int test_jump_stuck_in_air(void)
    ASSERT_INT(bot.jump_state, JUMP_NONE);
    ASSERT_INT(bot.curr_waypoint_index, -1);
    ASSERT_TRUE(bot.f_jump_retry_time > gpGlobals->time);
+   ASSERT_INT(bot.stats.jumps, 0);
+   ASSERT_INT(bot.stats.jumps_failed, 1);
+   ASSERT_INT(bot.stats.combat_jumps, 0);
 
    // planned time can be much shorter than the flight, also in combat
    for (int i = 0; i < 2; i++)
@@ -700,6 +703,8 @@ static int test_jump_lands(void)
 
          ASSERT_TRUE(run_jump(bot, 6));
          ASSERT_INT(bot.jump_state, JUMP_NONE);
+         ASSERT_INT(bot.stats.jumps, 1);
+         ASSERT_INT(bot.stats.jumps_failed, 0);
          ASSERT_TRUE(bot.pEdict->v.origin.x > gaps[i]);
          ASSERT_FLOAT_NEAR(bot.pEdict->v.origin.z, heights[j] + 36, 1.0f);
       }
@@ -1279,6 +1284,7 @@ static int test_longjump_dodge(void)
    while (bot.jump_state == JUMP_RUN_UP)
       run_jump(bot, 0.02f);
    ASSERT_INT(bot.jump_state, JUMP_FLYING);
+   ASSERT_INT(bot.stats.combat_jumps, 1);
    ASSERT_FALSE(BotIsTurningForCombatJump(bot));
    ASSERT_TRUE(bot.f_longjump_time > gpGlobals->time);
    ASSERT_TRUE(bot.f_combat_longjump > gpGlobals->time + 0.5f);

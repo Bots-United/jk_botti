@@ -691,6 +691,7 @@ static void BotAbortJump(bot_t &pBot, const char *reason)
       return;
    }
 
+   pBot.stats.jumps_failed++;
    pBot.f_jump_retry_time = gpGlobals->time + 10.0f;
    pBot.curr_waypoint_index = -1;
 }
@@ -760,6 +761,8 @@ static void BotJumpTakeOff(bot_t &pBot, float time)
 
    pBot.f_longjump_time = gpGlobals->time + time;
    pBot.jump_state = JUMP_FLYING;
+   if (pBot.jump_link.src < 0)
+      pBot.stats.combat_jumps++;
    pBot.f_jump_state_time = gpGlobals->time;
 }
 
@@ -1239,6 +1242,7 @@ static void BotJumpCheckLanding(bot_t &pBot)
    BotTrace(pBot, "%sjump: landed %d -> %d", BotJumpName(pBot), pBot.jump_link.src, pBot.jump_link.dst);
 
    BotStopJump(pBot);
+   pBot.stats.jumps++;
    pBot.f_waypoint_time = gpGlobals->time;
 
    // losing enemy during the jump selects the nearest waypoint, which can be on the wrong side of the gap

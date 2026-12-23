@@ -19,6 +19,7 @@
 #include "bot_weapons.h"
 #include "bot_sound.h"
 #include "bot_trace.h"
+#include "bot_stats.h"
 #include "bot_jump.h"
 #include "bot_camp.h"
 #include "bot_lift.h"
@@ -1275,7 +1276,10 @@ static void BotHeadTowardWaypoint_CheckTimeout( bot_t &pBot )
    if ((pBot.f_waypoint_time + 5.0) < gpGlobals->time)
    {
       if (pBot.curr_waypoint_index != -1 || pBot.waypoint_goal != -1)
+      {
          BotTrace(pBot, "nav timeout: wpt=%d goal=%d", pBot.curr_waypoint_index, pBot.waypoint_goal);
+         BotStatsNavTimeout(pBot);
+      }
 
       BotGiveUpTeleport(pBot);
 

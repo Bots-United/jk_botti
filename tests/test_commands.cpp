@@ -558,6 +558,45 @@ static int test_FakeClientCommand_empty_arg1(void)
 // CMD_ARGV(2..6) as args.
 // ============================================================
 
+static char stats_print_buf[1024];
+static int stats_print_count = 0;
+
+static void capture_server_print(const char *msg)
+{
+   safe_strcopy(stats_print_buf, sizeof(stats_print_buf), msg);
+   stats_print_count++;
+}
+
+static int test_srv_bot_stats(void)
+{
+   TEST("ProcessCommand: bot_stats prints line for each bot");
+   reset_test_state();
+   g_engfuncs.pfnServerPrint = capture_server_print;
+   bots[4].is_used = TRUE;
+   safe_strcopy(bots[4].name, sizeof(bots[4].name), "tester");
+   bots[4].stats.lifts = 3;
+   stats_print_count = 0;
+   setup_mock_argv("jk_botti", "bot_stats", NULL, NULL, NULL, NULL, NULL);
+   jk_botti_ServerCommand();
+   ASSERT_INT(stats_print_count, 1);
+   ASSERT_PTR_NOT_NULL(strstr(stats_print_buf, "[jk_botti] tester: stats: skill=1 "));
+   ASSERT_PTR_NOT_NULL(strstr(stats_print_buf, " lifts=3 "));
+   ASSERT_INT(bots[4].stats.lifts, 3);
+
+   // only for server console
+   bot_cfg_fp = tmpfile();
+   ASSERT_PTR_NOT_NULL(bot_cfg_fp);
+   fputs("bot_stats\n", bot_cfg_fp);
+   rewind(bot_cfg_fp);
+   ProcessBotCfgFile();
+   fclose(bot_cfg_fp);
+   bot_cfg_fp = NULL;
+   ASSERT_PTR_NOT_NULL(strstr(mock_server_cmd_buf, "bot_stats"));
+   bots[4].is_used = FALSE;
+   PASS();
+   return 0;
+}
+
 static int test_srv_botskill_set(void)
 {
    TEST("ProcessCommand: botskill set to 3");
@@ -2121,6 +2160,7 @@ int main(void)
 
    // ProcessCommand via jk_botti_ServerCommand
    printf(" ProcessCommand (via ServerCommand):\n");
+   fail |= test_srv_bot_stats();
    fail |= test_srv_botskill_set();
    fail |= test_srv_botskill_invalid();
    fail |= test_srv_botskill_zero();

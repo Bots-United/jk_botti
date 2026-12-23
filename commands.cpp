@@ -22,6 +22,7 @@
 
 #include "bot_query_hook.h"
 #include "bot_trace.h"
+#include "bot_stats.h"
 
 extern char g_argv[1024*3];
 extern char g_arg1[1024];
@@ -595,6 +596,22 @@ static qboolean ProcessCommand(const int cmdtype, const printfunc_t printfunc, v
    else if (FStrEq(pcmd, "debug_minmax"))
    {
       set_bool_toggle(&debug_minmax, arg1, "debug_minmax mode ENABLED\n", "debug_minmax mode DISABLED\n", printfunc, arg);
+      return TRUE;
+   }
+   else if (cmdtype == SRVCMD_TYPE && FStrEq(pcmd, "bot_stats"))
+   {
+      char stats_line[BOT_STATS_LINE_LEN], line[BOT_NAME_LEN + sizeof(stats_line) + 4];
+
+      for (int i = 0; i < 32; i++)
+      {
+         if (!bots[i].is_used)
+            continue;
+
+         BotStatsFormat(bots[i], stats_line, sizeof(stats_line));
+         safevoid_snprintf(line, sizeof(line), "%s: %s\n", bots[i].name, stats_line);
+         printfunc(PRINTFUNC_INFO, arg, line);
+      }
+
       return TRUE;
    }
    else if (FStrEq(pcmd, "bot_trace"))
