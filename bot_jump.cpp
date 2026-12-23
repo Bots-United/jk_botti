@@ -248,7 +248,7 @@ static float JumpWalkDistance(const Vector &v_floor, const Vector &v_dir, float 
 
 static qboolean JumpWaypointIsUsable(int index)
 {
-   return !(waypoints[index].flags & (W_FL_DELETED | W_FL_AIMING | W_FL_LADDER | W_FL_CROUCH | W_FL_LIFT_START | W_FL_LIFT_END)) &&
+   return !(waypoints[index].flags & (W_FL_DELETED | W_FL_AIMING | W_FL_LADDER | W_FL_CROUCH | W_FL_LIFT_START | W_FL_LIFT_END | W_FL_TELEPORT)) &&
           WaypointRouteFromTo(index, index) != WAYPOINT_UNREACHABLE;
 }
 
@@ -659,11 +659,9 @@ void BotStopJump(bot_t &pBot)
 }
 
 
-// Give up and find way from where the bot is now.
-static void BotAbortJump(bot_t &pBot, const char *reason)
+// Stop also when preparing for the jump.
+void BotInterruptJump(bot_t &pBot)
 {
-   BotTrace(pBot, "%sjump: %s %d -> %d", BotJumpName(pBot), reason, pBot.jump_link.src, pBot.jump_link.dst);
-
    // charged shot cannot be cancelled, shoot at enemy if possible
    if (pBot.f_gauss_charge_start > 0.0f && pBot.jump_state == JUMP_RUN_UP)
    {
@@ -674,6 +672,15 @@ static void BotAbortJump(bot_t &pBot, const char *reason)
    }
 
    BotStopJump(pBot);
+}
+
+
+// Give up and find way from where the bot is now.
+static void BotAbortJump(bot_t &pBot, const char *reason)
+{
+   BotTrace(pBot, "%sjump: %s %d -> %d", BotJumpName(pBot), reason, pBot.jump_link.src, pBot.jump_link.dst);
+
+   BotInterruptJump(pBot);
 
    if (pBot.jump_link.src < 0)
    {

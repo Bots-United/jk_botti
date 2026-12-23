@@ -68,6 +68,12 @@ and triggers of a lift from the map entities, wait for the lift, ride it and
 call it back when needed. Lifts made with func_train are not supported.
 Without 'autowaypoint' these are kept only in memory.
 
+Teleports (trigger_teleport) are connected on map start when there are
+waypoints near the teleport and a way forward from its destination. Bots count
+going through a teleport as zero distance when selecting routes. Teleports that
+other map logic can lock are not used in routes. Connections are saved in the
+same way as those of ladders.
+
 Credits:
  * Based on HPB bot 4.0 by botman.
  * Uses BotAim code by Pierre-Marie Baty.

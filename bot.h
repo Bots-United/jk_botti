@@ -316,6 +316,12 @@ typedef struct
    int lift_control_waypoint;        // current waypoint when control was selected
    qboolean b_lift_control_high;     // lift is wanted to its upper position
 
+   Vector v_last_origin;             // place at previous frame, for noticing teleport
+   Vector v_last_velocity;
+   qboolean b_last_origin_known;
+   int teleport_avoided;             // waypoint of teleport that did not work, until f_teleport_avoid_time
+   float f_teleport_avoid_time;
+
    int camp_type;                    // WPT_GOAL_SNIPE or WPT_GOAL_CAMP when bot stays at camp_waypoint
    int camp_waypoint;                // current or previous one, -1 = none
    qboolean b_camp_in_place;         // stopped and ducked

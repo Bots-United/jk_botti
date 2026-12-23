@@ -24,6 +24,7 @@
 #include "bot_jump.h"
 #include "bot_camp.h"
 #include "bot_lift.h"
+#include "bot_teleport.h"
 
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -172,6 +173,11 @@ static void BotSpawnInit_CombatState( bot_t &pBot )
    pBot.f_lift_hold_time = 0;
    pBot.f_lift_use_time = 0;
    pBot.lift_index = -1;
+   pBot.v_last_origin = Vector(0, 0, 0);
+   pBot.v_last_velocity = Vector(0, 0, 0);
+   pBot.b_last_origin_known = FALSE;
+   pBot.teleport_avoided = -1;
+   pBot.f_teleport_avoid_time = 0;
    pBot.pLiftControl = NULL;
 
    pBot.f_shoot_time = gpGlobals->time;
@@ -2195,7 +2201,7 @@ static void BotJustWanderAround(bot_t &pBot, float moved_distance)
 
    // Check if walking to edge.. jump for it!
    if(!FBitSet(pEdict->v.button, IN_DUCK) && !FBitSet(pEdict->v.button, IN_JUMP) && pBot.b_on_ground && !pBot.b_on_ladder &&
-       !(pBot.curr_waypoint_index != -1 && waypoints[pBot.curr_waypoint_index].flags & (W_FL_LADDER | W_FL_LIFT_START | W_FL_LIFT_END)) &&
+       !(pBot.curr_waypoint_index != -1 && waypoints[pBot.curr_waypoint_index].flags & (W_FL_LADDER | W_FL_LIFT_START | W_FL_LIFT_END | W_FL_TELEPORT)) &&
        pEdict->v.velocity.Length() > 50 && BotEdgeForward(pBot, pEdict->v.velocity))
    {
       pEdict->v.button |= IN_JUMP;
@@ -2684,7 +2690,7 @@ static void BotThinkHandleEnemy_RunawayLogic(bot_t &pBot, edict_t *pAvoidEnemy)
       //   UTIL_ConsolePrintf("[%s] Set runaway waypoint: %d -> %d", pBot.name, pBot.waypoint_goal, runaway_waypoint);
 
       pBot.wpt_goal_type = WPT_GOAL_LOCATION;
-      if (!BotIsUsingLift(pBot))
+      if (!BotIsUsingLift(pBot) && !BotIsUsingTeleport(pBot))
          pBot.curr_waypoint_index = self_waypoint;
       pBot.waypoint_goal = runaway_waypoint;
 
@@ -2990,6 +2996,8 @@ void BotThink( bot_t &pBot )
       pBot.need_to_initialize = TRUE;
       pBot.f_bot_spawn_time = gpGlobals->time;
    }
+
+   BotCheckTeleport(pBot);
 
    // don't do anything while blinded
    if (pBot.blinded_time > gpGlobals->time)

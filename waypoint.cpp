@@ -28,6 +28,7 @@
 #include "bot_jump.h"
 #include "bot_camp.h"
 #include "bot_lift.h"
+#include "bot_teleport.h"
 
 #define Z_PREFIX
 #include "zlib/zlib.h"
@@ -75,6 +76,7 @@ float f_path_time = 0.0;
 int g_lifts_added = 0;
 static qboolean g_water_routes_checked = FALSE;
 static qboolean g_ladders_checked = FALSE;
+static qboolean g_teleports_checked = FALSE;
 
 // Waypoints as they were before repairs at map start, for saving items found from the map
 typedef struct
@@ -95,6 +97,7 @@ BOOL wp_matrix_save_on_mapend = FALSE;
 
 //
 static qboolean WaypointReachable(const Vector &v_src, const Vector &v_dest, const int reachable_flags);
+static qboolean WaypointConnectTeleports(void);
 static void WaypointSlowFloydsStop(void);
 static void WaypointRouteInit(qboolean ForceRebuild);
 
@@ -104,6 +107,20 @@ static void WaypointFreeBackup(void)
    free(unrepaired_waypoints);
    unrepaired_waypoints = NULL;
    num_unrepaired_waypoints = 0;
+}
+
+
+static waypoint_backup_t *WaypointCopyAll(void)
+{
+   waypoint_backup_t *copy = (waypoint_backup_t *)malloc(sizeof(waypoint_backup_t) * MAX(num_waypoints, 1));
+
+   for (int i = 0; copy != NULL && i < num_waypoints; i++)
+   {
+      copy[i].waypoint = waypoints[i];
+      copy[i].path = paths[i];
+   }
+
+   return copy;
 }
 
 
@@ -215,6 +232,19 @@ static inline int GetReachableFlags(int i1, edict_t * pEntity)
 }
 
 
+static inline int WaypointHull(int flags)
+{
+   return (flags & W_FL_CROUCH) ? head_hull : human_hull;
+}
+
+
+// Bot cannot stay at teleport. All waypoints are found when editing them.
+static inline qboolean WaypointIsHiddenTeleport(int index)
+{
+   return (waypoints[index].flags & W_FL_TELEPORT) && !g_waypoint_on;
+}
+
+
 // free the linked list of waypoint path nodes...
 static void WaypointFree(void)
 {
@@ -272,6 +302,7 @@ void WaypointInit(void)
    g_lifts_added = 0;
    g_water_routes_checked = FALSE;
    g_ladders_checked = FALSE;
+   g_teleports_checked = FALSE;
    g_waypoint_repaired = FALSE;
    WaypointFreeBackup();
 }
@@ -361,8 +392,8 @@ static qboolean WaypointMakePathsWith(int index)
       if (waypoints[i].flags & (W_FL_DELETED | W_FL_AIMING))
          continue;  // skip any aiming waypoints
 
-      // don't allow paths TO lift-end
-      if(!(waypoints[i].flags & W_FL_LIFT_END))
+      // don't allow paths TO lift-end, or by walking FROM teleport
+      if(!(waypoints[i].flags & W_FL_LIFT_END) && !(waypoints[index].flags & W_FL_TELEPORT))
       {
          // check if the waypoint is reachable from the new one (one-way)
          if ( WaypointReachable(waypoints[index].origin, waypoints[i].origin, GetReachableFlags(index, i)))
@@ -371,8 +402,8 @@ static qboolean WaypointMakePathsWith(int index)
          }
       }
 
-      // don't allow paths TO lift-end
-      if(!(waypoints[index].flags & W_FL_LIFT_END))
+      // don't allow paths TO lift-end, or by walking FROM teleport
+      if(!(waypoints[index].flags & W_FL_LIFT_END) && !(waypoints[i].flags & W_FL_TELEPORT))
       {
          // check if the new one is reachable from the waypoint (other way)
          if ( WaypointReachable(waypoints[i].origin, waypoints[index].origin, GetReachableFlags(i, index)))
@@ -1025,7 +1056,7 @@ static int WaypointFindLadder(const Vector &v_origin, float range)
 
    for (int i = 0; i < num_waypoints; i++)
    {
-      if (!WaypointIsNavigable(i) || !(waypoints[i].flags & W_FL_LADDER))
+      if (!WaypointIsNavigable(i) || !(waypoints[i].flags & W_FL_LADDER) || (waypoints[i].flags & W_FL_TELEPORT))
          continue;
 
       float distance = (waypoints[i].origin - v_origin).Length();
@@ -1088,7 +1119,7 @@ static qboolean WaypointLinkLadder(const Vector &v_ladder, const Vector &v_floor
 
    for (int i = 0; i < num_waypoints; i++)
    {
-      if (!WaypointIsNavigable(i) || (waypoints[i].flags & (W_FL_LADDER | W_FL_LIFT_START | W_FL_LIFT_END)))
+      if (!WaypointIsNavigable(i) || (waypoints[i].flags & (W_FL_LADDER | W_FL_LIFT_START | W_FL_LIFT_END | W_FL_TELEPORT)))
          continue;
 
       float distance = (waypoints[i].origin - v_floor).Length();
@@ -1201,7 +1232,7 @@ static qboolean WaypointConnectLadders(void)
       {
          float half_height = (waypoints[i].flags & W_FL_CROUCH) ? 18.0f : 36.0f;
 
-         if (!WaypointIsNavigable(i) || !WaypointTouchesLadder(waypoints[i].origin, half_height, pLadder))
+         if (!WaypointIsNavigable(i) || (waypoints[i].flags & W_FL_TELEPORT) || !WaypointTouchesLadder(waypoints[i].origin, half_height, pLadder))
             continue;
 
          if (!(waypoints[i].flags & W_FL_LADDER))
@@ -1396,33 +1427,55 @@ static qboolean WaypointAddSpawnItems(void)
 // Returns TRUE when route matrix has to be calculated again.
 static qboolean WaypointRepair(void)
 {
-   if ((g_ladders_checked && g_water_routes_checked) || !g_auto_waypoint || !g_path_waypoint_enable)
+   const qboolean check_routes = g_auto_waypoint && !(g_ladders_checked && g_water_routes_checked);
+
+   if (!g_path_waypoint_enable || (!check_routes && g_teleports_checked))
       return FALSE;
 
    // config file is read later and can turn automatic saving off, items cannot be saved here
    if (g_waypoint_updated && num_waypoints > 0)
    {
-      unrepaired_waypoints = (waypoint_backup_t *)malloc(sizeof(waypoint_backup_t) * num_waypoints);
+      WaypointFreeBackup();
+
+      unrepaired_waypoints = WaypointCopyAll();
       if (unrepaired_waypoints == NULL)
          return FALSE;
 
       num_unrepaired_waypoints = num_waypoints;
-      for (int i = 0; i < num_waypoints; i++)
+   }
+
+   // ladders and water need to know which waypoints are in teleports
+   qboolean repaired = WaypointConnectTeleports();
+
+   if (check_routes)
+   {
+      qboolean routes_added = WaypointConnectLadders();
+      routes_added |= WaypointConnectWater();
+
+      // new paths can cross teleports, or be the way forward from them
+      if (routes_added)
       {
-         unrepaired_waypoints[i].waypoint = waypoints[i];
-         unrepaired_waypoints[i].path = paths[i];
+         WaypointConnectTeleports();
+         repaired = TRUE;
       }
    }
 
-   g_waypoint_repaired = WaypointConnectLadders();
-   g_waypoint_repaired |= WaypointConnectWater();
+   int num_teleport_waypoints = 0;
+   for (int i = 0; i < num_waypoints; i++)
+      if (WaypointIsNavigable(i) && (waypoints[i].flags & W_FL_TELEPORT))
+         num_teleport_waypoints++;
+
+   if (num_teleport_waypoints)
+      UTIL_ConsolePrintf("Waypoints have routes through %d teleports.\n", num_teleport_waypoints);
+
+   g_waypoint_repaired |= repaired;
 
    if (!g_waypoint_repaired)
       WaypointFreeBackup();
    else if (unrepaired_waypoints != NULL)
       g_waypoint_updated = FALSE;
 
-   return g_waypoint_repaired;
+   return repaired;
 }
 
 
@@ -1492,6 +1545,383 @@ static qboolean WaypointIsLiftStartConnected(int index_start)
          return TRUE;
 
    return FALSE;
+}
+
+
+// Player at the place touches this teleport, and none that goes to some other place.
+static qboolean TeleportIsPlaceUsable(const teleport_t &teleport, const Vector &v_place, int hull)
+{
+   if (!TeleportTouches(teleport, v_place, hull))
+      return FALSE;
+
+   const teleport_t *pOther;
+   for (int i = 0; (pOther = TeleportGet(i)) != NULL; i++)
+      if (pOther->v_dest != teleport.v_dest && TeleportTouches(*pOther, v_place, hull))
+         return FALSE;
+
+   return TRUE;
+}
+
+
+static qboolean WaypointIsTeleport(int index)
+{
+   return WaypointIsNavigable(index) && (waypoints[index].flags & W_FL_TELEPORT);
+}
+
+
+static qboolean WaypointIsInTeleport(int index, const teleport_t &teleport)
+{
+   return WaypointIsTeleport(index) && TeleportIsPlaceUsable(teleport, waypoints[index].origin, WaypointHull(waypoints[index].flags));
+}
+
+
+static int WaypointFindTeleport(const teleport_t &teleport)
+{
+   for (int i = 0; i < num_waypoints; i++)
+      if (WaypointIsInTeleport(i, teleport))
+         return i;
+
+   return -1;
+}
+
+
+// Find place where player coming from the waypoint gets into the teleport.
+static qboolean TeleportFindPlace(const teleport_t &teleport, int from, Vector &v_place)
+{
+   // middle of the player: well inside, in the center, at the surface, or in front of teleport that is on a wall
+   static const float outside[4] = { -16.0f, -99999.0f, 0.0f, 15.0f };
+   const entvars_t &v = teleport.pEdict->v;
+   const Vector v_center = (v.absmin + v.absmax) * 0.5f;
+   const Vector v_half = (v.absmax - v.absmin) * 0.5f;
+   const float heights[3] = { v.absmin.z + 38.0f, v_center.z, v.absmax.z + 34.0f };
+
+   for (int i = 0; i < 4; i++)
+   {
+      float half_x = fmaxf(0.0f, v_half.x + outside[i]);
+      float half_y = fmaxf(0.0f, v_half.y + outside[i]);
+
+      for (int j = 0; j < 3; j++)
+      {
+         TraceResult tr;
+         Vector v_try(fmaxf(v_center.x - half_x, fminf(v_center.x + half_x, waypoints[from].origin.x)),
+                      fmaxf(v_center.y - half_y, fminf(v_center.y + half_y, waypoints[from].origin.y)), heights[j]);
+
+         UTIL_TraceHull(v_try, v_try - Vector(0, 0, 200), ignore_monsters, human_hull, NULL, &tr);
+         if (tr.fStartSolid || tr.fAllSolid)
+            continue;
+
+         // on the floor, or in the air or water above it
+         for (int k = 0; k < 2; k++)
+         {
+            v_place = (k == 0) ? Vector(tr.vecEndPos) : v_try;
+
+            if (TeleportIsPlaceUsable(teleport, v_place, human_hull) &&
+                WaypointReachable(waypoints[from].origin, v_place, waypoints[from].flags & (W_FL_LADDER | W_FL_CROUCH)))
+               return TRUE;
+         }
+      }
+   }
+
+   return FALSE;
+}
+
+
+// Add waypoint to teleport if there is a way to it from some other waypoint.
+static int WaypointAddTeleport(const teleport_t &teleport)
+{
+   static qboolean tried[MAX_WAYPOINTS];
+   const Vector v_center = (teleport.pEdict->v.absmin + teleport.pEdict->v.absmax) * 0.5f;
+   const float range = REACHABLE_RANGE + (teleport.pEdict->v.absmax - teleport.pEdict->v.absmin).Length() * 0.5f;
+
+   memset(tried, 0, sizeof(tried));
+
+   while (1)
+   {
+      int nearest = -1;
+      float min_distance = range;
+
+      for (int i = 0; i < num_waypoints; i++)
+      {
+         if (tried[i] || !WaypointIsNavigable(i) || (waypoints[i].flags & (W_FL_TELEPORT | W_FL_LIFT_END)))
+            continue;
+
+         float distance = (waypoints[i].origin - v_center).Length();
+
+         if (distance < min_distance)
+         {
+            nearest = i;
+            min_distance = distance;
+         }
+      }
+
+      if (nearest == -1)
+         return -1;
+
+      tried[nearest] = TRUE;
+
+      Vector v_place;
+      if (TeleportFindPlace(teleport, nearest, v_place))
+         return WaypointAddAt(v_place, W_FL_TELEPORT, -1);
+   }
+}
+
+
+// Find or add waypoint at the place where player gets to.
+static int WaypointFindTeleportArrival(const teleport_t &teleport, qboolean *is_new)
+{
+   TraceResult tr;
+   Vector v_land = teleport.v_dest;
+
+   if (POINT_CONTENTS(teleport.v_dest) != CONTENTS_WATER)
+   {
+      UTIL_TraceHull(teleport.v_dest, teleport.v_dest - Vector(0, 0, 4096), ignore_monsters, human_hull, NULL, &tr);
+      if (!tr.fStartSolid && !tr.fAllSolid)
+         v_land = tr.vecEndPos;
+   }
+
+   // to another teleport?
+   const teleport_t *pOther, *pHighest = NULL;
+   for (int i = 0; (pOther = TeleportGet(i)) != NULL; i++)
+      if (TeleportIsOnWay(*pOther, teleport.v_dest, v_land, human_hull) &&
+          (pHighest == NULL || pOther->pEdict->v.absmax.z > pHighest->pEdict->v.absmax.z))
+         pHighest = pOther;
+
+   if (pHighest != NULL)
+      return WaypointFindTeleport(*pHighest);
+
+   int nearest = -1;
+   float min_distance = 50.0f;
+
+   for (int i = 0; i < num_waypoints; i++)
+   {
+      if (!WaypointIsNavigable(i) || (waypoints[i].flags & (W_FL_TELEPORT | W_FL_LIFT_END)))
+         continue;
+
+      float distance = (waypoints[i].origin - v_land).Length();
+      if (distance >= min_distance)
+         continue;
+
+      UTIL_TraceMove(v_land, waypoints[i].origin, ignore_monsters, NULL, &tr);
+      if (tr.flFraction < 1.0f)
+         continue;
+
+      nearest = i;
+      min_distance = distance;
+   }
+
+   if (nearest != -1)
+      return nearest;
+
+   int index = WaypointAddAt(v_land, 0, -1);
+   if (index != -1)
+      is_new[index] = TRUE;
+
+   return index;
+}
+
+
+// Flag waypoints that are in teleports, and remove their paths. Teleports can be different from
+// what they were when waypoints were saved.
+static void WaypointMarkTeleports(void)
+{
+   for (int i = 0; i < num_waypoints; i++)
+   {
+      if (!WaypointIsNavigable(i))
+         continue;
+
+      const teleport_t *pTeleport;
+      qboolean touches = FALSE;
+
+      for (int j = 0; !touches && (pTeleport = TeleportGet(j)) != NULL; j++)
+         touches = TeleportTouches(*pTeleport, waypoints[i].origin, WaypointHull(waypoints[i].flags));
+
+      if (touches)
+      {
+         waypoints[i].flags |= W_FL_TELEPORT;
+         paths[i].last_idx_used = 0;
+      }
+      else if (waypoints[i].flags & W_FL_TELEPORT)
+      {
+         waypoints[i].flags &= ~W_FL_TELEPORT;
+         paths[i].last_idx_used = 0;
+         WaypointMakePathsWith(i);
+      }
+   }
+}
+
+
+// Remove paths that go through teleports.
+static void WaypointCutTeleportPaths(void)
+{
+   for (int i = 0; i < num_waypoints; i++)
+   {
+      if (!WaypointIsNavigable(i) || (waypoints[i].flags & W_FL_TELEPORT))
+         continue;
+
+      int path_index = -1;
+
+      for (int j = WaypointFindPath(path_index, i); j != -1; j = WaypointFindPath(path_index, i))
+         if (TeleportBlocksWay(waypoints[i].origin, waypoints[j].origin, WaypointHull(waypoints[i].flags | waypoints[j].flags)))
+            paths[i].index[path_index] = -1;
+   }
+}
+
+
+static void WaypointRemove(int index)
+{
+   WaypointDeletePath(index);
+
+   memset(&waypoints[index], 0, sizeof(waypoints[index]));
+   waypoints[index].flags = W_FL_DELETED;
+   paths[index].last_idx_used = 0;
+}
+
+
+// Can bot get from here to reasonable part of the map?
+static qboolean WaypointHasWayForward(int index)
+{
+   static qboolean visited[MAX_WAYPOINTS];
+   int count = 0, total = 0;
+
+   WaypointVisitRoutes(index, visited);
+
+   for (int i = 0; i < num_waypoints; i++)
+   {
+      if (!WaypointIsNavigable(i) || (waypoints[i].flags & W_FL_TELEPORT))
+         continue;
+
+      total++;
+      count += visited[i] ? 1 : 0;
+   }
+
+   return count >= MAX(2, (total + 9) / 10);
+}
+
+
+static qboolean WaypointIsTeleportArrival(int index)
+{
+   for (int i = 0; i < num_waypoints; i++)
+      if (WaypointIsTeleport(i) && WaypointHasPath(i, index))
+         return TRUE;
+
+   return FALSE;
+}
+
+
+// Remove teleports that would take bot to a dead end, and waypoints that were added for them.
+static void WaypointRemoveDeadEndTeleports(const qboolean *is_new_arrival)
+{
+   qboolean removed;
+
+   // way forward can be through other teleport that gets removed
+   do
+   {
+      removed = FALSE;
+
+      for (int i = 0; i < num_waypoints; i++)
+      {
+         if (!WaypointIsNavigable(i))
+            continue;
+
+         if (waypoints[i].flags & W_FL_TELEPORT)
+         {
+            int path_index = -1;
+            int arrival = WaypointFindPath(path_index, i);
+
+            if (arrival != -1 && WaypointHasWayForward(arrival))
+               continue;
+         }
+         else if (!is_new_arrival[i] || WaypointIsTeleportArrival(i))
+            continue;
+
+         WaypointRemove(i);
+         removed = TRUE;
+      }
+   }
+   while (removed);
+}
+
+
+static qboolean WaypointIsSame(int index, const waypoint_backup_t &old)
+{
+   const WAYPOINT &waypoint = waypoints[index];
+   int count = 0;
+
+   if ((waypoint.flags & W_FL_DELETED) && (old.waypoint.flags & W_FL_DELETED))
+      return TRUE;
+
+   if (waypoint.flags != old.waypoint.flags || waypoint.origin != old.waypoint.origin)
+      return FALSE;
+
+   for (int i = 0; i < old.path.last_idx_used; i++)
+   {
+      if (old.path.index[i] == -1)
+         continue;
+
+      if (!WaypointHasPath(index, old.path.index[i]))
+         return FALSE;
+
+      count++;
+   }
+
+   int path_index = -1;
+   while (WaypointFindPath(path_index, index) != -1)
+      count--;
+
+   return count == 0;
+}
+
+
+// Connect teleports to their destinations. Returns TRUE when something was changed.
+static qboolean WaypointConnectTeleports(void)
+{
+   static qboolean is_new_arrival[MAX_WAYPOINTS];
+   const int old_num_waypoints = num_waypoints;
+   const teleport_t *pTeleport;
+
+   g_teleports_checked = TRUE;
+
+   waypoint_backup_t *old = WaypointCopyAll();
+   if (old == NULL)
+      return FALSE;
+
+   memset(is_new_arrival, 0, sizeof(is_new_arrival));
+
+   TeleportsFind();
+   WaypointMarkTeleports();
+   WaypointCutTeleportPaths();
+
+   // teleport can lead to another, so all need waypoints before connecting
+   for (int i = 0; (pTeleport = TeleportGet(i)) != NULL; i++)
+      if (WaypointFindTeleport(*pTeleport) == -1)
+         WaypointAddTeleport(*pTeleport);
+
+   for (int i = 0; (pTeleport = TeleportGet(i)) != NULL; i++)
+   {
+      if (WaypointFindTeleport(*pTeleport) == -1)
+         continue;
+
+      int arrival = WaypointFindTeleportArrival(*pTeleport, is_new_arrival);
+
+      for (int j = 0; arrival != -1 && j < num_waypoints; j++)
+         if (j != arrival && WaypointIsInTeleport(j, *pTeleport))
+            WaypointAddPath(j, arrival);
+   }
+
+   WaypointRemoveDeadEndTeleports(is_new_arrival);
+
+   // drop waypoints that were added and then removed
+   while (num_waypoints > old_num_waypoints && (waypoints[num_waypoints - 1].flags & W_FL_DELETED))
+      num_waypoints--;
+
+   qboolean changed = num_waypoints != old_num_waypoints;
+
+   for (int i = 0; i < num_waypoints && !changed; i++)
+      changed = !WaypointIsSame(i, old[i]);
+
+   free(old);
+
+   return changed;
 }
 
 
@@ -1622,6 +2052,9 @@ int WaypointFindNearest(const Vector &v_origin, const Vector &v_offset, edict_t 
       if (waypoints[index].flags & W_FL_AIMING)
          continue;  // skip any aiming waypoints
 
+      if (WaypointIsHiddenTeleport(index))
+         continue;
+
       distance = (waypoints[index].origin - v_origin).Length();
 
       if ((distance < min_distance) && (distance < range))
@@ -1670,7 +2103,7 @@ int WaypointFindNearestGoal(edict_t *pEntity, int src, int flags, int itemflags,
       if (index == src)
          continue;  // skip the source waypoint
 
-      if (waypoints[index].flags & (W_FL_DELETED | W_FL_AIMING))
+      if (waypoints[index].flags & (W_FL_DELETED | W_FL_AIMING | W_FL_TELEPORT))
          continue;  // skip any deleted && aiming waypoints
 
       if (flags && !(waypoints[index].flags & flags))
@@ -1735,7 +2168,7 @@ int WaypointFindRandomGoal(int *out_indexes, int max_indexes, edict_t *pEntity, 
    // find all the waypoints with the matching flags...
    for (index=0; index < num_waypoints; index++)
    {
-      if (waypoints[index].flags & (W_FL_DELETED | W_FL_AIMING))
+      if (waypoints[index].flags & (W_FL_DELETED | W_FL_AIMING | W_FL_TELEPORT))
          continue;  // skip any deleted&aiming waypoints
 
       if (flags && !(waypoints[index].flags & flags))
@@ -1803,7 +2236,7 @@ int WaypointFindNearestLand(int src)
 
    for (int index = 0; index < num_waypoints; index++)
    {
-      if (index == src || (waypoints[index].flags & (W_FL_DELETED | W_FL_AIMING | W_FL_LADDER | W_FL_LIFT_END)))
+      if (index == src || (waypoints[index].flags & (W_FL_DELETED | W_FL_AIMING | W_FL_LADDER | W_FL_LIFT_END | W_FL_TELEPORT)))
          continue;
 
       float distance = WaypointDistanceFromTo(src, index);
@@ -1845,7 +2278,7 @@ int WaypointFindRunawayPath(int runner, int enemy)
 
    for (index=0; index < num_waypoints; index++)
    {
-      if (waypoints[index].flags & (W_FL_DELETED|W_FL_AIMING))
+      if (waypoints[index].flags & (W_FL_DELETED|W_FL_AIMING|W_FL_TELEPORT))
          continue;  // skip any deleted&aiming waypoints
 
       runner_distance = WaypointDistanceFromTo(runner, index);
@@ -3085,7 +3518,7 @@ static qboolean WaypointReachable(const Vector &v_src, const Vector &v_dest, con
    float distance = (v_dest - v_src).Length();
 
    // is the destination close enough?
-   if (distance < REACHABLE_RANGE)
+   if (distance < REACHABLE_RANGE && !TeleportBlocksWay(v_src, v_dest, WaypointHull(reachable_flags)))
    {
       // check if this waypoint is "visible"...
       if(reachable_flags & (W_FL_LADDER | W_FL_CROUCH))
@@ -3155,6 +3588,9 @@ int WaypointFindReachable(edict_t *pEntity, float range)
       if (waypoints[i].flags & (W_FL_DELETED | W_FL_AIMING))
          continue;  // skip any deleted & aiming waypoints
 
+      if (WaypointIsHiddenTeleport(i))
+         continue;
+
       distance = (waypoints[i].origin - pEntity->v.origin).Length();
 
       if (distance < min_distance)
@@ -3207,6 +3643,9 @@ void WaypointPrintInfo(edict_t *pEntity)
    if (flags & W_FL_LIFT_END)
       ClientPrint(pEntity, HUD_PRINTNOTIFY, "This waypoint is end of lift\n");
 
+   if (flags & W_FL_TELEPORT)
+      ClientPrint(pEntity, HUD_PRINTNOTIFY, "This waypoint is in teleport\n");
+
    if (flags & W_FL_LADDER)
       ClientPrint(pEntity, HUD_PRINTNOTIFY, "This waypoint is on a ladder\n");
 
@@ -3243,7 +3682,7 @@ static float WaypointAutowayFindNearest(int idx, edict_t *pEntity, float target_
 
    for (int i=0; i < num_waypoints; i++)
    {
-      if (waypoints[i].flags & (W_FL_DELETED|W_FL_AIMING|W_FL_LIFT_END))
+      if (waypoints[i].flags & (W_FL_DELETED|W_FL_AIMING|W_FL_LIFT_END|W_FL_TELEPORT))
          continue;
 
       if (!WaypointReachable(pEntity->v.origin, waypoints[i].origin, GetReachableFlags(pEntity, i)))
@@ -3273,7 +3712,7 @@ static qboolean WaypointAutowayCheckBridge(int idx, edict_t *pEntity, float targ
 {
    for (int i=0; i < num_waypoints; i++)
    {
-      if (waypoints[i].flags & (W_FL_DELETED|W_FL_AIMING|W_FL_LIFT_END))
+      if (waypoints[i].flags & (W_FL_DELETED|W_FL_AIMING|W_FL_LIFT_END|W_FL_TELEPORT))
          continue;
 
       // distance between isn't too much
@@ -3303,7 +3742,7 @@ static qboolean WaypointAutowayCheckPathCut(edict_t *pEntity)
 {
    for (int i=0; i < num_waypoints; i++)
    {
-      if (waypoints[i].flags & (W_FL_DELETED|W_FL_AIMING|W_FL_LIFT_END))
+      if (waypoints[i].flags & (W_FL_DELETED|W_FL_AIMING|W_FL_LIFT_END|W_FL_TELEPORT))
          continue;
 
       if((waypoints[i].origin - pEntity->v.origin).Length() < 64.0f)
@@ -3316,7 +3755,7 @@ static qboolean WaypointAutowayCheckPathCut(edict_t *pEntity)
 
       for (int k=0; k < num_waypoints; k++)
       {
-         if (waypoints[k].flags & (W_FL_DELETED|W_FL_AIMING|W_FL_LIFT_END))
+         if (waypoints[k].flags & (W_FL_DELETED|W_FL_AIMING|W_FL_LIFT_END|W_FL_TELEPORT))
             continue;
 
          if((waypoints[k].origin - pEntity->v.origin).Length() < 64.0f)
@@ -3512,6 +3951,11 @@ void WaypointThink(edict_t *pEntity)
                {
                   // draw a purple waypoint
                   WaypointDrawBeam(pEntity, start, end, 30, 0, 250, 0, 250, 250, 5);
+               }
+               else if(waypoints[i].flags & W_FL_TELEPORT)
+               {
+                  // draw a white waypoint
+                  WaypointDrawBeam(pEntity, start, end, 30, 0, 255, 255, 255, 250, 5);
                }
                else if(waypoints[i].flags & W_FL_LIFT_START)
                {
@@ -3957,6 +4401,9 @@ static void WaypointRouteInitBuildDirectPaths(unsigned int array_size)
          index = p.index[i];
 
          distance = (waypoints[row].origin - waypoints[index].origin).Length();
+
+         if (waypoints[row].flags & W_FL_TELEPORT)
+            distance = 1.0f;
 
          if(waypoints[row].flags & W_FL_DELETED || waypoints[index].flags & W_FL_DELETED)
             UTIL_ConsolePrintf("[matrix calc] - ERROR: Path to deleted waypoint detected.\n");

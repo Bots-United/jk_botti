@@ -22,6 +22,7 @@
 #include "bot_jump.h"
 #include "bot_camp.h"
 #include "bot_lift.h"
+#include "bot_teleport.h"
 
 
 extern WAYPOINT waypoints[MAX_WAYPOINTS];
@@ -194,7 +195,7 @@ static void BotFindWaypoint_RankByDistance( bot_t &pBot, float *min_distance, in
    while (index != -1)
    {
       // if index is not a current or recent previous waypoint...
-      if (!BotIsAvoidingLift(pBot, index) &&
+      if (!BotIsAvoidingLift(pBot, index) && !BotIsAvoidingTeleport(pBot, index) &&
           (index != pBot.curr_waypoint_index) &&
           (index != pBot.prev_waypoint_index[0]) &&
           (index != pBot.prev_waypoint_index[1]) &&
@@ -1022,6 +1023,10 @@ static qboolean BotHeadTowardWaypointCalcTouching(bot_t &pBot)
 {
    edict_t *pEdict = pBot.pEdict;
 
+   // keep going until teleport moves the bot
+   if (BotIsUsingTeleport(pBot))
+      return FALSE;
+
    // find the distance to the target waypoint
    float waypoint_distance = (pEdict->v.origin - pBot.waypoint_origin).Length();
 
@@ -1212,7 +1217,7 @@ static qboolean BotHeadTowardWaypointFindNextRoute(bot_t &pBot, qboolean waypoin
 
       i = BotJumpSelectRoute(pBot, i);
 
-      if (i != WAYPOINT_UNREACHABLE && BotIsAvoidingLift(pBot, i))
+      if (i != WAYPOINT_UNREACHABLE && (BotIsAvoidingLift(pBot, i) || BotIsAvoidingTeleport(pBot, i)))
       {
          pBot.waypoint_goal = -1;
          i = WAYPOINT_UNREACHABLE;
@@ -1271,6 +1276,8 @@ static void BotHeadTowardWaypoint_CheckTimeout( bot_t &pBot )
    {
       if (pBot.curr_waypoint_index != -1 || pBot.waypoint_goal != -1)
          BotTrace(pBot, "nav timeout: wpt=%d goal=%d", pBot.curr_waypoint_index, pBot.waypoint_goal);
+
+      BotGiveUpTeleport(pBot);
 
       pBot.curr_waypoint_index = -1;  // forget about this waypoint
       pBot.waypoint_goal = -1;  // also forget about a goal
@@ -2761,6 +2768,10 @@ static void BotLookForDropTurnAway(bot_t &pBot, float scale)
 
 void BotLookForDrop( bot_t &pBot )
 {
+   // teleport can be at the bottom of a pit
+   if (BotIsUsingTeleport(pBot))
+      return;
+
    float scale = 80 + (pBot.f_max_speed / 10);
 
    if (BotLookForDropCheckAhead(pBot, scale))

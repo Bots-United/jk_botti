@@ -222,6 +222,7 @@ SRC = 	bot.cpp \
 	bot_jump.cpp \
 	bot_camp.cpp \
 	bot_lift.cpp \
+	bot_teleport.cpp \
 	bot_models.cpp \
 	bot_navigate.cpp \
 	bot_query_hook.cpp \

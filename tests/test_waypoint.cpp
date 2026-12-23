@@ -19,6 +19,7 @@
 
 // Test infrastructure
 #include "engine_mock.h"
+#include "box_world.h"
 #include "test_common.h"
 
 // ============================================================
@@ -5486,6 +5487,522 @@ static int test_WaypointFindNearestLand(void)
    return 0;
 }
 
+// Two rooms: waypoints 0 and 1 in the first, 2 and 3 in the second. Teleport of the first room
+// goes to (1000, 0) in the second.
+static edict_t *setup_teleport(const Vector &v_min, const Vector &v_max, const char *target)
+{
+   edict_t *e = setup_entity("trigger_teleport", Vector(0, 0, 0));
+   e->v.solid = SOLID_TRIGGER;
+   e->v.absmin = v_min;
+   e->v.absmax = v_max;
+   e->v.target = (string_t)(long)target;
+   return e;
+}
+
+static edict_t *setup_teleport_dest(const char *name, const Vector &v_origin)
+{
+   edict_t *e = setup_entity("info_teleport_destination", v_origin);
+   e->v.targetname = (string_t)(long)name;
+   return e;
+}
+
+static void setup_teleport_rooms(void)
+{
+   reset_waypoint_state();
+   box_world_reset();
+   TeleportsReset();
+   g_waypoint_paths = TRUE;
+   gpGlobals->deathmatch = 1;
+
+   add_box(-400, -400, -64, 2000, 400, 0);
+   add_box(600, -400, 0, 620, 400, 400);
+
+   setup_waypoint(0, Vector(0, 0, 36), 0, 0);
+   setup_waypoint(1, Vector(300, 0, 36), 0, 0);
+   setup_waypoint(2, Vector(1200, 0, 36), 0, 0);
+   setup_waypoint(3, Vector(1500, 0, 36), 0, 0);
+   for (int i = 0; i < 4; i += 2)
+   {
+      setup_path(i, i + 1);
+      setup_path(i + 1, i);
+   }
+
+   setup_teleport_dest("dest", Vector(1000, 0, 0));
+}
+
+static void setup_teleport_room(void)
+{
+   setup_teleport_rooms();
+   setup_teleport(Vector(150, 200, 0), Vector(214, 264, 100), "dest");
+}
+
+static void load_teleports_again(void)
+{
+   g_teleports_checked = FALSE;
+   g_waypoint_updated = FALSE;
+   g_waypoint_repaired = FALSE;
+}
+
+static int count_teleport_waypoints(void)
+{
+   int count = 0;
+   for (int i = 0; i < num_waypoints; i++)
+      if (WaypointIsNavigable(i) && (waypoints[i].flags & W_FL_TELEPORT))
+         count++;
+   return count;
+}
+
+static int test_WaypointConnectTeleports(void)
+{
+   printf("WaypointConnectTeleports:\n");
+
+   TEST("teleport gets route to its destination");
+   setup_teleport_room();
+   ASSERT_FALSE(ladder_has_route(0, 3));
+   WaypointAddSpawnObjects();
+   ASSERT_INT(num_waypoints, 6);
+   ASSERT_INT(waypoints[4].flags, W_FL_TELEPORT);
+   ASSERT_INT(waypoints[5].flags, 0);
+   ASSERT_FLOAT_NEAR(waypoints[5].origin.x, 1000.0f, 0.1f);
+   ASSERT_FLOAT_NEAR(waypoints[5].origin.z, 36.0f, 0.1f);
+   ASSERT_TRUE(WaypointHasPath(0, 4));
+   ASSERT_TRUE(WaypointHasPath(1, 4));
+   ASSERT_TRUE(WaypointHasPath(4, 5));
+   ASSERT_INT(WaypointNumberOfPaths(4), 1);
+   ASSERT_TRUE(WaypointHasPath(5, 2));
+   ASSERT_TRUE(ladder_has_route(0, 3));
+   ASSERT_FALSE(ladder_has_route(3, 0));
+   ASSERT_TRUE(g_waypoint_repaired);
+   ASSERT_FALSE(g_waypoint_updated);
+   PASS();
+
+   TEST("going through teleport is not counted as distance");
+   while (WaypointSlowFloyds() != -1)
+      ;
+   ASSERT_FLOAT(WaypointDistanceFromTo(4, 5), 1.0f);
+   ASSERT_TRUE(WaypointDistanceFromTo(0, 3) < 900.0f);
+   ASSERT_INT(WaypointRouteFromTo(0, 3), 4);
+   ASSERT_INT(WaypointRouteFromTo(4, 3), 5);
+   PASS();
+
+   TEST("nothing changes on next map load");
+   load_teleports_again();
+   ASSERT_FALSE(WaypointRepair());
+   ASSERT_INT(num_waypoints, 6);
+   ASSERT_FALSE(g_waypoint_updated || g_waypoint_repaired);
+   ASSERT_FALSE(WaypointRepair());
+   PASS();
+
+   TEST("teleport is not a place to go or to start from");
+   {
+      edict_t *pEntity = mock_alloc_edict();
+      pEntity->v.origin = waypoints[4].origin + Vector(0, -10, 0);
+      ASSERT_INT(WaypointFindNearest(pEntity, 50.0f), -1);
+      ASSERT_TRUE(WaypointFindReachable(pEntity, 400.0f) != 4);
+      g_waypoint_on = TRUE;
+      ASSERT_INT(WaypointFindNearest(pEntity, 50.0f), 4);
+      g_waypoint_on = FALSE;
+
+      int exclude[] = { -1 }, found[8];
+      ASSERT_TRUE(WaypointFindNearestGoal(pEntity, 0, 0, 0, exclude, 0.0f, NULL) != 4);
+      int count = WaypointFindRandomGoal(found, 8, pEntity, 0, 0, exclude);
+      ASSERT_INT(count, 5);
+      for (int i = 0; i < count; i++)
+         ASSERT_TRUE(found[i] != 4);
+      ASSERT_TRUE(WaypointFindNearestLand(0) != 4);
+   }
+   PASS();
+
+   TEST("waypoint at the destination is reused");
+   setup_teleport_room();
+   setup_waypoint(4, Vector(1010, 10, 36), 0, 0);
+   setup_path(4, 2);
+   WaypointConnectTeleports();
+   ASSERT_INT(num_waypoints, 6);
+   ASSERT_TRUE(WaypointHasPath(5, 4));
+   PASS();
+
+   TEST("waypoint behind a thin wall is not used for the destination");
+   setup_teleport_room();
+   add_box(1019, -400, 0, 1021, 400, 200);
+   setup_waypoint(4, Vector(1040, 0, 36), 0, 0);
+   setup_waypoint(5, Vector(900, 0, 36), 0, 0);
+   ASSERT_TRUE(WaypointConnectTeleports());
+   ASSERT_INT(count_teleport_waypoints(), 1);
+   ASSERT_FALSE(WaypointHasPath(6, 4));
+   ASSERT_TRUE(WaypointHasPath(6, 7));
+   PASS();
+
+   TEST("destination under water");
+   setup_teleport_rooms();
+   setup_teleport_dest("pool", Vector(1000, 200, 100));
+   setup_teleport(Vector(150, 200, 0), Vector(214, 264, 100), "pool");
+   mock_point_contents_fn = [](const float *v) { return v[0] > 620.0f ? CONTENTS_WATER : CONTENTS_EMPTY; };
+   ASSERT_TRUE(WaypointConnectTeleports());
+   ASSERT_FLOAT_NEAR(waypoints[5].origin.z, 137.0f, 0.1f);
+   PASS();
+
+   TEST("disabled path waypointing");
+   setup_teleport_room();
+   g_path_waypoint_enable = FALSE;
+   ASSERT_FALSE(WaypointRepair());
+   ASSERT_INT(num_waypoints, 4);
+   PASS();
+
+   TEST("teleports are connected without autowaypointing");
+   setup_teleport_room();
+   g_auto_waypoint = FALSE;
+   ASSERT_TRUE(WaypointRepair());
+   ASSERT_INT(count_teleport_waypoints(), 1);
+   ASSERT_FALSE(g_ladders_checked);
+   ASSERT_FALSE(WaypointRepair());
+   PASS();
+
+   TEST("autowaypointing turned on later");
+   g_auto_waypoint = TRUE;
+   g_waypoint_updated = TRUE;
+   ASSERT_FALSE(WaypointRepair());
+   ASSERT_TRUE(g_ladders_checked);
+   ASSERT_TRUE(g_waypoint_repaired);
+   ASSERT_INT(num_unrepaired_waypoints, num_waypoints);
+   PASS();
+
+   TEST("teleport that can be locked is not used");
+   setup_teleport_rooms();
+   TeleportAddMaster(setup_teleport(Vector(150, 200, 0), Vector(214, 264, 100), "dest"), "dest");
+   setup_path(0, 1);
+   ASSERT_FALSE(WaypointConnectTeleports());
+   ASSERT_INT(num_waypoints, 4);
+   PASS();
+
+   return 0;
+}
+
+static int test_teleport_no_route(void)
+{
+   TEST("destination without a way forward is not connected");
+   setup_teleport_room();
+   waypoints[2].origin.x = 1600;
+   ASSERT_FALSE(WaypointConnectTeleports());
+   ASSERT_INT(num_waypoints, 4);
+   ASSERT_INT(count_teleport_waypoints(), 0);
+   ASSERT_FALSE(g_waypoint_updated);
+   PASS();
+
+   TEST("isolated room with few waypoints");
+   setup_teleport_room();
+   ASSERT_TRUE(WaypointConnectTeleports());
+   setup_teleport_room();
+   for (int i = 4; i < 44; i++)
+      setup_waypoint(i, Vector(-300, 0, 36), 0, 0);
+   ASSERT_FALSE(WaypointConnectTeleports());
+   ASSERT_INT(num_waypoints, 44);
+   PASS();
+
+   TEST("only exit is through teleport that is removed");
+   setup_teleport_rooms();
+   waypoints[2].origin.x = waypoints[3].origin.x = 1900;
+   setup_teleport_dest("hole", Vector(-300, -300, 0));
+   add_box(-250, -400, 0, -240, 400, 400);
+   setup_teleport(Vector(150, 200, 0), Vector(214, 264, 100), "dest");
+   setup_teleport(Vector(1150, -100, 0), Vector(1200, 100, 100), "hole");
+   ASSERT_FALSE(WaypointConnectTeleports());
+   ASSERT_INT(count_teleport_waypoints(), 0);
+   ASSERT_INT(num_waypoints, 4);
+   PASS();
+
+   TEST("teleport too far from waypoints");
+   setup_teleport_room();
+   waypoints[0].origin.y = waypoints[1].origin.y = -390;
+   ASSERT_FALSE(WaypointConnectTeleports());
+   ASSERT_INT(num_waypoints, 4);
+   PASS();
+
+   TEST("teleport that lost its route is removed");
+   setup_teleport_room();
+   setup_waypoint(4, Vector(182, 232, 36), W_FL_TELEPORT, 0);
+   setup_path(0, 4);
+   waypoints[2].origin.x = 1600;
+   ASSERT_TRUE(WaypointConnectTeleports());
+   ASSERT_FALSE(WaypointHasPath(0, 4));
+   ASSERT_INT(count_teleport_waypoints(), 0);
+   ASSERT_INT(waypoints[4].flags, (int)W_FL_DELETED);
+   PASS();
+
+   TEST("no free waypoints");
+   setup_teleport_room();
+   for (int i = 4; i < MAX_WAYPOINTS; i++)
+      setup_waypoint(i, Vector(0, 0, 3000), W_FL_AIMING, 0);
+   ASSERT_FALSE(WaypointConnectTeleports());
+   waypoints[4].flags = W_FL_DELETED;
+   ASSERT_FALSE(WaypointConnectTeleports());
+   load_teleports_again();
+   ASSERT_FALSE(WaypointConnectTeleports());
+   ASSERT_INT(waypoints[4].flags, (int)W_FL_DELETED);
+   PASS();
+
+   return 0;
+}
+
+static int test_teleport_chain(void)
+{
+   TEST("teleport to other teleport");
+   setup_teleport_rooms();
+   setup_teleport_dest("second", Vector(-300, -300, 0));
+   setup_teleport(Vector(150, 200, 0), Vector(214, 264, 100), "second");
+   setup_teleport(Vector(-332, -332, 0), Vector(-268, -268, 100), "dest");
+   ASSERT_TRUE(WaypointConnectTeleports());
+   ASSERT_INT(count_teleport_waypoints(), 2);
+   ASSERT_TRUE(WaypointHasPath(4, 5));
+   ASSERT_TRUE(WaypointHasPath(5, 6));
+   PASS();
+
+   TEST("teleports to each other");
+   setup_teleport_rooms();
+   setup_teleport_dest("first", Vector(180, 230, 0));
+   setup_teleport_dest("second", Vector(-300, -300, 0));
+   setup_teleport(Vector(150, 200, 0), Vector(214, 264, 100), "second");
+   setup_teleport(Vector(-332, -332, 0), Vector(-268, -268, 100), "first");
+   ASSERT_FALSE(WaypointConnectTeleports());
+   ASSERT_INT(count_teleport_waypoints(), 0);
+   PASS();
+
+   TEST("chain without a way forward");
+   setup_teleport_rooms();
+   waypoints[2].origin.x = 1600;
+   setup_teleport_dest("second", Vector(-300, -300, 0));
+   setup_teleport(Vector(-332, -332, 0), Vector(-268, -268, 100), "dest");
+   setup_teleport(Vector(150, 200, 0), Vector(214, 264, 100), "second");
+   ASSERT_FALSE(WaypointConnectTeleports());
+   ASSERT_INT(count_teleport_waypoints(), 0);
+   ASSERT_INT(num_waypoints, 4);
+   PASS();
+
+   return 0;
+}
+
+static int test_teleport_shapes(void)
+{
+   TEST("teleport on a wall");
+   setup_teleport_rooms();
+   add_box(100, 210, 0, 200, 400, 200);
+   setup_teleport(Vector(130, 208, 0), Vector(170, 212, 100), "dest");
+   ASSERT_TRUE(WaypointConnectTeleports());
+   ASSERT_INT(count_teleport_waypoints(), 1);
+   ASSERT_TRUE(waypoints[4].origin.y < 194.0f);
+   PASS();
+
+   TEST("waypoints at equal distance");
+   setup_teleport_rooms();
+   add_box(170, -100, 0, 190, 100, 400);
+   add_box(170, -100, 0, 500, -80, 400);
+   setup_waypoint(0, Vector(80, 0, 36), 0, 0);
+   setup_waypoint(1, Vector(380, 0, 36), 0, 0);
+   setup_teleport(Vector(200, -20, 0), Vector(260, 20, 100), "dest");
+   ASSERT_TRUE(WaypointConnectTeleports());
+   ASSERT_INT(count_teleport_waypoints(), 1);
+   ASSERT_FALSE(WaypointHasPath(0, 4));
+   ASSERT_TRUE(WaypointHasPath(1, 4));
+   PASS();
+
+   TEST("teleport in the air");
+   setup_teleport_rooms();
+   setup_teleport(Vector(150, 200, 90), Vector(214, 264, 110), "dest");
+   ASSERT_FALSE(WaypointConnectTeleports());
+   PASS();
+
+   TEST("teleport on the bottom of a pit");
+   setup_teleport_rooms();
+   num_boxes = 0;
+   add_box(-400, -400, -64, 2000, 100, 0);
+   add_box(-400, 100, -300, 2000, 400, -100);
+   add_box(600, -400, 0, 620, 400, 400);
+   setup_teleport(Vector(-400, 100, -100), Vector(600, 400, -90), "dest");
+   setup_waypoint(4, Vector(100, 90, 36), 0, 0);
+   ASSERT_TRUE(WaypointConnectTeleports());
+   ASSERT_INT(count_teleport_waypoints(), 1);
+   ASSERT_TRUE(WaypointHasPath(4, 5));
+   ASSERT_TRUE(waypoints[5].origin.z < -50.0f);
+   PASS();
+
+   TEST("overlapping teleports with different destinations are not used");
+   setup_teleport_room();
+   setup_teleport_dest("other", Vector(1000, 100, 0));
+   setup_teleport(Vector(150, 200, 0), Vector(214, 264, 100), "other");
+   ASSERT_FALSE(WaypointConnectTeleports());
+   ASSERT_INT(num_waypoints, 4);
+   PASS();
+
+   return 0;
+}
+
+static int test_teleport_cleanup(void)
+{
+   TEST("paths through teleport are removed");
+   setup_teleport_rooms();
+   setup_teleport(Vector(130, -400, 0), Vector(170, 400, 100), "dest");
+   ASSERT_TRUE(WaypointHasPath(0, 1));
+   ASSERT_TRUE(WaypointConnectTeleports());
+   ASSERT_FALSE(WaypointHasPath(0, 1));
+   ASSERT_FALSE(WaypointHasPath(1, 0));
+   ASSERT_TRUE(WaypointHasPath(2, 3));
+   ASSERT_TRUE(ladder_has_route(0, 3));
+   PASS();
+
+   TEST("old waypoint inside teleport is taken to use");
+   setup_teleport_room();
+   setup_waypoint(4, Vector(182, 232, 36), 0, 0);
+   setup_path(0, 4);
+   setup_path(4, 0);
+   ASSERT_TRUE(WaypointConnectTeleports());
+   ASSERT_INT(waypoints[4].flags, W_FL_TELEPORT);
+   ASSERT_FALSE(WaypointHasPath(4, 0));
+   ASSERT_TRUE(WaypointHasPath(0, 4));
+   ASSERT_TRUE(WaypointHasPath(4, 5));
+   PASS();
+
+   TEST("destination was moved since waypoints were saved");
+   setup_teleport_room();
+   ASSERT_TRUE(WaypointConnectTeleports());
+   ASSERT_TRUE(WaypointHasPath(4, 5));
+   {
+      edict_t *pDest = NULL;
+      while (!FNullEnt(pDest = UTIL_FindEntityByClassname(pDest, "info_teleport_destination")))
+         pDest->v.origin = Vector(1400, 100, 0);
+   }
+   ASSERT_TRUE(WaypointConnectTeleports());
+   ASSERT_FALSE(WaypointHasPath(4, 5));
+   ASSERT_INT(WaypointNumberOfPaths(4), 1);
+   ASSERT_TRUE(WaypointHasPath(4, 6));
+   ASSERT_FALSE(WaypointConnectTeleports());
+   PASS();
+
+   TEST("old waypoint inside two teleports with different destinations");
+   setup_teleport_room();
+   setup_teleport_dest("other", Vector(1400, 100, 0));
+   setup_teleport(Vector(214, 200, 0), Vector(278, 264, 100), "other");
+   setup_waypoint(4, Vector(214, 232, 36), W_FL_TELEPORT, 0);
+   setup_path(0, 4);
+   setup_path(4, 2);
+   setup_path(4, 3);
+   ASSERT_TRUE(WaypointConnectTeleports());
+   ASSERT_INT(count_teleport_waypoints(), 2);
+   for (int i = 0; i < num_waypoints; i++)
+      if (WaypointIsTeleport(i))
+         ASSERT_INT(WaypointNumberOfPaths(i), 1);
+   ASSERT_TRUE(waypoints[4].flags == (int)W_FL_DELETED || waypoints[4].origin.x != 214.0f);
+   PASS();
+
+   TEST("floor of a ladder is not in teleport");
+   setup_ladder_room();
+   TeleportsReset();
+   setup_waypoint(2, Vector(-60, 0, 46), W_FL_TELEPORT, 0);
+   WaypointConnectLadders();
+   ASSERT_INT(waypoints[2].flags, W_FL_TELEPORT);
+   ASSERT_INT(WaypointNumberOfPaths(2), 0);
+   for (int i = 0; i < num_waypoints; i++)
+      if (waypoints[i].flags & W_FL_LADDER)
+         ASSERT_FALSE(WaypointHasPath(2, i));
+   PASS();
+
+   TEST("unmarked waypoint in teleport next to a ladder");
+   setup_ladder_room();
+   {
+      int count[2];
+      for (int i = 0; i < 2; i++)
+      {
+         setup_ladder_room();
+         TeleportsReset();
+         if (i == 1)
+         {
+            setup_teleport_dest("dest", Vector(300, 0, 170));
+            setup_teleport(Vector(-70, 40, 10), Vector(-60, 50, 80), "dest");
+            setup_waypoint(2, Vector(-60, 30, 46), 0, 0);
+         }
+         ASSERT_TRUE(WaypointRepair());
+         ASSERT_TRUE(ladder_has_route(0, 1));
+         ASSERT_TRUE(ladder_has_route(1, 0));
+         count[i] = count_ladder_waypoints();
+      }
+      ASSERT_INT(count[0], count[1]);
+      ASSERT_FALSE(waypoints[2].flags & W_FL_LADDER);
+   }
+   PASS();
+
+   TEST("teleport is a way out of water");
+   setup_teleport_room();
+   waypoints[1].origin = Vector(-300, -300, 36);
+   paths[0].last_idx_used = paths[1].last_idx_used = 0;
+   mock_point_contents_fn = [](const float *v) { return (v[0] < 600.0f && v[2] < 80.0f) ? CONTENTS_WATER : CONTENTS_EMPTY; };
+   ASSERT_FALSE(ladder_has_route(1, 3));
+   ASSERT_TRUE(WaypointRepair());
+   ASSERT_TRUE(ladder_has_route(0, 3));
+   ASSERT_TRUE(ladder_has_route(1, 3));
+   PASS();
+
+   TEST("falling to the first one of teleports above each other");
+   for (int i = 0; i < 2; i++)
+   {
+      setup_teleport_rooms();
+      setup_teleport_dest("shaft", Vector(-300, -300, 300));
+      setup_teleport_dest("other", Vector(1400, 100, 0));
+      setup_teleport(Vector(150, 200, 0), Vector(214, 264, 100), "shaft");
+      setup_teleport(Vector(-332, -332, i ? 200 : 0), Vector(-268, -268, i ? 220 : 100), i ? "other" : "dest");
+      setup_teleport(Vector(-332, -332, i ? 0 : 200), Vector(-268, -268, i ? 100 : 220), i ? "dest" : "other");
+      setup_waypoint(4, Vector(-300, -300, 240), W_FL_TELEPORT, 0);
+      ASSERT_TRUE(WaypointConnectTeleports());
+      for (int j = 0; j < num_waypoints; j++)
+         if (WaypointIsTeleport(j) && waypoints[j].origin.x > 0)
+            ASSERT_TRUE(WaypointHasPath(j, 4));
+      ASSERT_TRUE(WaypointIsTeleport(4));
+   }
+   PASS();
+
+   TEST("teleport that is not in the map anymore");
+   setup_teleport_rooms();
+   setup_waypoint(4, Vector(182, 232, 36), W_FL_TELEPORT, 0);
+   setup_path(0, 4);
+   setup_path(4, 2);
+   ASSERT_TRUE(WaypointConnectTeleports());
+   ASSERT_INT(waypoints[4].flags, 0);
+   ASSERT_FALSE(WaypointHasPath(4, 2));
+   ASSERT_TRUE(WaypointHasPath(4, 0));
+   PASS();
+
+   TEST("teleports are not used for autowaypointing");
+   setup_teleport_room();
+   WaypointConnectTeleports();
+   {
+      int onepath = -1;
+      edict_t *pEntity = mock_alloc_edict();
+      pEntity->v.origin = Vector(180, 100, 36);
+      players[ENTINDEX(pEntity) - 1].last_waypoint = -1;
+      WaypointAutowayFindNearest(ENTINDEX(pEntity) - 1, pEntity, 200.0f, onepath);
+      ASSERT_TRUE(onepath != 4);
+   }
+   PASS();
+
+   TEST("teleport waypoint is drawn");
+   setup_teleport_room();
+   WaypointConnectTeleports();
+   g_waypoint_on = TRUE;
+   g_auto_waypoint = FALSE;
+   gpGlobals->time = 100.0f;
+   msg_begin_call_count = 0;
+   g_engfuncs.pfnMessageBegin = counting_pfnMessageBegin;
+   {
+      edict_t *pEntity = mock_alloc_edict();
+      pEntity->v.origin = waypoints[4].origin;
+      for (int i = 0; i < num_waypoints; i++)
+         wp_display_time[i] = (i == 4) ? 0.0f : 200.0f;
+      WaypointThink(pEntity);
+      ASSERT_TRUE(msg_begin_call_count > 0);
+   }
+   PASS();
+
+   return 0;
+}
+
 int main()
 {
    int rc = 0;
@@ -5537,6 +6054,11 @@ int main()
    rc |= test_WaypointAddLiftExtra();
    rc |= test_WaypointAddLiftRepair();
    rc |= test_WaypointInlineWrappers();
+   rc |= test_WaypointConnectTeleports();
+   rc |= test_teleport_no_route();
+   rc |= test_teleport_chain();
+   rc |= test_teleport_shapes();
+   rc |= test_teleport_cleanup();
 
    cleanup_temp_dir();
 
