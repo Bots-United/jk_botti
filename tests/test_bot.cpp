@@ -3303,11 +3303,8 @@ static int test_BotCheckLogoSpraying_forward_wall(void)
    strcpy(bot.logo_name, "lambda");
 
    // Make the first trace (forward) hit a wall
-   static int trace_call_count;
-   trace_call_count = 0;
    mock_trace_hull_fn = [](const float *, const float *v2,
                            int, int, edict_t *, TraceResult *ptr) {
-      trace_call_count++;
       // First trace (forward): hit
       ptr->flFraction = 0.5f;
       ptr->pHit = &mock_edicts[0];
