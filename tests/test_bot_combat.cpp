@@ -620,16 +620,21 @@ static int test_bot_point_gun(void)
    bot_t testbot;
    setup_bot_for_test(testbot, pBotEdict);
 
-   TEST("combat longjump speed path");
-   testbot.b_combat_longjump = TRUE;
-   pBotEdict->v.idealpitch = 10.0;
-   pBotEdict->v.ideal_yaw = 20.0;
+   TEST("turns fast for combat longjump");
+   pBotEdict->v.idealpitch = 0.0;
+   pBotEdict->v.ideal_yaw = 90.0;
    BotPointGun(testbot);
-   // Should modify v_angle
+   float slow_yaw = pBotEdict->v.v_angle.y;
+   pBotEdict->v.v_angle = Vector(0, 0, 0);
+   pBotEdict->v.yaw_speed = pBotEdict->v.pitch_speed = 0;
+   testbot.jump_state = JUMP_RUN_UP;
+   testbot.jump_link.src = JUMP_DODGE;
+   BotPointGun(testbot);
+   ASSERT_TRUE(pBotEdict->v.v_angle.y > slow_yaw);
+   testbot.jump_state = JUMP_NONE;
    PASS();
 
    TEST("aims-at-something with weapon aim_speed");
-   testbot.b_combat_longjump = FALSE;
    edict_t *pEnemy = create_enemy_player(Vector(200, 0, 0));
    testbot.pBotEnemy = pEnemy;
    mock_trace_line_fn = trace_nohit;
@@ -2261,22 +2266,11 @@ static int test_bot_shoot_at_enemy(void)
    mock_trace_line_fn = trace_partial_hit;
    testbot.pBotEnemy = pEnemy;
    testbot.f_reaction_target_time = 0;
-   testbot.b_combat_longjump = FALSE;
    BotShootAtEnemy(testbot);
    ASSERT_PTR_NULL(testbot.pBotEnemy);
    PASS();
 
    mock_trace_line_fn = trace_nohit;
-
-   TEST("longjump mode");
-   testbot.pBotEnemy = pEnemy;
-   testbot.f_reaction_target_time = 0;
-   testbot.b_combat_longjump = TRUE;
-   testbot.f_shoot_time = 0;
-   BotShootAtEnemy(testbot);
-   // In longjump mode, idealpitch and ideal_yaw not set
-   testbot.b_combat_longjump = FALSE;
-   PASS();
 
    TEST("close range -> reduced speed");
    testbot.pBotEnemy = pEnemy;
@@ -2368,7 +2362,6 @@ static int test_bot_shoot_at_enemy(void)
    testbot.pBotEnemy = pEnemy;
    testbot.f_reaction_target_time = 0;
    testbot.f_shoot_time = 0;
-   testbot.b_combat_longjump = FALSE;
    // Make target visible for the initial check but not for the fire check
    // Use a trace that always shows hit (not visible)
    mock_trace_line_fn = trace_nohit;
@@ -3319,7 +3312,6 @@ static int test_bot_point_gun_negative_pitch(void)
    pBotEdict->v.v_angle = Vector(10, 0, 0); // current pitch is positive
    // deviation.x = idealpitch - v_angle.x = -30 - 10 = -40 (wrapped)
    pBotEdict->v.pitch_speed = -5.0; // start with negative
-   testbot.b_combat_longjump = FALSE;
    testbot.pBotEnemy = NULL;
    testbot.curr_waypoint_index = -1;
    testbot.pBotPickupItem = NULL;
@@ -3727,7 +3719,6 @@ static int test_bot_shoot_at_enemy_feet_player_hit(void)
    testbot.pBotEnemy = pEnemy;
    testbot.f_reaction_target_time = 0;
    testbot.f_shoot_time = 0;
-   testbot.b_combat_longjump = FALSE;
 
    // Find RPG weapon index for fire-at-feet
    int rpg_idx = -1;
@@ -3793,7 +3784,6 @@ static int test_bot_shoot_at_enemy_angle_wrap(void)
    testbot.pBotEnemy = pEnemy;
    testbot.f_reaction_target_time = 0;
    testbot.f_shoot_time = 0;
-   testbot.b_combat_longjump = FALSE;
 
    TEST("enemy angle > 180 triggers wrapping (lines 1811-1815)");
    // Place enemy so UTIL_VecToAngles returns angles > 180
@@ -3819,7 +3809,6 @@ static int test_bot_shoot_at_enemy_not_visible_reset(void)
    testbot.pBotEnemy = pEnemy;
    testbot.f_reaction_target_time = 0;
    testbot.f_shoot_time = 0;
-   testbot.b_combat_longjump = FALSE;
 
    TEST("visible for main check, not visible for fire check -> reset reaction");
    // Use a trace that starts visible (for FVisibleEnemy at line 1800) then
@@ -4730,7 +4719,6 @@ static int test_shoot_at_enemy_head_aim(void)
    testbot.pBotEnemy = pEnemy;
    testbot.f_reaction_target_time = 0;
    testbot.f_shoot_time = 0;
-   testbot.b_combat_longjump = FALSE;
 
    // Find RPG weapon index (WEAPON_FIRE_AT_FEET)
    int rpg_idx = -1;
@@ -4797,7 +4785,6 @@ static int test_shoot_at_enemy_fire_not_visible(void)
    testbot.pBotEnemy = pEnemy;
    testbot.f_reaction_target_time = 0;
    testbot.f_shoot_time = 0; // <= gpGlobals->time, so enters fire section
-   testbot.b_combat_longjump = FALSE;
    testbot.current_weapon_index = -1; // no fire-at-feet weapon
 
    TEST("fire time reached, visibility check at line 1846 fails -> reset reaction (line 1867)");
@@ -4860,7 +4847,6 @@ static int test_bot_point_gun_no_enemy(void)
    mock_trace_line_fn = trace_nohit;
 
    TEST("no enemy -> slow aim speed path (line 52 return FALSE)");
-   testbot.b_combat_longjump = FALSE;
    testbot.pBotEnemy = NULL;
    testbot.curr_waypoint_index = -1;
    testbot.pBotPickupItem = NULL;
@@ -4967,7 +4953,8 @@ static int test_bot_point_gun_aim_smoothing(void)
          exp_yaw -= exp_pitch / (1 + turn_skill);
 
       // Run through BotPointGun
-      testbot.b_combat_longjump = cases[i].combat_lj;
+      testbot.jump_state = cases[i].combat_lj ? JUMP_RUN_UP : JUMP_NONE;
+      testbot.jump_link.src = JUMP_DODGE;
       testbot.pBotEnemy = cases[i].enemy;
       testbot.curr_waypoint_index = cases[i].waypoint_idx;
       testbot.pBotPickupItem = NULL;

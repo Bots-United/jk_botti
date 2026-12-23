@@ -58,6 +58,12 @@ extern int submod_id;
 #define GAUSS_FLEE_PITCH       2.0f
 #define GAUSS_COMBAT_MIN_JUMP  250.0f
 
+#define COMBAT_LONGJUMP_DIRECTIONS  8
+#define COMBAT_LONGJUMP_MIN_JUMP    200.0f
+#define COMBAT_LONGJUMP_LENGTH      430.0f
+#define COMBAT_LONGJUMP_MIN_RATING  0.4f
+#define MAX_JUMP_PLACES             16
+
 typedef struct
 {
    Vector absmin, absmax;
@@ -823,22 +829,26 @@ static void BotGaussCombatRunUp(bot_t &pBot)
 }
 
 
+static void BotStartCombatJump(bot_t &pBot, int type, const Vector &v_dir, float charge)
+{
+   pBot.jump_link.src = pBot.jump_link.dst = type;
+   pBot.jump_link.v_launch = pBot.pEdict->v.origin;
+   pBot.jump_link.f_charge = charge;
+   pBot.v_combat_jump_dir = v_dir;
+   pBot.jump_state = JUMP_RUN_UP;
+   pBot.f_jump_state_time = gpGlobals->time;
+   pBot.f_gauss_charge_start = 0;
+}
+
+
 // Get away from enemy when losing, or closer to enemy that is far away.
-// Returns TRUE when bot is getting ready for the jump and cannot shoot.
-qboolean BotCombatGaussJump(bot_t &pBot)
+static qboolean BotStartCombatGaussJump(bot_t &pBot)
 {
    const bot_skill_settings_t &skill = skill_settings[pBot.bot_skill];
    edict_t *pEdict = pBot.pEdict;
    int type;
 
-   if (pBot.jump_state != JUMP_NONE)
-      return pBot.jump_state == JUMP_RUN_UP && pBot.jump_link.src < 0;
-
-   if (pBot.f_combat_gaussjump_time > gpGlobals->time || pBot.f_secondary_charging > 0.0f || pBot.f_primary_charging > 0.0f ||
-       pBot.b_in_water || pBot.b_on_ladder || !pBot.b_on_ground)
-      return FALSE;
-
-   if (!BotCanGaussJump(pBot, GAUSS_FLEE_CHARGE))
+   if (pBot.f_combat_gaussjump_time > gpGlobals->time || !BotCanGaussJump(pBot, GAUSS_FLEE_CHARGE))
       return FALSE;
 
    float distance = (pBot.pBotEnemy->v.origin - pEdict->v.origin).Length();
@@ -870,15 +880,213 @@ qboolean BotCombatGaussJump(bot_t &pBot)
        (pBot.jump_link.v_land - pEdict->v.origin).Make2D().Length() < GAUSS_COMBAT_MIN_JUMP)
       return FALSE;
 
-   pBot.jump_link.src = pBot.jump_link.dst = type;
-   pBot.jump_link.v_launch = pEdict->v.origin;
-   pBot.jump_link.f_charge = charge;
-   pBot.v_combat_jump_dir = v_dir;
-   pBot.jump_state = JUMP_RUN_UP;
-   pBot.f_jump_state_time = gpGlobals->time;
-   pBot.f_gauss_charge_start = 0;
+   BotStartCombatJump(pBot, type, v_dir, charge);
 
    return TRUE;
+}
+
+
+typedef struct
+{
+   Vector v_items[MAX_JUMP_PLACES];
+   Vector v_explosives[MAX_JUMP_PLACES];
+   int num_items;
+   int num_explosives;
+} jump_places_t;
+
+
+static qboolean BotWantsItemInCombat(bot_t &pBot, edict_t *pItem)
+{
+   const char *name = STRING(pItem->v.classname);
+
+   if (pItem->v.effects & EF_NODRAW)
+      return FALSE;
+
+   if (strcmp(name, "item_healthkit") == 0)
+      return pBot.pEdict->v.health < 80.0f;
+
+   if (strcmp(name, "item_battery") == 0)
+      return pBot.pEdict->v.armorvalue < 60.0f;
+
+   if (strncmp(name, "weapon_", 7) == 0)
+      for (int i = 0; weapon_select[i].iId; i++)
+         if (strcmp(name, weapon_select[i].weapon_name) == 0)
+            return !BotIsCarryingWeapon(pBot, weapon_select[i].iId) && !weapon_select[i].avoid_this_gun;
+
+   return FALSE;
+}
+
+
+static void BotFindJumpPlaces(bot_t &pBot, jump_places_t &places)
+{
+   edict_t *pent = NULL;
+
+   places.num_items = places.num_explosives = 0;
+
+   while ((pent = UTIL_FindEntityInSphere(pent, pBot.pEdict->v.origin, COMBAT_LONGJUMP_LENGTH + 200.0f)) != NULL)
+   {
+      if (FIsClassname("monster_satchel", pent) || FIsClassname("monster_tripmine", pent) || FIsClassname("grenade", pent))
+      {
+         if (places.num_explosives < MAX_JUMP_PLACES)
+            places.v_explosives[places.num_explosives++] = pent->v.origin;
+      }
+      else if (places.num_items < MAX_JUMP_PLACES && BotWantsItemInCombat(pBot, pent))
+         places.v_items[places.num_items++] = pent->v.origin;
+   }
+}
+
+
+static qboolean JumpIsNear(const Vector *v_places, int count, const Vector &v_origin, float distance)
+{
+   for (int i = 0; i < count; i++)
+      if ((v_places[i] - v_origin).Length() < distance)
+         return TRUE;
+
+   return FALSE;
+}
+
+
+// How good is it to be at v_land after the jump, about 1.0 for a good one.
+static float BotRateCombatLongjump(bot_t &pBot, int type, const Vector &v_land, float distance)
+{
+   const Vector &v_enemy = pBot.pBotEnemy->v.origin;
+   Vector v_jump = (v_land - pBot.pEdict->v.origin).Make2D().Normalize();
+   Vector v_to_enemy = (v_enemy - pBot.pEdict->v.origin).Make2D().Normalize();
+   float new_distance = (v_enemy - v_land).Length();
+   float side = fabs(v_jump.x * v_to_enemy.y - v_jump.y * v_to_enemy.x);
+
+   if (type == JUMP_FLEE)
+   {
+      TraceResult tr;
+      UTIL_TraceLine(v_enemy + pBot.pBotEnemy->v.view_ofs, v_land, ignore_monsters, pBot.pBotEnemy, &tr);
+
+      return (new_distance - distance) / COMBAT_LONGJUMP_LENGTH + 0.3f * side + (tr.flFraction < 1.0f ? 1.0f : 0.0f);
+   }
+
+   // too close to aim
+   if (new_distance < 80.0f)
+      return 0.0f;
+
+   if (type == JUMP_ATTACK)
+      return (distance - new_distance) / COMBAT_LONGJUMP_LENGTH + 0.3f * side;
+
+   float wanted_distance = MIN(pBot.current_opt_distance, distance);
+
+   return side - fabs(new_distance - wanted_distance) / 800.0f;
+}
+
+
+// Long jump is fast and hard to hit. Better bots know where to jump and see more uses for it.
+static qboolean BotStartCombatLongjump(bot_t &pBot)
+{
+   const bot_skill_settings_t &skill = skill_settings[pBot.bot_skill];
+   edict_t *pEdict = pBot.pEdict;
+   const qboolean is_tactical = pBot.bot_skill <= SKILL2 - 1;
+
+   if (!pBot.b_longjump || !skill.can_longjump || pBot.f_combat_longjump > gpGlobals->time || pBot.f_reaction_target_time > gpGlobals->time ||
+       pEdict->v.velocity.Make2D().Length() < 50.0f || !FBitSet(pBot.pBotEnemy->v.flags, FL_CLIENT))
+      return FALSE;
+
+   // no fixed rhythm
+   pBot.f_combat_longjump = gpGlobals->time + RANDOM_FLOAT2(0.3f, 1.5f);
+
+   if (RANDOM_LONG2(1, 100) > skill.random_longjump_frequency)
+      return FALSE;
+
+   Vector v_enemy = pBot.pBotEnemy->v.origin - pEdict->v.origin;
+   float distance = v_enemy.Length();
+   int type = JUMP_DODGE;
+
+   if (pBot.b_low_health || (pEdict->v.health < 50.0f && pBot.f_last_time_attacked > gpGlobals->time - 2.0f))
+      type = JUMP_FLEE;
+   else if (is_tactical && pBot.current_opt_distance < 300.0f && distance > pBot.current_opt_distance + 200.0f)
+      type = JUMP_ATTACK;
+
+   jump_places_t places;
+   BotFindJumpPlaces(pBot, places);
+
+   float yaw = UTIL_VecToAngles(v_enemy).y + RANDOM_FLOAT2(-20.0f, 20.0f);
+   float best_rating = COMBAT_LONGJUMP_MIN_RATING;
+   Vector v_best_dir(0, 0, 0);
+
+   for (int i = 0; i < COMBAT_LONGJUMP_DIRECTIONS; i++)
+   {
+      Vector v_dir = UTIL_AnglesToForward(Vector(0, UTIL_WrapAngle(yaw + i * 360.0f / COMBAT_LONGJUMP_DIRECTIONS), 0));
+      Vector v_land;
+
+      if (!JumpFindLanding(pEdict->v.origin + Vector(0, 0, 1), v_dir * LONGJUMP_SPEED + Vector(0, 0, LONGJUMP_UP_SPEED), pEdict, v_land) ||
+          (v_land - pEdict->v.origin).Make2D().Length() < COMBAT_LONGJUMP_MIN_JUMP ||
+          JumpIsNear(places.v_explosives, places.num_explosives, v_land, 200.0f))
+         continue;
+
+      // less skilled do not always see the best direction
+      float rating = BotRateCombatLongjump(pBot, type, v_land, distance) + RANDOM_FLOAT2(0.0f, 0.1f + 0.4f * pBot.bot_skill);
+
+      if (is_tactical && JumpIsNear(places.v_items, places.num_items, v_land, 80.0f))
+         rating += 0.7f;
+
+      if (rating > best_rating)
+      {
+         best_rating = rating;
+         v_best_dir = v_dir;
+      }
+   }
+
+   if (v_best_dir.is_zero_vector())
+      return FALSE;
+
+   BotStartCombatJump(pBot, type, v_best_dir, 0.0f);
+
+   return TRUE;
+}
+
+
+// Turn to the direction of the jump. Bot can turn back to enemy in the air.
+static void BotCombatLongjumpRunUp(bot_t &pBot)
+{
+   edict_t *pEdict = pBot.pEdict;
+   const Vector &v_dir = pBot.v_combat_jump_dir;
+   Vector v_land;
+
+   if (pBot.f_jump_state_time + 0.6f < gpGlobals->time)
+   {
+      BotTrace(pBot, "combatjump: cancel");
+      BotStopJump(pBot);
+      return;
+   }
+
+   pBot.v_jump_move = v_dir * pBot.f_max_speed;
+   BotJumpLookAt(pBot, pEdict->v.origin + v_dir * 100.0f, 0.0f);
+
+   if (fabs(UTIL_WrapAngle(pEdict->v.ideal_yaw - pEdict->v.v_angle.y)) > 12.0f || fabs(pEdict->v.v_angle.x) > 25.0f ||
+       pEdict->v.velocity.Make2D().Length() <= 55.0f || !pBot.b_on_ground || pBot.b_ducking)
+      return;
+
+   Vector v_velocity = UTIL_AnglesToForward(pEdict->v.v_angle) * LONGJUMP_SPEED;
+   v_velocity.z = LONGJUMP_UP_SPEED;
+
+   if (!JumpFindLanding(pEdict->v.origin + Vector(0, 0, 1), v_velocity, pEdict, v_land))
+      return;
+
+   BotTrace(pBot, "combatjump: %s", (pBot.jump_link.src == JUMP_FLEE) ? "flee" : (pBot.jump_link.src == JUMP_ATTACK) ? "attack" : "dodge");
+
+   pBot.f_combat_longjump = gpGlobals->time + 0.8f + RANDOM_FLOAT2(0.0f, 2.0f + pBot.bot_skill);
+   pBot.b_longjump_do_jump = TRUE;
+   BotJumpTakeOff(pBot, JUMP_MAX_FLIGHT_TIME);
+}
+
+
+// Use jumps against enemy. Returns TRUE when bot is getting ready for a jump and cannot shoot.
+qboolean BotCombatJump(bot_t &pBot)
+{
+   if (pBot.jump_state != JUMP_NONE)
+      return BotIsTurningForCombatJump(pBot);
+
+   if (pBot.f_secondary_charging > 0.0f || pBot.f_primary_charging > 0.0f ||
+       pBot.b_in_water || pBot.b_on_ladder || !pBot.b_on_ground || pBot.b_ducking)
+      return FALSE;
+
+   return BotStartCombatGaussJump(pBot) || BotStartCombatLongjump(pBot);
 }
 
 
@@ -887,6 +1095,12 @@ static void BotJumpRunUp(bot_t &pBot)
 {
    edict_t *pEdict = pBot.pEdict;
    const jump_link_t &link = pBot.jump_link;
+
+   if (link.src < 0 && link.f_charge <= 0.0f)
+   {
+      BotCombatLongjumpRunUp(pBot);
+      return;
+   }
 
    if (link.src < 0)
    {
@@ -1036,7 +1250,7 @@ qboolean BotFollowJumpLink(bot_t &pBot, qboolean did_shoot)
       if (link.src >= 0)
          BotJumpLookAt(pBot, waypoints[link.dst].origin, 0.0f);
       else
-         BotJumpLookAt(pBot, link.v_launch + pBot.v_combat_jump_dir * (link.src == JUMP_ATTACK ? 2000.0f : -500.0f), 0.0f);
+         BotJumpLookAt(pBot, pBot.v_bot_see_enemy_origin, 0.0f);
    }
 
    return pBot.jump_state != JUMP_NONE;

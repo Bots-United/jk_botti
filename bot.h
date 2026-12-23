@@ -153,6 +153,7 @@ typedef struct
 // jump_link_t.src for jumps in combat, no waypoints
 #define JUMP_ATTACK  -1
 #define JUMP_FLEE    -2
+#define JUMP_DODGE   -3
 
 typedef struct
 {
@@ -282,8 +283,7 @@ typedef struct
    int prev_random_type;
 
    qboolean b_longjump;
-   float f_combat_longjump;
-   qboolean b_combat_longjump;
+   float f_combat_longjump;          // next time to consider longjump in combat
    float f_longjump_time;
    qboolean b_longjump_do_jump;
 

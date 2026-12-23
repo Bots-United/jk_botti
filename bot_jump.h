@@ -33,6 +33,12 @@ int BotJumpSelectRoute(bot_t &pBot, int next_waypoint);
 qboolean BotFollowJumpLink(bot_t &pBot, qboolean did_shoot);
 void BotStopJump(bot_t &pBot);
 
-qboolean BotCombatGaussJump(bot_t &pBot);
+qboolean BotCombatJump(bot_t &pBot);
+
+// Bot looks to the direction of the jump and not at enemy.
+inline qboolean BotIsTurningForCombatJump(const bot_t &pBot)
+{
+   return pBot.jump_state == JUMP_RUN_UP && pBot.jump_link.src < 0;
+}
 
 #endif // BOT_JUMP_H

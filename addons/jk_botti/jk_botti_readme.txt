@@ -607,7 +607,8 @@ List of available settings:
       Value: 0-100
       
  - random_longjump_frequency
-      How often out of 100 times the bot will do random longjump.
+      How often out of 100 times the bot will use longjump in combat, to dodge,
+      to escape or to get closer to enemy. Skill levels 1 and 2 use it better.
       Value: 0-100
  
  - route_longjump_frequency

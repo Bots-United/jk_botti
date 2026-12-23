@@ -129,6 +129,7 @@ static bot_t &setup_platforms(float gap, float height)
 
    weapon_defs[VALVE_WEAPON_GAUSS].iAmmo1 = GAUSS_AMMO_INDEX;
    submod_id = SUBMOD_HLDM;
+   InitWeaponSelect(submod_id);
    gauss_start = gauss_released_charge = 0;
    gauss_ammo = 0;
 
@@ -883,19 +884,21 @@ static bot_t &setup_combat(float enemy_distance, float health)
    bot.pBotEnemy = mock_alloc_edict();
    bot.pEdict->v.origin = Vector(0, 0, 36);
    bot.pEdict->v.health = health;
-   bot.pBotEnemy->v.origin = Vector(enemy_distance, 0, 36);
+   bot.pBotEnemy->v.origin = bot.v_bot_see_enemy_origin = Vector(enemy_distance, 0, 36);
+   bot.pBotEnemy->v.flags = FL_CLIENT;
+   bot.b_longjump = FALSE;
 
    return bot;
 }
 
 static int test_gauss_attack(void)
 {
-   TEST("BotCombatGaussJump: jumps towards far away enemy");
+   TEST("BotCombatJump: jumps towards far away enemy");
    bot_t &bot = setup_combat(1200, 100);
 
-   ASSERT_TRUE(BotCombatGaussJump(bot));
+   ASSERT_TRUE(BotCombatJump(bot));
    ASSERT_INT(bot.jump_link.src, JUMP_ATTACK);
-   ASSERT_TRUE(BotCombatGaussJump(bot));
+   ASSERT_TRUE(BotCombatJump(bot));
 
    // enemy is not seen when looking backwards
    bot.pBotEnemy = NULL;
@@ -911,10 +914,10 @@ static int test_gauss_attack(void)
 
 static int test_gauss_flee(void)
 {
-   TEST("BotCombatGaussJump: escapes when health is low");
+   TEST("BotCombatJump: escapes when health is low");
    bot_t &bot = setup_combat(200, 15);
 
-   ASSERT_TRUE(BotCombatGaussJump(bot));
+   ASSERT_TRUE(BotCombatJump(bot));
    ASSERT_INT(bot.jump_link.src, JUMP_FLEE);
    run_jump(bot, 4);
    ASSERT_INT(bot.jump_state, JUMP_NONE);
@@ -927,34 +930,34 @@ static int test_gauss_flee(void)
 
 static int test_gauss_combat_conditions(void)
 {
-   TEST("BotCombatGaussJump: not used when there is no need or room");
+   TEST("BotCombatJump: not used when there is no need or room");
 
-   ASSERT_FALSE(BotCombatGaussJump(setup_combat(800, 100)));   // near enough
-   ASSERT_FALSE(BotCombatGaussJump(setup_combat(600, 15)));    // enemy is not close
+   ASSERT_FALSE(BotCombatJump(setup_combat(800, 100)));   // near enough
+   ASSERT_FALSE(BotCombatJump(setup_combat(600, 15)));    // enemy is not close
 
    bot_t &bot = setup_combat(1200, 100);
    bot.f_combat_gaussjump_time = gpGlobals->time + 1;
-   ASSERT_FALSE(BotCombatGaussJump(bot));
+   ASSERT_FALSE(BotCombatJump(bot));
 
    setup_combat(1200, 100);
    bot.m_rgAmmo[GAUSS_AMMO_INDEX] = 3;
-   ASSERT_FALSE(BotCombatGaussJump(bot));
+   ASSERT_FALSE(BotCombatJump(bot));
 
    setup_combat(1200, 100);
    skill_settings[0].attack_taujump_frequency = 0;
-   ASSERT_FALSE(BotCombatGaussJump(bot));
+   ASSERT_FALSE(BotCombatJump(bot));
 
    setup_combat(200, 15);
    skill_settings[0].flee_taujump_frequency = 0;
-   ASSERT_FALSE(BotCombatGaussJump(bot));
+   ASSERT_FALSE(BotCombatJump(bot));
 
    setup_combat(200, 15);  // wall behind
    add_box(-120, -300, 0, -100, 300, 300);
-   ASSERT_FALSE(BotCombatGaussJump(bot));
+   ASSERT_FALSE(BotCombatJump(bot));
 
    setup_combat(200, 15);  // pit behind
    boxes[0].mins[0] = -300;
-   ASSERT_FALSE(BotCombatGaussJump(bot));
+   ASSERT_FALSE(BotCombatJump(bot));
 
    PASS();
    return 0;
@@ -962,9 +965,9 @@ static int test_gauss_combat_conditions(void)
 
 static int test_gauss_combat_gives_up(void)
 {
-   TEST("BotCombatGaussJump: stops at edge and gives up");
+   TEST("BotCombatJump: stops at edge and gives up");
    bot_t &bot = setup_combat(1200, 100);
-   ASSERT_TRUE(BotCombatGaussJump(bot));
+   ASSERT_TRUE(BotCombatJump(bot));
    boxes[0].maxs[0] = 100;
 
    run_jump(bot, 3);
@@ -1000,6 +1003,252 @@ static int test_find_landing(void)
    mock_point_contents_fn = water_on_right;
    boxes[1].mins[0] = 1000;
    ASSERT_FALSE(JumpFindLanding(v_start, Vector(500, 0, 268), bot.pEdict, v_land));
+
+   PASS();
+   return 0;
+}
+
+// ============================================================
+// Long jump in combat
+// ============================================================
+
+static bot_t &setup_combat_longjump(float enemy_distance, float health)
+{
+   bot_t &bot = setup_combat(enemy_distance, health);
+
+   bot.pEdict->v.weapons = 0;
+   bot.pEdict->v.velocity = Vector(0, 100, 0);
+   bot.b_longjump = TRUE;
+   bot.b_low_health = health < 30;
+   bot.current_opt_distance = 500;
+   bot.pBotEnemy->v.view_ofs = Vector(0, 0, 28);
+   for (int i = 0; i < 5; i++)
+      skill_settings[i].random_longjump_frequency = 100;
+
+   return bot;
+}
+
+static int test_longjump_dodge(void)
+{
+   TEST("BotCombatJump: long jump to side and turns back in air");
+   bot_t &bot = setup_combat_longjump(500, 100);
+
+   ASSERT_TRUE(BotCombatJump(bot));
+   ASSERT_TRUE(BotIsTurningForCombatJump(bot));
+   ASSERT_INT(bot.jump_link.src, JUMP_DODGE);
+   ASSERT_TRUE(fabs(bot.v_combat_jump_dir.y) > 0.6f);
+   float direction = bot.v_combat_jump_dir.y;
+
+   while (bot.jump_state == JUMP_RUN_UP)
+      run_jump(bot, 0.02f);
+   ASSERT_INT(bot.jump_state, JUMP_FLYING);
+   ASSERT_FALSE(BotIsTurningForCombatJump(bot));
+   ASSERT_TRUE(bot.f_longjump_time > gpGlobals->time);
+   ASSERT_TRUE(bot.f_combat_longjump > gpGlobals->time + 0.5f);
+
+   run_jump(bot, 0.4f);
+   ASSERT_INT(bot.jump_state, JUMP_FLYING);
+   Vector v_enemy = bot.pBotEnemy->v.origin - bot.pEdict->v.origin;
+   ASSERT_TRUE(fabs(UTIL_WrapAngle(UTIL_VecToAngles(v_enemy).y - bot.pEdict->v.v_angle.y)) < 5.0f);
+
+   run_jump(bot, 2);
+   ASSERT_INT(bot.jump_state, JUMP_NONE);
+   ASSERT_FLOAT(bot.f_longjump_time, 0);
+   ASSERT_TRUE(bot.pEdict->v.origin.Make2D().Length() > 350);
+   ASSERT_TRUE(bot.pEdict->v.origin.y * direction > 0);
+
+   PASS();
+   return 0;
+}
+
+static int test_longjump_clear_side(void)
+{
+   TEST("BotCombatJump: does not jump to wall, pit or explosives");
+
+   for (int i = 0; i < 20; i++)
+   {
+      bot_t &bot = setup_combat_longjump(500, 100);
+      add_box(-1000, 100, 0, 1000, 120, 300);
+      ASSERT_TRUE(BotCombatJump(bot));
+      ASSERT_TRUE(bot.v_combat_jump_dir.y < 0);
+
+      setup_combat_longjump(500, 100);
+      boxes[0].mins[1] = -150;
+      ASSERT_TRUE(BotCombatJump(bot));
+      ASSERT_TRUE(bot.v_combat_jump_dir.y > 0);
+
+      const char *explosives[] = { "monster_satchel", "monster_tripmine", "grenade" };
+      setup_combat_longjump(500, 100);
+      edict_t *mine = mock_alloc_edict();
+      mock_set_classname(mine, explosives[i % 3]);
+      mine->v.origin = Vector(0, 400, 10);
+      ASSERT_TRUE(BotCombatJump(bot));
+      ASSERT_TRUE(bot.v_combat_jump_dir.y < 0.5f);
+   }
+
+   PASS();
+   return 0;
+}
+
+static int test_longjump_flee(void)
+{
+   TEST("BotCombatJump: long jump to cover when losing");
+
+   for (int i = 0; i < 20; i++)
+   {
+      bot_t &bot = setup_combat_longjump(300, 20);
+      add_box(150, 60, 0, 170, 1500, 300);
+      ASSERT_TRUE(BotCombatJump(bot));
+      ASSERT_INT(bot.jump_link.src, JUMP_FLEE);
+      ASSERT_TRUE(bot.v_combat_jump_dir.y > 0 && bot.v_combat_jump_dir.x < 0.5f);
+
+      // health is not low yet
+      setup_combat_longjump(300, 45);
+      bot.f_last_time_attacked = gpGlobals->time - 1;
+      ASSERT_TRUE(BotCombatJump(bot));
+      ASSERT_INT(bot.jump_link.src, JUMP_FLEE);
+      ASSERT_TRUE(bot.v_combat_jump_dir.x < 0.1f);
+   }
+
+   PASS();
+   return 0;
+}
+
+static int test_longjump_attack(void)
+{
+   TEST("BotCombatJump: long jump closer with short range weapon");
+   bot_t &bot = setup_combat_longjump(900, 100);
+   bot.current_opt_distance = 100;
+
+   ASSERT_TRUE(BotCombatJump(bot));
+   ASSERT_INT(bot.jump_link.src, JUMP_ATTACK);
+   ASSERT_TRUE(bot.v_combat_jump_dir.x > 0.6f);
+
+   // too difficult for less skilled
+   setup_combat_longjump(900, 100);
+   bot.current_opt_distance = 100;
+   bot.bot_skill = 2;
+   ASSERT_TRUE(BotCombatJump(bot));
+   ASSERT_INT(bot.jump_link.src, JUMP_DODGE);
+
+   PASS();
+   return 0;
+}
+
+static int test_longjump_items(void)
+{
+   TEST("BotCombatJump: long jump to side with useful item");
+
+   for (int i = 0; i < 20; i++)
+   {
+      bot_t &bot = setup_combat_longjump(500, 70);
+      bot.pEdict->v.armorvalue = 50;
+
+      // all directions towards positive y
+      const char *items[] = { "item_healthkit", "item_battery", "weapon_rpg" };
+      edict_t *item[3];
+      for (int k = 0; k < 3; k++)
+      {
+         float yaw = deg2rad(45.0f * (k + 1));
+         item[k] = mock_alloc_edict();
+         mock_set_classname(item[k], items[k]);
+         item[k]->v.origin = Vector(420 * cosf(yaw), 420 * sinf(yaw), 10);
+      }
+
+      bot_t &b = bot;
+      ASSERT_TRUE(BotWantsItemInCombat(b, item[0]));
+      ASSERT_TRUE(BotWantsItemInCombat(b, item[1]));
+      ASSERT_TRUE(BotWantsItemInCombat(b, item[2]));
+
+      ASSERT_TRUE(BotCombatJump(bot));
+
+      jump_places_t places;
+      BotFindJumpPlaces(bot, places);
+      ASSERT_INT(places.num_items, 3);
+
+      // not needed or taken
+      bot.pEdict->v.health = 100;
+      bot.pEdict->v.armorvalue = 100;
+      bot.pEdict->v.weapons |= 1 << VALVE_WEAPON_RPG;
+      BotFindJumpPlaces(bot, places);
+      ASSERT_INT(places.num_items, 0);
+      bot.pEdict->v.health = 50;
+      item[0]->v.effects = EF_NODRAW;
+      BotFindJumpPlaces(bot, places);
+      ASSERT_INT(places.num_items, 0);
+      mock_set_classname(item[0], "func_wall");
+      item[0]->v.effects = 0;
+      ASSERT_FALSE(BotWantsItemInCombat(bot, item[0]));
+   }
+
+   PASS();
+   return 0;
+}
+
+static int test_longjump_conditions(void)
+{
+   TEST("BotCombatJump: no long jump without module, skill or room");
+
+   bot_t &bot = setup_combat_longjump(500, 100);
+   bot.b_longjump = FALSE;
+   ASSERT_FALSE(BotCombatJump(bot));
+
+   setup_combat_longjump(500, 100);
+   skill_settings[0].can_longjump = FALSE;
+   ASSERT_FALSE(BotCombatJump(bot));
+
+   setup_combat_longjump(500, 100);
+   skill_settings[0].random_longjump_frequency = 0;
+   ASSERT_FALSE(BotCombatJump(bot));
+   ASSERT_TRUE(bot.f_combat_longjump > gpGlobals->time);
+
+   setup_combat_longjump(500, 100);
+   bot.pEdict->v.velocity = Vector(0, 0, 0);
+   ASSERT_FALSE(BotCombatJump(bot));
+
+   setup_combat_longjump(500, 100);
+   bot.pBotEnemy->v.flags = FL_MONSTER;
+   ASSERT_FALSE(BotCombatJump(bot));
+
+   setup_combat_longjump(500, 100);
+   bot.f_secondary_charging = gpGlobals->time + 1;
+   ASSERT_FALSE(BotCombatJump(bot));
+
+   setup_combat_longjump(500, 100);
+   bot.b_on_ground = FALSE;
+   ASSERT_FALSE(BotCombatJump(bot));
+
+   setup_combat_longjump(500, 100);
+   boxes[0].mins[0] = boxes[0].mins[1] = -100;
+   boxes[0].maxs[0] = boxes[0].maxs[1] = 100;
+   ASSERT_FALSE(BotCombatJump(bot));
+
+   PASS();
+   return 0;
+}
+
+static int test_longjump_cancel(void)
+{
+   TEST("BotCombatJump: gives up when it takes too long");
+   bot_t &bot = setup_combat_longjump(500, 100);
+   ASSERT_TRUE(BotCombatJump(bot));
+
+   bot.b_ducking = TRUE;
+   run_jump(bot, 1);
+   ASSERT_INT(bot.jump_state, JUMP_NONE);
+   ASSERT_INT(bot.curr_waypoint_index, 0);
+   bot.b_ducking = FALSE;
+
+   // place got blocked while turning
+   setup_combat_longjump(500, 100);
+   ASSERT_TRUE(BotCombatJump(bot));
+   boxes[0].mins[0] = boxes[0].mins[1] = -200;
+   boxes[0].maxs[0] = boxes[0].maxs[1] = 200;
+   while (bot.jump_state == JUMP_RUN_UP)
+   {
+      run_jump(bot, 0.02f);
+      ASSERT_FALSE(bot.b_longjump_do_jump);
+   }
 
    PASS();
    return 0;
@@ -1046,6 +1295,14 @@ int main(void)
    fail |= test_gauss_combat_conditions();
    fail |= test_gauss_combat_gives_up();
    fail |= test_find_landing();
+
+   fail |= test_longjump_dodge();
+   fail |= test_longjump_clear_side();
+   fail |= test_longjump_flee();
+   fail |= test_longjump_attack();
+   fail |= test_longjump_items();
+   fail |= test_longjump_conditions();
+   fail |= test_longjump_cancel();
 
    printf("\n%d/%d tests passed\n", tests_passed, tests_run);
    return fail;
