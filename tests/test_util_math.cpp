@@ -824,10 +824,10 @@ int main(void)
    fail |= test_fatan2_dispatch();
 
    printf("\n%d/%d tests passed.\n", tests_passed, tests_run);
-   if (tests_passed == tests_run)
+   if (!fail && tests_passed == tests_run)
       printf("All tests passed.\n");
    else
       printf("SOME TESTS FAILED!\n");
 
-   return (tests_passed == tests_run) ? 0 : 1;
+   return (fail || tests_passed != tests_run) ? 1 : 0;
 }

@@ -1907,15 +1907,11 @@ static int test_CollectMapSpawnItems(void)
    // Ground trace: hits immediately (on ground)
    // Standing trace: blocked (no room to stand)
    {
-      static int trace_call_num;
-      trace_call_num = 0;
-
       mock_trace_hull_fn = [](const float *v1, const float *v2,
                               int fNoMonsters, int hullNumber,
                               edict_t *pentToSkip, TraceResult *ptr)
       {
          memset(ptr, 0, sizeof(*ptr));
-         trace_call_num++;
 
          if (hullNumber == head_hull && v2[2] < v1[2] - 100.0f)
          {

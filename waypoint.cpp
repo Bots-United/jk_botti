@@ -490,7 +490,6 @@ void CollectMapSpawnItems(edict_t *pSpawn)
    Vector SpawnOrigin;
    int itemflag = 0;
    static Vector CheckOffset;
-   static int wall_count, wall_updated;
    static BOOL offset_set = FALSE;
    static const Vector offsets[8] = { Vector(60, 0, 0), Vector(0, 60, 0), Vector(-60, 0, 0), Vector(0, -60, 0), Vector(42, 42, 0), Vector(42, -42, 0), Vector(-42, 42, 0), Vector(-42, -42, 0) };
 
@@ -523,9 +522,6 @@ void CollectMapSpawnItems(edict_t *pSpawn)
          }
          else
          {
-            wall_count = 0;
-            wall_updated = 0;
-
             // check if there is room around charger
             for(int i = 0; i < 8; i++)
             {
@@ -534,8 +530,6 @@ void CollectMapSpawnItems(edict_t *pSpawn)
                CollectMapSpawnItems(pSpawn);
                offset_set = FALSE;
             }
-
-            //UTIL_ConsolePrintf("Total %d waypoints add around %s and %d waypoints updated with new flags\n", wall_count, classname, wall_updated);
 
             return;
          }
@@ -553,7 +547,6 @@ void CollectMapSpawnItems(edict_t *pSpawn)
       spawnpoints[dup].flags |= flags;
       spawnpoints[dup].itemflags |= itemflag;
 
-      wall_updated++;
       return;
    }
 
@@ -562,8 +555,6 @@ void CollectMapSpawnItems(edict_t *pSpawn)
    spawnpoints[num_spawnpoints].flags = flags | W_FL_SPAWNADD;
    spawnpoints[num_spawnpoints].itemflags = itemflag;
    num_spawnpoints++;
-
-   wall_count++;
 }
 
 

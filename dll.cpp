@@ -860,7 +860,6 @@ static void StartFrameManageBotCount(void)
 static FORCE_STACK_ALIGN void StartFrame( void )
 {
    double begin_time;
-   int count;
 
    if (!gpGlobals->deathmatch)
       RETURN_META (MRES_IGNORED);
@@ -903,10 +902,8 @@ static FORCE_STACK_ALIGN void StartFrame( void )
    //    keep going for 10ms (hlds sleeps 10ms after every frame on win32, thus 10ms+10ms = 20ms -> 50fps
    if(WaypointSlowFloydsState() != -1)
    {
-      count=0;
       while(begin_time + 0.010 >= UTIL_GetSecs())
       {
-         count++;
          if(WaypointSlowFloyds() == -1)
             break;
       }
