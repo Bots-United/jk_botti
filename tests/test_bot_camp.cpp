@@ -255,6 +255,8 @@ static int test_goal_conditions(void)
    bot.current_weapon.iClip = 3;
    ASSERT_TRUE(BotFindCampGoal(bot));
 
+   bot.weapon_skill = 4;
+   ASSERT_TRUE(BotFindCampGoal(bot));
    bot.weapon_skill = 5;
    ASSERT_FALSE(BotFindCampGoal(bot));
    bot.weapon_skill = 1;
@@ -459,6 +461,33 @@ static int test_sniping_weapon(void)
    return 0;
 }
 
+static int test_sniper_weapons_same_skill(void)
+{
+   TEST("BotFindSniperWeapon: crossbow and sniper rifle for same levels");
+   bot_t &bot = setup_corridor();
+   const int weapons[] = { VALVE_WEAPON_CROSSBOW, GEARBOX_WEAPON_SNIPERRIFLE };
+
+   submod_id = SUBMOD_OP4;
+   InitWeaponSelect(submod_id);
+   weapon_defs[GEARBOX_WEAPON_SNIPERRIFLE].iAmmo1 = 4;
+
+   for (int i = 0; i < 2; i++)
+   {
+      bot.pEdict->v.weapons = 1u << weapons[i];
+      for (int level = 1; level <= 5; level++)
+      {
+         bot.weapon_skill = level;
+         int index = BotFindSniperWeapon(bot);
+         ASSERT_TRUE((index != -1) == (level <= 4));
+         if (index != -1)
+            ASSERT_INT(weapon_select[index].iId, weapons[i]);
+      }
+   }
+
+   PASS();
+   return 0;
+}
+
 int main(void)
 {
    int fail = 0;
@@ -472,6 +501,7 @@ int main(void)
    fail |= test_goal_snipe();
    fail |= test_goal_conditions();
    fail |= test_goal_camp();
+   fail |= test_sniper_weapons_same_skill();
 
    fail |= test_camp_arrive();
    fail |= test_camp_watch_weapon();

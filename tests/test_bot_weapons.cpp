@@ -292,15 +292,15 @@ static int test_skill_checks(void)
    PASS();
 
    TEST("BotCanUseWeapon: primary-only weapon ok");
-   // Crossbow: primary=SKILL2, secondary=NOSKILL
+   // Crossbow: primary=SKILL4, secondary=NOSKILL
    bot_weapon_select_t *xbow = GetWeaponSelect(VALVE_WEAPON_CROSSBOW);
-   bot.weapon_skill = SKILL2;
+   bot.weapon_skill = SKILL4;
    ASSERT_INT(BotCanUseWeapon(bot, *xbow), TRUE);
    PASS();
 
    TEST("BotCanUseWeapon: neither skill matches");
    bot.weapon_skill = SKILL5;
-   // Crossbow primary=SKILL2, 5>2 fails; secondary=NOSKILL fails
+   // Crossbow primary=SKILL4, 5>4 fails; secondary=NOSKILL fails
    ASSERT_INT(BotCanUseWeapon(bot, *xbow), FALSE);
    PASS();
 
