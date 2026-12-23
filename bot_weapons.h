@@ -178,7 +178,7 @@ enum ammo_low_t {
 #define ARENA_WEAPON_BURSTRIFLE      28
 
 // in normal gravity, how far the longjump hurls us
-#define LONGJUMP_DISTANCE  540
+#define LONGJUMP_DISTANCE  430
 
 #define VALVE_MAX_NORMAL_HEALTH    100
 #define VALVE_MAX_NORMAL_BATTERY   100

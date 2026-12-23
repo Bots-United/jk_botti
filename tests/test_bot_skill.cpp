@@ -132,6 +132,7 @@ static int test_frequency_ints_range(void)
       ASSERT_TRUE(s.random_jump_duck_frequency >= 0 && s.random_jump_duck_frequency <= 100);
       ASSERT_TRUE(s.random_duck_frequency >= 0 && s.random_duck_frequency <= 100);
       ASSERT_TRUE(s.random_longjump_frequency >= 0 && s.random_longjump_frequency <= 100);
+      ASSERT_TRUE(s.route_longjump_frequency >= 0 && s.route_longjump_frequency <= 100);
    }
 
    PASS();

@@ -3161,8 +3161,8 @@ static int test_head_toward_longjump_to_waypoint(void)
    pEdict->v.origin = Vector(0, 0, 0);
    pEdict->v.v_angle = Vector(0, 0, 0); // facing +X
 
-   // sv_gravity = 800 → max_lj_distance = 540 * (800/800) = 540
-   // Need distance >= 540 * 0.6 = 324
+   // sv_gravity = 800 -> max_lj_distance = 430
+   // Need distance >= 430 * 0.6 = 258
    setup_waypoint(0, Vector(400, 0, 0));
    bot.curr_waypoint_index = 0;
    bot.waypoint_origin = waypoints[0].origin;
