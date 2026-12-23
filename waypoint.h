@@ -95,6 +95,7 @@ int  WaypointFindRandomGoal(int *out_indexes, int max_indexes, edict_t *pEntity,
 void WaypointAddLift(edict_t * pent, const Vector &start, const Vector &end);
 qboolean WaypointLoad(edict_t *pEntity);
 void WaypointSave(void);
+void WaypointAutoSave(void);
 int  WaypointFindReachable(edict_t *pEntity, float range);
 void WaypointThink(edict_t *pEntity);
 void WaypointFloyds(short *shortest_path, short *from_to);

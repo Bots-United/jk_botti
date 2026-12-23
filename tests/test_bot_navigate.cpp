@@ -5341,9 +5341,13 @@ static int test_water_time_limit(void)
    BotCheckWaterTime(bot);
    ASSERT_FALSE(BotIsLeavingWater(bot));
    mock_WaypointFindNearestLand_result = 1;
+   BotCheckWaterTime(bot);  // not again at once
+   ASSERT_FALSE(BotIsLeavingWater(bot));
+   gpGlobals->time += 1.0f;
    bot.curr_waypoint_index = -1;
    BotCheckWaterTime(bot);
    ASSERT_FALSE(BotIsLeavingWater(bot));
+   gpGlobals->time += 1.0f;
    mock_WaypointFindNearest_result = 0;
    BotCheckWaterTime(bot);
    ASSERT_TRUE(BotIsLeavingWater(bot));
@@ -5383,6 +5387,14 @@ static int test_leave_water_goal_kept(void)
    return 0;
 }
 
+static void trace_all_blocked(const float *v1, const float *v2,
+                              int fNoMonsters, int hullNumber,
+                              edict_t *pentToSkip, TraceResult *ptr)
+{
+   trace_all_clear(v1, v2, fNoMonsters, hullNumber, pentToSkip, ptr);
+   ptr->flFraction = 0.5f;
+}
+
 static int test_climb_out_of_water(void)
 {
    bot_t bot;
@@ -5405,6 +5417,20 @@ static int test_climb_out_of_water(void)
    mock_trace_hull_fn = trace_all_clear;
    BotClimbOutOfWater(bot);
    ASSERT_INT(pEdict->v.button, 0);
+   PASS();
+
+   TEST("climb: nothing when waypoint is straight above");
+   waypoints[1].origin.x = bot.waypoint_origin.x = pEdict->v.origin.x = 10;
+   mock_trace_hull_fn = trace_all_blocked;
+   BotClimbOutOfWater(bot);
+   ASSERT_INT(pEdict->v.button, 0);
+   pEdict->v.origin.x = 9;
+   bot.waypoint_origin.x = 11;
+   BotClimbOutOfWater(bot);
+   ASSERT_TRUE(pEdict->v.button != 0);
+   pEdict->v.button = 0;
+   pEdict->v.origin.x = 0;
+   waypoints[1].origin.x = bot.waypoint_origin.x = 100;
    PASS();
 
    TEST("climb: only when waypoint is on land, higher and without ladder");
@@ -5666,6 +5692,17 @@ static int test_ladder_leave(void)
    bot_t bot;
    edict_t *pEdict;
 
+   TEST("ladder: passing by reaches only ladder waypoints");
+   setup_climbing_bot(bot, LADDER_UP);
+   for (int i = 0; i < 2; i++)
+   {
+      setup_waypoint(0, Vector(0, 80, 0), i ? W_FL_LADDER : 0);
+      bot.waypoint_origin = waypoints[0].origin;
+      bot.prev_waypoint_distance = 78.0f;
+      ASSERT_INT(BotHeadTowardWaypointCalcTouching(bot), i);
+   }
+   PASS();
+
    TEST("ladder: walk off to waypoint beside or behind the ladder");
    pEdict = setup_climbing_bot(bot, LADDER_UP);
    setup_waypoint(0, Vector(0, 80, 0));
@@ -5706,6 +5743,12 @@ static int test_ladder_leave(void)
       pEdict->v.button = 0;
       BotOnLadder(bot, 10.0f);
       ASSERT_INT(pEdict->v.button, IN_JUMP);
+
+      // someone else took it
+      pItem->v.origin.z = -200;
+      pItem->v.effects = EF_NODRAW;
+      BotOnLadder(bot, 10.0f);
+      ASSERT_INT(bot.ladder_dir, LADDER_UP);
    }
    PASS();
 

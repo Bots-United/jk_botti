@@ -8,6 +8,7 @@
 
 #include <string.h>
 #include <math.h>
+#include <limits.h>
 
 #include <extdll.h>
 #include <dllapi.h>
@@ -43,6 +44,7 @@ extern int submod_id;
 #define JUMP_FLIGHT_STEP       0.05f
 #define JUMP_MAX_SLIDE         160.0f  // down along a wall
 #define JUMP_MAX_FLIGHT_TIME   5.0f
+#define JUMP_COMBAT_COOLDOWN   2.0f    // after interrupted jump
 
 // Shot at floor from a lower angle is reflected and hurts the bot.
 #define GAUSS_MIN_PITCH        35.0f
@@ -441,18 +443,19 @@ static void JumpAddLink(const jump_link_t &link, float saving, int first_of_src,
 }
 
 
-static void JumpFindLinkBetween(int src, int dst)
+// Returns FALSE when pair was rejected without slow checks.
+static qboolean JumpFindLinkBetween(int src, int dst)
 {
    qboolean is_gauss = jump_search_state == SEARCH_GAUSSJUMPS;
    Vector v_diff = waypoints[dst].origin - waypoints[src].origin;
    float distance = v_diff.Make2D().Length();
 
    if (dst == src || distance > JUMP_MAX_DISTANCE || !JumpWaypointIsUsable(dst))
-      return;
+      return FALSE;
 
    if (is_gauss ? (v_diff.z < GAUSS_MIN_HEIGHT || v_diff.z > GAUSS_MAX_HEIGHT || distance < 1.0f) :
                   (v_diff.z < -250.0f || v_diff.z > 80.0f || distance < JUMP_MIN_DISTANCE))
-      return;
+      return FALSE;
 
    jump_link_t link;
    link.src = src;
@@ -462,27 +465,31 @@ static void JumpFindLinkBetween(int src, int dst)
    // never jump to a place that has no way back
    float saving = JumpLinkSaving(link);
    if (saving < (is_gauss ? GAUSS_MIN_SAVING : JUMP_MIN_SAVING) || WaypointDistanceFromTo(dst, src) >= WAYPOINT_MAX_DISTANCE)
-      return;
+      return FALSE;
 
    Vector v_src, v_dst;
    if (!JumpFindFloor(waypoints[src].origin + Vector(0, 0, 2), 64.0f, v_src) ||
        !JumpFindFloor(waypoints[dst].origin + Vector(0, 0, 2), 64.0f, v_dst))
-      return;
+      return TRUE;
 
    if (is_gauss ? JumpFindGaussjump(v_src, v_dst, link) : JumpFindLongjump(v_src, v_dst, link))
       JumpAddLink(link, saving, jump_links_first_of_src, is_gauss ? num_jump_links - num_gauss_links + MAX_JUMP_LINKS : MAX_JUMP_LINKS);
+
+   return TRUE;
 }
 
 
-static void JumpSearchNext(void)
+// Returns TRUE when the step was a slow one.
+static qboolean JumpSearchNext(void)
 {
    int previous_count = num_jump_links;
+   qboolean is_slow = FALSE;
 
    if (jump_link_next_dst == 0)
       jump_links_first_of_src = num_jump_links;
 
    if (JumpWaypointIsUsable(jump_link_next_src))
-      JumpFindLinkBetween(jump_link_next_src, jump_link_next_dst);
+      is_slow = JumpFindLinkBetween(jump_link_next_src, jump_link_next_dst);
    else
       jump_link_next_dst = num_waypoints;
 
@@ -490,23 +497,25 @@ static void JumpSearchNext(void)
       num_gauss_links += num_jump_links - previous_count;
 
    if (++jump_link_next_dst < num_waypoints)
-      return;
+      return is_slow;
 
    jump_link_next_dst = 0;
 
    if (++jump_link_next_src < num_waypoints)
-      return;
+      return is_slow;
 
    jump_link_next_src = 0;
 
    if (++jump_search_state == SEARCH_DONE)
       UTIL_ConsolePrintf("Found %d places for long jump over gaps and %d for gauss jump.\n",
                          num_jump_links - num_gauss_links, num_gauss_links);
+
+   return is_slow;
 }
 
 
-// Search links in small parts, starts when route matrix is ready.
-void JumpLinksThink(double end_time)
+// Search links in small parts, starts when route matrix is ready. Returns TRUE when search is done.
+qboolean JumpLinksThink(double end_time)
 {
    float gravity = CVAR_GET_FLOAT("sv_gravity");
 
@@ -516,8 +525,11 @@ void JumpLinksThink(double end_time)
       jump_links_gravity = gravity;
    }
 
-   if (num_waypoints == 0 || jump_search_state == SEARCH_DONE || WaypointRouteFromTo(0, 0) == WAYPOINT_UNREACHABLE)
-      return;
+   if (num_waypoints == 0 || jump_search_state == SEARCH_DONE)
+      return TRUE;
+
+   if (WaypointRouteFromTo(0, 0) == WAYPOINT_UNREACHABLE)
+      return FALSE;
 
    if (jump_link_next_src < 0)
    {
@@ -525,13 +537,15 @@ void JumpLinksThink(double end_time)
       JumpFindHazards();
    }
 
-   do
+   while (jump_search_state != SEARCH_DONE && UTIL_GetSecs() < end_time)
    {
-      // most pairs are rejected fast
+      // most pairs are rejected fast, check time after each slow one
       for (int i = 0; i < 16 && jump_search_state != SEARCH_DONE; i++)
-         JumpSearchNext();
+         if (JumpSearchNext())
+            break;
    }
-   while (jump_search_state != SEARCH_DONE && UTIL_GetSecs() < end_time);
+
+   return jump_search_state == SEARCH_DONE;
 }
 
 
@@ -640,6 +654,7 @@ void BotStopJump(bot_t &pBot)
 {
    pBot.jump_state = JUMP_NONE;
    pBot.f_gauss_charge_start = 0;
+   pBot.f_longjump_time = 0;
 }
 
 
@@ -658,6 +673,14 @@ static void BotAbortJump(bot_t &pBot, const char *reason)
    }
 
    BotStopJump(pBot);
+
+   if (pBot.jump_link.src < 0)
+   {
+      pBot.f_combat_longjump = MAX(pBot.f_combat_longjump, gpGlobals->time + JUMP_COMBAT_COOLDOWN);
+      pBot.f_combat_gaussjump_time = MAX(pBot.f_combat_gaussjump_time, gpGlobals->time + JUMP_COMBAT_COOLDOWN);
+      return;
+   }
+
    pBot.f_jump_retry_time = gpGlobals->time + 10.0f;
    pBot.curr_waypoint_index = -1;
 }
@@ -696,6 +719,9 @@ static float BotJumpChargeGauss(bot_t &pBot)
       pBot.gauss_charge_ammo = ammo;
       return 0.0f;
    }
+
+   // ammo picked up while charging does not restart the charge
+   pBot.gauss_charge_ammo = INT_MAX;
 
    return gpGlobals->time - pBot.f_gauss_charge_start;
 }
@@ -924,7 +950,7 @@ static void BotFindJumpPlaces(bot_t &pBot, jump_places_t &places)
 
    places.num_items = places.num_explosives = 0;
 
-   while ((pent = UTIL_FindEntityInSphere(pent, pBot.pEdict->v.origin, COMBAT_LONGJUMP_LENGTH + 200.0f)) != NULL)
+   while ((pent = UTIL_FindEntityInSphere(pent, pBot.pEdict->v.origin, 2.0f * COMBAT_LONGJUMP_LENGTH)) != NULL)
    {
       if (FIsClassname("monster_satchel", pent) || FIsClassname("monster_tripmine", pent) || FIsClassname("grenade", pent))
       {
@@ -984,8 +1010,8 @@ static qboolean BotStartCombatLongjump(bot_t &pBot)
    edict_t *pEdict = pBot.pEdict;
    const qboolean is_tactical = pBot.bot_skill <= SKILL2 - 1;
 
-   if (!pBot.b_longjump || !skill.can_longjump || pBot.f_combat_longjump > gpGlobals->time || pBot.f_reaction_target_time > gpGlobals->time ||
-       pEdict->v.velocity.Make2D().Length() < 50.0f || !FBitSet(pBot.pBotEnemy->v.flags, FL_CLIENT))
+   if (!pBot.b_longjump || !skill.can_longjump || pBot.f_combat_longjump > gpGlobals->time ||
+       pEdict->v.velocity.Make2D().Length() < 50.0f)
       return FALSE;
 
    // no fixed rhythm
@@ -1084,7 +1110,8 @@ qboolean BotCombatJump(bot_t &pBot)
       return BotIsTurningForCombatJump(pBot);
 
    if (pBot.f_secondary_charging > 0.0f || pBot.f_primary_charging > 0.0f ||
-       pBot.b_in_water || pBot.b_on_ladder || !pBot.b_on_ground || pBot.b_ducking || BotIsHoldingCampPlace(pBot))
+       pBot.b_in_water || pBot.b_on_ladder || !pBot.b_on_ground || pBot.b_ducking || BotIsCamping(pBot) ||
+       pBot.f_reaction_target_time > gpGlobals->time || !FBitSet(pBot.pBotEnemy->v.flags, FL_CLIENT))
       return FALSE;
 
    return BotStartCombatGaussJump(pBot) || BotStartCombatLongjump(pBot);
@@ -1180,7 +1207,6 @@ static void BotJumpCheckLanding(bot_t &pBot)
    if (pBot.jump_link.src < 0)
    {
       BotStopJump(pBot);
-      pBot.f_longjump_time = 0;
       pBot.curr_waypoint_index = -1;
       return;
    }
@@ -1196,7 +1222,6 @@ static void BotJumpCheckLanding(bot_t &pBot)
    BotTrace(pBot, "%sjump: landed %d -> %d", BotJumpName(pBot), pBot.jump_link.src, pBot.jump_link.dst);
 
    BotStopJump(pBot);
-   pBot.f_longjump_time = 0;
    pBot.f_waypoint_time = gpGlobals->time;
 }
 
@@ -1207,8 +1232,16 @@ static qboolean BotHoldChargedGauss(bot_t &pBot)
 {
    edict_t *pEdict = pBot.pEdict;
 
-   if (pBot.f_gauss_hold_time <= gpGlobals->time || pBot.f_secondary_charging <= 0.0f || pBot.charging_weapon_id != VALVE_WEAPON_GAUSS)
+   if (pBot.f_gauss_hold_time <= 0.0f || pBot.f_secondary_charging <= 0.0f || pBot.charging_weapon_id != VALVE_WEAPON_GAUSS)
       return FALSE;
+
+   // shot is fired when button is not held anymore
+   if (pBot.f_gauss_hold_time <= gpGlobals->time || pBot.b_in_water || pBot.b_on_ladder)
+   {
+      pBot.f_secondary_charging = -1;
+      pBot.f_gauss_hold_time = 0;
+      return FALSE;
+   }
 
    if (pBot.pBotEnemy == NULL)
    {
@@ -1218,6 +1251,7 @@ static qboolean BotHoldChargedGauss(bot_t &pBot)
       if (pEdict->v.v_angle.x < -70.0f)
       {
          pBot.f_secondary_charging = -1;
+         pBot.f_gauss_hold_time = 0;
          return FALSE;
       }
    }
@@ -1235,7 +1269,8 @@ qboolean BotFollowJumpLink(bot_t &pBot, qboolean did_shoot)
       BotJumpCheckLanding(pBot);
    else if (pBot.jump_state == JUMP_RUN_UP)
    {
-      if ((did_shoot && pBot.jump_link.src >= 0) || pBot.f_grenade_found_time + 1.0f > gpGlobals->time)
+      if ((did_shoot && pBot.jump_link.src >= 0) || pBot.f_grenade_found_time + 1.0f > gpGlobals->time ||
+          pBot.b_in_water || pBot.b_on_ladder)
          BotAbortJump(pBot, "interrupted");
       else
          BotJumpRunUp(pBot);
@@ -1250,7 +1285,7 @@ qboolean BotFollowJumpLink(bot_t &pBot, qboolean did_shoot)
 
       if (link.src >= 0)
          BotJumpLookAt(pBot, waypoints[link.dst].origin, 0.0f);
-      else
+      else if (pBot.f_bot_see_enemy_time > 0.0f)
          BotJumpLookAt(pBot, pBot.v_bot_see_enemy_origin, 0.0f);
    }
 

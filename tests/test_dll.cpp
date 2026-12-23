@@ -79,7 +79,6 @@ qboolean g_waypoint_on = FALSE;
 qboolean g_auto_waypoint = FALSE;
 qboolean g_path_waypoint = FALSE;
 qboolean g_path_waypoint_enable = FALSE;
-qboolean g_waypoint_updated = FALSE;
 float wp_display_time[MAX_WAYPOINTS];
 BOOL wp_matrix_save_on_mapend = FALSE;
 
@@ -154,7 +153,12 @@ static int waypoint_load_called = 0;
 qboolean WaypointLoad(edict_t *pEntity) { (void)pEntity; waypoint_load_called++; return FALSE; }
 
 static int waypoint_save_called = 0;
-void WaypointSave(void) { waypoint_save_called++; }
+void WaypointAutoSave(void) { waypoint_save_called++; }
+
+static qboolean jump_search_done = TRUE;
+static int camp_spots_think_called = 0;
+qboolean JumpLinksThink(double end_time) { (void)end_time; return jump_search_done; }
+void CampSpotsThink(double end_time) { (void)end_time; camp_spots_think_called++; }
 
 static int waypoint_save_floyds_called = 0;
 void WaypointSaveFloydsMatrix(void) { waypoint_save_floyds_called++; }
@@ -1622,11 +1626,10 @@ static int test_server_deactivate_frees_breakables(void)
 
 static int test_server_deactivate_auto_waypoint_save(void)
 {
-   TEST("ServerDeactivate: auto_waypoint saves if updated");
+   TEST("ServerDeactivate: auto_waypoint saves waypoints");
 
    reset_test_state();
    g_auto_waypoint = TRUE;
-   g_waypoint_updated = TRUE;
 
    api_table.pfnServerDeactivate();
 
@@ -1636,17 +1639,56 @@ static int test_server_deactivate_auto_waypoint_save(void)
    return 0;
 }
 
-static int test_server_deactivate_no_save_without_update(void)
+static int test_server_deactivate_no_save_without_autowaypoint(void)
 {
-   TEST("ServerDeactivate: no save if not updated");
+   TEST("ServerDeactivate: no save if autowaypoint is off");
 
    reset_test_state();
-   g_auto_waypoint = TRUE;
-   g_waypoint_updated = FALSE;
+   g_auto_waypoint = FALSE;
 
    api_table.pfnServerDeactivate();
 
    ASSERT_INT(waypoint_save_called, 0);
+
+   PASS();
+   return 0;
+}
+
+static int test_server_deactivate_closes_cfg(void)
+{
+   TEST("ServerDeactivate: closes unfinished cfg file");
+
+   reset_test_state();
+   extern FILE *bot_cfg_fp;
+   bot_cfg_fp = fopen("/dev/null", "r");
+   ASSERT_PTR_NOT_NULL(bot_cfg_fp);
+   int fd = fileno(bot_cfg_fp);
+
+   api_table.pfnServerDeactivate();
+
+   ASSERT_PTR_NULL(bot_cfg_fp);
+   ASSERT_INT(fcntl(fd, F_GETFD), -1);
+
+   PASS();
+   return 0;
+}
+
+static int test_startframe_map_searches(void)
+{
+   TEST("StartFrame: camp search starts after jump search is done");
+
+   reset_test_state();
+   gpGlobals->mapname = (string_t)(long)"testmap";
+   extern qboolean need_to_open_cfg;
+   need_to_open_cfg = FALSE;
+   jump_search_done = FALSE;
+   camp_spots_think_called = 0;
+   api_table.pfnStartFrame();
+   ASSERT_INT(camp_spots_think_called, 0);
+
+   jump_search_done = TRUE;
+   api_table.pfnStartFrame();
+   ASSERT_INT(camp_spots_think_called, 1);
 
    PASS();
    return 0;
@@ -1675,7 +1717,6 @@ static int test_server_deactivate_deathmatch_0(void)
    reset_test_state();
    gpGlobals->deathmatch = 0;
    g_auto_waypoint = TRUE;
-   g_waypoint_updated = TRUE;
 
    api_table.pfnServerDeactivate();
 
@@ -2978,7 +3019,9 @@ int main(void)
    printf("=== ServerDeactivate tests ===\n");
    fail |= test_server_deactivate_frees_breakables();
    fail |= test_server_deactivate_auto_waypoint_save();
-   fail |= test_server_deactivate_no_save_without_update();
+   fail |= test_server_deactivate_no_save_without_autowaypoint();
+   fail |= test_server_deactivate_closes_cfg();
+   fail |= test_startframe_map_searches();
    fail |= test_server_deactivate_saves_floyds_matrix();
    fail |= test_server_deactivate_deathmatch_0();
 

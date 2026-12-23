@@ -795,12 +795,14 @@ void BotCheckWaterTime(bot_t &pBot)
    int src = pBot.curr_waypoint_index;
    if (src == -1)
       src = WaypointFindNearest(pBot.pEdict, REACHABLE_RANGE);
-   if (src == -1)
-      return;
 
-   int index = WaypointFindNearestLand(src);
+   int index = (src != -1) ? WaypointFindNearestLand(src) : -1;
    if (index == -1)
+   {
+      // searching is slow, try again after a second
+      pBot.f_enter_water_time += 1.0f;
       return;
+   }
 
    if (pBot.pBotEnemy != NULL)
       BotRemoveEnemy(pBot, FALSE, "leave_water");
@@ -926,6 +928,9 @@ static void BotClimbOutOfWater(bot_t &pBot)
    Vector v_src = pEdict->v.origin - Vector(0, 0, 16);
    Vector v_forward = pBot.waypoint_origin - pEdict->v.origin;
    v_forward.z = 0;
+
+   if (v_forward.Length() < 1.0f)
+      return;
 
    UTIL_TraceMove(v_src, v_src + v_forward.Normalize() * 32.0f, ignore_monsters, pEdict->v.pContainingEntity, &tr);
    if (tr.flFraction < 1.0f)
@@ -1064,8 +1069,11 @@ static qboolean BotHeadTowardWaypointCalcTouching(bot_t &pBot)
    if (swim_to_ladder)
       waypoint_distance = (pEdict->v.origin - pBot.waypoint_origin).Make2D().Length();
 
+   // small moves on ladder do not mean that floor beside it was reached
+   qboolean leaving_ladder = pBot.b_on_ladder && !(waypoints[pBot.curr_waypoint_index].flags & W_FL_LADDER);
+
    // did the bot run past the waypoint? (prevent the loop-the-loop problem)
-   if (!swim_to_ladder && !BotIsArrivingToCampPlace(pBot) && !BotIsClimbingToLand(pBot) && (pBot.prev_waypoint_distance > 1.0f) &&
+   if (!swim_to_ladder && !leaving_ladder && !BotIsArrivingToCampPlace(pBot) && !BotIsClimbingToLand(pBot) && (pBot.prev_waypoint_distance > 1.0f) &&
        (waypoint_distance > pBot.prev_waypoint_distance))
       touching = TRUE;
 
@@ -1534,7 +1542,7 @@ static qboolean BotOnLadderIsBlocked(bot_t &pBot, float moved_distance)
 // Where bot is heading, returns FALSE when bot does not have any target.
 static qboolean BotOnLadderGetTarget(bot_t &pBot, Vector &v_target, qboolean &on_ladder)
 {
-   if (pBot.pBotPickupItem != NULL)
+   if (!FNullEnt(pBot.pBotPickupItem) && !(pBot.pBotPickupItem->v.effects & EF_NODRAW))
    {
       // item is on the floor, use origin of bot standing next to it
       v_target = UTIL_GetOrigin(pBot.pBotPickupItem) + Vector(0, 0, 36);

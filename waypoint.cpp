@@ -75,6 +75,17 @@ int g_lifts_added = 0;
 static qboolean g_water_routes_checked = FALSE;
 static qboolean g_ladders_checked = FALSE;
 
+// Waypoints as they were before repairs at map start, for saving items found from the map
+typedef struct
+{
+   WAYPOINT waypoint;
+   PATH path;
+} waypoint_backup_t;
+
+static qboolean g_waypoint_repaired = FALSE;
+static waypoint_backup_t *unrepaired_waypoints = NULL;
+static int num_unrepaired_waypoints = 0;
+
 unsigned int route_num_waypoints;
 unsigned short *shortest_path = NULL;
 unsigned short *from_to = NULL;
@@ -85,6 +96,14 @@ BOOL wp_matrix_save_on_mapend = FALSE;
 static qboolean WaypointReachable(const Vector &v_src, const Vector &v_dest, const int reachable_flags);
 static void WaypointSlowFloydsStop(void);
 static void WaypointRouteInit(qboolean ForceRebuild);
+
+
+static void WaypointFreeBackup(void)
+{
+   free(unrepaired_waypoints);
+   unrepaired_waypoints = NULL;
+   num_unrepaired_waypoints = 0;
+}
 
 
 //
@@ -210,6 +229,7 @@ void WaypointInit(void)
    shortest_path = NULL;
    from_to = NULL;
    wp_matrix_initialized = FALSE;
+   wp_matrix_save_on_mapend = FALSE;
 
    memset(waypoints, 0, sizeof(waypoints));
 
@@ -238,6 +258,8 @@ void WaypointInit(void)
    g_lifts_added = 0;
    g_water_routes_checked = FALSE;
    g_ladders_checked = FALSE;
+   g_waypoint_repaired = FALSE;
+   WaypointFreeBackup();
 }
 
 
@@ -507,6 +529,7 @@ void CollectMapSpawnItems(edict_t *pSpawn)
 //
 #define SWIM_GRID         16.0f
 #define SWIM_MAX_NODES    32768
+#define SWIM_MAX_TOTAL    (SWIM_MAX_NODES * 2)  // no more searches after this, server is stopped during them
 #define SWIM_HASH_SIZE    (SWIM_MAX_NODES * 2)
 #define SWIM_TARGET_RANGE 128.0f
 #define SWIM_MAX_ROUTE    64
@@ -794,6 +817,19 @@ static qboolean SwimSearchRoute(swim_search_t &swim, int index, swim_route_t &ro
 }
 
 
+static int WaypointCountFreeSlots(void)
+{
+   int count = MAX_WAYPOINTS - num_waypoints;
+
+   for (int i = 0; i < num_waypoints; i++)
+      if (waypoints[i].flags & W_FL_DELETED)
+         count++;
+
+   return count;
+}
+
+
+// Caller has checked that there is room for whole route.
 static int WaypointAddSwimRoute(int index, const swim_route_t &route)
 {
    int previous = index;
@@ -802,8 +838,6 @@ static int WaypointAddSwimRoute(int index, const swim_route_t &route)
    for (int i = 0; i < route.count; i++)
    {
       int current = WaypointFindFreeSlot();
-      if (current < 0)
-         return added;
 
       memset(&waypoints[current], 0, sizeof(waypoints[current]));
       waypoints[current].origin = route.origin[i];
@@ -990,6 +1024,8 @@ static int WaypointFindLadder(const Vector &v_origin, float range)
 // Is some waypoint on this part of ladder already connected with floor at given height?
 static qboolean WaypointLadderIsLinked(const Vector &v_ladder, const Vector &v_floor)
 {
+   const Vector2D v_side = (v_floor - v_ladder).Make2D();
+
    for (int i = 0; i < num_waypoints; i++)
    {
       if (!WaypointIsNavigable(i) || !(waypoints[i].flags & W_FL_LADDER) ||
@@ -1002,6 +1038,12 @@ static qboolean WaypointLadderIsLinked(const Vector &v_ladder, const Vector &v_f
 
          if (floor == -1 || !WaypointIsNavigable(floor) || (waypoints[floor].flags & W_FL_LADDER) ||
              fabs(waypoints[floor].origin.z - v_floor.z) > 40.0f)
+            continue;
+
+         // floor on the opposite side of the ladder can be a different place
+         Vector2D v_other_side = (waypoints[floor].origin - v_ladder).Make2D();
+         if (DotProduct(v_side, v_other_side) < -0.5f * v_side.Length() * v_other_side.Length() &&
+             !WaypointReachable(v_floor, waypoints[floor].origin, waypoints[floor].flags & W_FL_CROUCH))
             continue;
 
          for (int k = 0; k < paths[floor].last_idx_used; k++)
@@ -1069,7 +1111,7 @@ static int WaypointAddLadder(const ladder_side_t &side)
       bottom = tr.vecEndPos.z;
 
    const float top = pLadder->v.absmax.z + 37.0f;
-   const int steps = (int)ceil((top - bottom) / LADDER_SPACING);
+   const int steps = MAX((int)ceil((top - bottom) / LADDER_SPACING), 1);
 
    for (int i = 0; i <= steps; i++)
    {
@@ -1117,15 +1159,18 @@ static int WaypointAddLandings(const ladder_side_t &side)
 
 
 // Waypoint files can have ladders without waypoints or without connection to the floors beside them.
-static void WaypointConnectLadders(void)
+static qboolean WaypointConnectLadders(void)
 {
    edict_t *pLadder = NULL;
    int flagged = 0, added = 0, linked = 0;
 
-   if (g_ladders_checked || !g_auto_waypoint || !g_path_waypoint_enable || num_waypoints == 0)
-      return;
+   if (g_ladders_checked)
+      return FALSE;
 
    g_ladders_checked = TRUE;
+
+   if (num_waypoints == 0)
+      return FALSE;
 
    while (!FNullEnt(pLadder = UTIL_FindEntityByClassname(pLadder, "func_ladder")))
    {
@@ -1162,27 +1207,25 @@ static void WaypointConnectLadders(void)
       linked += WaypointAddLandings(side);
    }
 
-   if (flagged || added || linked)
-   {
-      UTIL_ConsolePrintf("Ladders: added %d waypoints, connected %d landings, fixed flag of %d waypoints!\n", added, linked, flagged);
+   if (!flagged && !added && !linked)
+      return FALSE;
 
-      g_waypoint_updated = TRUE;
-      WaypointRouteInit(TRUE);
-   }
+   UTIL_ConsolePrintf("Ladders: added %d waypoints, connected %d landings, fixed flag of %d waypoints!\n", added, linked, flagged);
+   return TRUE;
 }
 
 
-static void WaypointConnectWater(void)
+static qboolean WaypointConnectWater(void)
 {
    static qboolean visited[MAX_WAYPOINTS];
    static qboolean given_up[MAX_WAYPOINTS];
    swim_search_t swim;
    swim_route_t route;
-   int num_water = 0, num_dry = 0, added = 0, connected = 0, trapped = 0;
+   int num_water = 0, num_dry = 0, added = 0, connected = 0, trapped = 0, searched = 0;
    const int num_original = num_waypoints;
 
-   if (g_water_routes_checked || !g_auto_waypoint || !g_path_waypoint_enable)
-      return;
+   if (g_water_routes_checked)
+      return FALSE;
 
    g_water_routes_checked = TRUE;
 
@@ -1202,7 +1245,7 @@ static void WaypointConnectWater(void)
    }
 
    if (num_water == 0 || num_dry == 0)
-      return;
+      return FALSE;
 
    wpt_min_dry_count = (num_dry + 9) / 10;
    memset(wpt_route_state, ROUTE_UNKNOWN, sizeof(wpt_route_state));
@@ -1218,11 +1261,17 @@ static void WaypointConnectWater(void)
 
       trapped++;
 
-      if (given_up[i])
+      if (given_up[i] || searched >= SWIM_MAX_TOTAL)
          continue;
 
-      if (SwimSearchRoute(swim, i, route))
+      qboolean found = SwimSearchRoute(swim, i, route);
+      searched += swim.num_nodes;
+
+      if (found)
       {
+         if (WaypointCountFreeSlots() < route.count)
+            break;
+
          added += WaypointAddSwimRoute(i, route);
          connected++;
 
@@ -1242,15 +1291,12 @@ static void WaypointConnectWater(void)
    if (trapped)
       UTIL_ConsolePrintf("Water waypoints without route to land: found %d, added %d waypoints for %d routes!\n", trapped, added, connected);
 
-   if (connected)
-   {
-      g_waypoint_updated = TRUE;
-      WaypointRouteInit(TRUE);
-   }
+   return connected > 0;
 }
 
 
-static void WaypointAddSpawnItems(void)
+// Returns TRUE when route matrix has to be calculated again.
+static qboolean WaypointAddSpawnItems(void)
 {
    int index;
    int i,j;
@@ -1260,7 +1306,7 @@ static void WaypointAddSpawnItems(void)
    int itemflags_updated = 0;
 
    if (!g_auto_waypoint || num_spawnpoints == 0)
-      return;
+      return FALSE;
 
    for(i = 0; i < num_spawnpoints; i++)
    {
@@ -1315,31 +1361,89 @@ static void WaypointAddSpawnItems(void)
    {
       UTIL_ConsolePrintf("Added total %d map-object based waypoints and updated flags for %d!\n", count, flags_updated + itemflags_updated);
 
-      g_waypoint_updated = !!count;
+      if (count)
+         g_waypoint_updated = TRUE;
    }
 
    num_spawnpoints = 0;
    memset(&spawnpoints, 0, sizeof(spawnpoints));
 
-   if(g_lifts_added || count)
+   return g_lifts_added || count;
+}
+
+
+// Repairs are kept in memory, automatic saving does not write them to the waypoint file.
+// Returns TRUE when route matrix has to be calculated again.
+static qboolean WaypointRepair(void)
+{
+   if ((g_ladders_checked && g_water_routes_checked) || !g_auto_waypoint || !g_path_waypoint_enable)
+      return FALSE;
+
+   // config file is read later and can turn automatic saving off, items cannot be saved here
+   if (g_waypoint_updated && num_waypoints > 0)
    {
-      WaypointSlowFloydsStop();
+      unrepaired_waypoints = (waypoint_backup_t *)malloc(sizeof(waypoint_backup_t) * num_waypoints);
+      if (unrepaired_waypoints == NULL)
+         return FALSE;
 
-      shortest_path = NULL;
-      from_to = NULL;
-
-      wp_matrix_initialized = FALSE;
-
-      WaypointRouteInit(TRUE);
+      num_unrepaired_waypoints = num_waypoints;
+      for (int i = 0; i < num_waypoints; i++)
+      {
+         unrepaired_waypoints[i].waypoint = waypoints[i];
+         unrepaired_waypoints[i].path = paths[i];
+      }
    }
+
+   g_waypoint_repaired = WaypointConnectLadders();
+   g_waypoint_repaired |= WaypointConnectWater();
+
+   if (!g_waypoint_repaired)
+      WaypointFreeBackup();
+   else if (unrepaired_waypoints != NULL)
+      g_waypoint_updated = FALSE;
+
+   return g_waypoint_repaired;
 }
 
 
 void WaypointAddSpawnObjects(void)
 {
-   WaypointAddSpawnItems();
-   WaypointConnectLadders();
-   WaypointConnectWater();
+   qboolean changed = WaypointAddSpawnItems();
+
+   changed |= WaypointRepair();
+
+   if (!changed)
+      return;
+
+   WaypointSlowFloydsStop();
+
+   shortest_path = NULL;
+   from_to = NULL;
+   wp_matrix_initialized = FALSE;
+
+   WaypointRouteInit(TRUE);
+}
+
+
+// Save changes at the end of the map.
+void WaypointAutoSave(void)
+{
+   if (!g_waypoint_updated && unrepaired_waypoints != NULL)
+   {
+      num_waypoints = num_unrepaired_waypoints;
+      for (int i = 0; i < num_waypoints; i++)
+      {
+         waypoints[i] = unrepaired_waypoints[i].waypoint;
+         paths[i] = unrepaired_waypoints[i].path;
+      }
+
+      WaypointFreeBackup();
+      g_waypoint_repaired = FALSE;
+      g_waypoint_updated = TRUE;
+   }
+
+   if (g_waypoint_updated)
+      WaypointSave();
 }
 
 
@@ -2699,7 +2803,7 @@ void WaypointSave(void)
    int index, i;
    short int num;
 
-   if(g_waypoint_testing || !g_waypoint_updated)
+   if(g_waypoint_testing || (!g_waypoint_updated && !g_waypoint_repaired))
       return;
 
    //
@@ -2762,6 +2866,11 @@ void WaypointSave(void)
    UTIL_ConsolePrintf("- saved: %d waypoints, %d paths\n", count_wp, count_paths);
 
    gzclose(bfp);
+
+   // file has everything now
+   g_waypoint_updated = FALSE;
+   g_waypoint_repaired = FALSE;
+   WaypointFreeBackup();
 }
 
 
@@ -3189,14 +3298,21 @@ static void WaypointAutowayLadder(int idx, edict_t *pEntity)
    if (!on_ladder && !(pEntity->v.flags & FL_ONGROUND))
       return;
 
+   // origin of ducking player is lower
+   if (pEntity->v.flags & FL_DUCKING)
+   {
+      player.was_on_ladder = on_ladder;
+      player.f_ladder_check_time = -1.0f;
+      return;
+   }
+
    if (on_ladder != player.was_on_ladder && player.f_ladder_check_time + 0.5f > gpGlobals->time)
    {
       const Vector &v_ladder = on_ladder ? pEntity->v.origin : player.v_ladder_check_origin;
       const Vector &v_floor = on_ladder ? player.v_ladder_check_origin : pEntity->v.origin;
 
       // no link when player fell or jumped off
-      if ((v_ladder - v_floor).Length() <= LADDER_SPACING && fabs(v_ladder.z - v_floor.z) <= 45.0f &&
-          !(pEntity->v.flags & FL_DUCKING))
+      if ((v_ladder - v_floor).Length() <= LADDER_SPACING && fabs(v_ladder.z - v_floor.z) <= 45.0f)
       {
          if (SwimHullClear(v_ladder, v_ladder - Vector(0, 0, 40), human_hull))
          {
@@ -3595,8 +3711,9 @@ escape_return:
                   from_to[x * route_num_waypoints + y] = WAYPOINT_UNREACHABLE;
          }
 
+         // matrix file must match with the waypoint file
          wp_matrix_initialized = TRUE;
-         wp_matrix_save_on_mapend = TRUE;
+         wp_matrix_save_on_mapend = !g_waypoint_repaired;
 
          UTIL_ConsolePrintf("[matrix calc] - waypoint path calculations complete!\n");
 

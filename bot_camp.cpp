@@ -173,28 +173,23 @@ static void CampRateWaypoint(int index)
 
 void CampSpotsThink(double end_time)
 {
-   while (camp_next_waypoint < num_waypoints)
+   while (camp_next_waypoint < num_waypoints && UTIL_GetSecs() < end_time)
    {
       if (CampWaypointIsUsable(camp_next_waypoint))
          CampRateWaypoint(camp_next_waypoint);
 
       camp_next_waypoint++;
-
-      if (UTIL_GetSecs() >= end_time)
-         break;
    }
 }
 
 
-// Clip is known only for the weapon in hand.
+// Bot starts sniping with at least one spare clip and stops when there is no ammo left for reloading.
 static qboolean BotHasSniperAmmo(const bot_t &pBot, const bot_weapon_select_t &select)
 {
-   int ammo = pBot.m_rgAmmo[weapon_defs[select.iId].iAmmo1];
+   int index = weapon_defs[select.iId].iAmmo1;
+   int ammo = (index >= 0 && index < MAX_AMMO_SLOTS) ? pBot.m_rgAmmo[index] : 0;
 
-   if (pBot.current_weapon.iId == select.iId && pBot.current_weapon.iClip > 0)
-      ammo += pBot.current_weapon.iClip;
-
-   return ammo > select.low_ammo_primary;
+   return ammo >= (BotIsCamping(pBot) ? 1 : MAX(select.low_ammo_primary, 1));
 }
 
 
@@ -206,8 +201,8 @@ static int BotFindSniperWeapon(bot_t &pBot)
       const bot_weapon_select_t &select = weapon_select[i];
 
       if ((select.type & WEAPON_FIRE_ZOOM) == WEAPON_FIRE_ZOOM && !select.avoid_this_gun &&
-          BotIsCarryingWeapon(pBot, select.iId) && BotSkilledEnoughForPrimaryAttack(pBot, select) &&
-          BotHasSniperAmmo(pBot, select))
+          IsValidWeaponChoose(pBot, select) && BotIsCarryingWeapon(pBot, select.iId) &&
+          BotSkilledEnoughForPrimaryAttack(pBot, select) && BotHasSniperAmmo(pBot, select))
          return i;
    }
 
@@ -332,7 +327,8 @@ qboolean BotFindCampGoal(bot_t &pBot)
          index = BotFindSnipeSpot(pBot);
       }
    }
-   else if (pBot.b_camper && RANDOM_LONG2(1, 100) <= skill.camp_frequency)
+   else if (pBot.b_camper && pBot.b_has_enough_ammo_for_good_weapon && !pBot.b_only_has_weak_weapons &&
+            RANDOM_LONG2(1, 100) <= skill.camp_frequency)
    {
       type = WPT_GOAL_CAMP;
       index = BotFindCampSpot(pBot);
@@ -381,6 +377,10 @@ static const char *BotReasonToStopCamping(bot_t &pBot, qboolean did_shoot)
 {
    edict_t *pEdict = pBot.pEdict;
    qboolean sniping = pBot.camp_type == WPT_GOAL_SNIPE;
+
+   // waypoints can be changed with commands
+   if (pBot.camp_waypoint >= num_waypoints)
+      return "no waypoint";
 
    if (pBot.f_camp_end <= gpGlobals->time)
       return "time";

@@ -1363,7 +1363,7 @@ static qboolean BotFindItemCheckAmmo(bot_t &pBot, edict_t *pent, int itemflag)
 
 static void BotFindItemCheckTripmine(bot_t &pBot, edict_t *pent)
 {
-   if (BotIsOwnTripmine(pBot, pent))
+   if (BotIsTeamTripmine(pBot, pent))
       return;
 
    edict_t *pEdict = pBot.pEdict;
@@ -1677,8 +1677,8 @@ static qboolean BotLookForGrenades( bot_t &pBot )
       NULL,
    };
 
-   // not run in corners when have enemy
-   if(pBot.pBotEnemy)
+   // not run in corners when have enemy, but do not stay in one place either
+   if(pBot.pBotEnemy && !BotIsHoldingCampPlace(pBot))
       return(FALSE);
 
    edict_t *pent;
@@ -2735,7 +2735,7 @@ static void BotThinkHandleNavigation(bot_t &pBot, qboolean did_shoot, float move
 
    if(did_shoot)
    {
-      pBot.f_tripmine_deploy_end = 0;
+      BotInterruptTripmine(pBot);
    }
    else if (is_jumping)
    {
@@ -3097,7 +3097,7 @@ void BotThink( bot_t &pBot )
    else
       BotDoRandomJumpingAndDucking(pBot, moved_distance);
 
-   BotDuckUnderOwnTripmines(pBot);
+   BotDuckUnderTeamTripmines(pBot);
 
    BotThinkFinalizeMovement(pBot);
 }
