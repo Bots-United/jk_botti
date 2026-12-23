@@ -50,6 +50,8 @@ float BotChangePitch( bot_t &pBot, float speed );
 float BotChangeYaw( bot_t &pBot, float speed );
 qboolean BotUpdateTrackSoundGoal( bot_t &pBot );
 qboolean BotHeadTowardWaypoint( bot_t &pBot );
+void BotTurnToItem(bot_t &pBot);
+qboolean BotIsIgnoringItem(const bot_t &pBot, const edict_t *pItem);
 void BotOnLadder( bot_t &pBot, float moved_distance );
 void BotOffLadder( bot_t &pBot );
 qboolean BotIsLeavingWater( const bot_t &pBot );

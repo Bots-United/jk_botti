@@ -244,6 +244,9 @@ typedef struct
 
    float f_find_item;
    edict_t *pBotPickupItem;
+   edict_t *pIgnoredItem;            // bot could not get this one
+   int ignored_item_serial;          // entity slots are reused
+   float f_ignore_item_time;
 
    int ladder_dir;
    float f_ladder_blocked_time;  // keep ladder_dir until this time, way to the next waypoint is blocked
@@ -271,12 +274,14 @@ typedef struct
 
    Vector waypoint_origin;
    float f_waypoint_time;
+   float f_waypoint_heading_time;    // when bot was last heading to the waypoint
    int curr_waypoint_index;
    int prev_waypoint_index[5];
    float f_random_waypoint_time;
    int waypoint_goal;
    float f_waypoint_goal_time;
    float prev_waypoint_distance;
+   int prev_distance_waypoint;       // waypoint that prev_waypoint_distance is for
    int wpt_goal_type;
    int trace_last_stuck_wpt;         // dedup: last wpt logged for stuck trace
    qboolean b_narrow_path;           // currently on narrow geometry (ramp, bridge, cliff)
@@ -288,6 +293,7 @@ typedef struct
    int exclude_points[EXCLUDE_POINTS_COUNT+1];  // ten item locations + 1 null
 
    float f_last_item_found;
+   float f_item_heading_time;       // last time when bot was able to go to item
 
    edict_t *pBotEnemy;
    float f_bot_see_enemy_time;

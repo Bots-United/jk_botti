@@ -35,6 +35,14 @@ extern bot_weapon_t weapon_defs[MAX_WEAPONS];
 // SET THIS UP BASED ON MOD!!!
 const int max_drop_height = 800;
 
+// how near bot has to get before running past counts as reaching the waypoint
+#define PASS_WAYPOINT_DISTANCE 100.0f
+#define PASS_GOAL_DISTANCE 50.0f
+#define PASS_HEIGHT 72.0f
+
+// diameter of circle that bot runs when turning at full speed
+#define TURN_CIRCLE_SIZE 150.0f
+
 
 // returns the number of degrees left to turn toward ideal pitch...
 float BotChangePitch( bot_t &pBot, float speed )
@@ -829,6 +837,7 @@ static qboolean BotHeadTowardWaypointFindInitial(bot_t &pBot)
    int i;
 
    pBot.waypoint_top_of_ladder = FALSE;
+   pBot.prev_distance_waypoint = -1;
 
    // did we just come off of a ladder or are we underwater?
    if (((pBot.f_end_use_ladder_time + 2.0) > gpGlobals->time) || pBot.b_in_water)
@@ -942,6 +951,54 @@ static void BotClimbOutOfWater(bot_t &pBot)
 }
 
 
+// Turning circle of the bot, compared to one that turns at full speed.
+static float BotTurnSlowness(const bot_t &pBot)
+{
+   return fmaxf(skill_settings[pBot.bot_skill].turn_slowness, 1.0f);
+}
+
+
+// Near target can be inside of the turning circle, slow down so that bot does not circle around it.
+static void BotSlowDownInTurn(bot_t &pBot, const Vector &v_target)
+{
+   edict_t *pEdict = pBot.pEdict;
+
+   if (!pBot.b_on_ground || pBot.b_on_ladder || pBot.jump_state != JUMP_NONE)
+      return;
+
+   Vector v_offset = v_target - pEdict->v.origin;
+   v_offset.z = 0;
+   float distance = v_offset.Length();
+
+   float circle_size = TURN_CIRCLE_SIZE * BotTurnSlowness(pBot);
+
+   Vector v_yaw(0, pEdict->v.v_angle.y, 0);
+   qboolean is_ahead = DotProduct(v_offset, UTIL_AnglesToForward(v_yaw)) > 0;
+
+   // going straight there?
+   if (distance >= circle_size || (is_ahead && fabs(DotProduct(v_offset, UTIL_AnglesToRight(v_yaw))) <= 20.0f))
+      return;
+
+   pBot.f_move_speed = fminf(fmaxf(pBot.f_max_speed * distance / circle_size, 50.0f), pBot.f_max_speed);
+   pBot.b_not_maxspeed = TRUE;
+}
+
+
+void BotTurnToItem(bot_t &pBot)
+{
+   edict_t *pEdict = pBot.pEdict;
+   edict_t *pItem = pBot.pBotPickupItem;
+
+   // ladder is not solid, but does not have origin either
+   Vector v_item = (strncmp("func_", STRING(pItem->v.classname), 5) == 0) ? VecBModelOrigin(pItem) : UTIL_GetOriginWithExtent(pBot, pItem);
+
+   pEdict->v.ideal_yaw = UTIL_VecToAngles(v_item - pEdict->v.origin).y;
+   BotFixIdealYaw(pEdict);
+
+   BotSlowDownInTurn(pBot, v_item);
+}
+
+
 // Swimming at full speed while turning makes bot circle around the waypoint.
 static void BotSlowDownInWaterTurn(bot_t &pBot)
 {
@@ -1028,6 +1085,12 @@ static qboolean BotHeadTowardWaypointCalcTouching(bot_t &pBot)
    if (BotIsUsingTeleport(pBot))
       return FALSE;
 
+   if (pBot.prev_distance_waypoint != pBot.curr_waypoint_index)
+   {
+      pBot.prev_distance_waypoint = pBot.curr_waypoint_index;
+      pBot.prev_waypoint_distance = 0.0f;
+   }
+
    // find the distance to the target waypoint
    float waypoint_distance = (pEdict->v.origin - pBot.waypoint_origin).Length();
 
@@ -1083,9 +1146,14 @@ static qboolean BotHeadTowardWaypointCalcTouching(bot_t &pBot)
    // bot has to get on the lift
    qboolean is_lift = (waypoints[pBot.curr_waypoint_index].flags & (W_FL_LIFT_START | W_FL_LIFT_END)) != 0;
 
+   // distance grows also when bot is still turning towards a waypoint that is farther away
+   Vector v_away = pEdict->v.origin - pBot.waypoint_origin;
+   float pass_distance = (pBot.curr_waypoint_index == pBot.waypoint_goal) ? PASS_GOAL_DISTANCE : PASS_WAYPOINT_DISTANCE * BotTurnSlowness(pBot);
+   qboolean is_near = v_away.Make2D().Length() <= pass_distance && fabs(v_away.z) <= PASS_HEIGHT;
+
    // did the bot run past the waypoint? (prevent the loop-the-loop problem)
    if (!is_lift && !swim_to_ladder && !leaving_ladder && !BotIsArrivingToCampPlace(pBot) && !BotIsClimbingToLand(pBot) && (pBot.prev_waypoint_distance > 1.0f) &&
-       (waypoint_distance > pBot.prev_waypoint_distance))
+       is_near && (waypoint_distance > pBot.prev_waypoint_distance))
       touching = TRUE;
 
    // are we close enough to a target waypoint...
@@ -1109,8 +1177,11 @@ static void BotHeadTowardWaypointHandleGoalReached(bot_t &pBot)
    if (waypoints[pBot.waypoint_goal].flags & (W_FL_LONGJUMP| W_FL_HEALTH | W_FL_ARMOR | W_FL_AMMO | W_FL_WEAPON))
    {
       pBot.pBotPickupItem = WaypointFindItem(pBot.waypoint_goal);
-      pBot.f_find_item = gpGlobals->time + 0.2;
-      pBot.f_last_item_found = gpGlobals->time;
+      if (BotIsIgnoringItem(pBot, pBot.pBotPickupItem))
+         pBot.pBotPickupItem = NULL;
+      pBot.f_find_item = (pBot.pBotPickupItem != NULL) ? gpGlobals->time : gpGlobals->time + 0.2f;
+      if (pBot.pBotPickupItem != NULL)
+         pBot.f_last_item_found = gpGlobals->time;
    }
 
    if (pBot.pBotEnemy != NULL)
@@ -1267,6 +1338,25 @@ static qboolean BotHeadTowardWaypointFindNextRoute(bot_t &pBot, qboolean waypoin
    }
 
    return TRUE;
+}
+
+
+// Bot was shooting, getting an item or something else for a while. That time is not for getting to the waypoint.
+static void BotHeadTowardWaypoint_SkipOtherTime( bot_t &pBot )
+{
+   float last_time = pBot.f_waypoint_heading_time;
+
+   pBot.f_waypoint_heading_time = gpGlobals->time;
+
+   if (gpGlobals->time - last_time < 0.2f)
+      return;
+
+   pBot.prev_waypoint_distance = 0.0f;
+
+   // waypoints are not used either for a moment after getting stuck
+   last_time = fmaxf(last_time, pBot.f_look_for_waypoint_time);
+   if (last_time < gpGlobals->time)
+      pBot.f_waypoint_time = fminf(pBot.f_waypoint_time + gpGlobals->time - last_time, gpGlobals->time);
 }
 
 
@@ -1480,6 +1570,7 @@ static void BotHeadTowardWaypoint_UpdateViewAngles( bot_t &pBot )
 
 qboolean BotHeadTowardWaypoint( bot_t &pBot )
 {
+   BotHeadTowardWaypoint_SkipOtherTime(pBot);
    BotHeadTowardWaypoint_CheckTimeout(pBot);
 
    // find new waypoint for sound we are tracking
@@ -1518,6 +1609,12 @@ qboolean BotHeadTowardWaypoint( bot_t &pBot )
 
    BotClimbOutOfWater(pBot);
    BotSlowDownInWaterTurn(pBot);
+
+   // goal was just reached, get the item before going to the next waypoint
+   if (pBot.pBotPickupItem != NULL && !pBot.b_in_water)
+      BotTurnToItem(pBot);
+   else if (pBot.curr_waypoint_index == pBot.waypoint_goal)
+      BotSlowDownInTurn(pBot, pBot.waypoint_origin);
 
    return TRUE;
 }
