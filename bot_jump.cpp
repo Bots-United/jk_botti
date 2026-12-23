@@ -1171,6 +1171,7 @@ static void BotJumpRunUp(bot_t &pBot)
    Vector v_offset = link.v_launch - pEdict->v.origin;
    v_offset.z = 0;
    float ahead = DotProduct(v_offset, v_dir);
+   qboolean at_launch = v_offset.Length() <= JUMP_MIN_MARGIN;
 
    float time;
    float speed = JumpLongjumpSpeed(pEdict->v.origin, link.v_land, time);
@@ -1188,23 +1189,24 @@ static void BotJumpRunUp(bot_t &pBot)
    qboolean aligned = speed > 0.0f && v_miss.Make2D().Length() < JUMP_MAX_MISS;
 
    v_velocity.z = LONGJUMP_UP_SPEED;
-   if (aligned && v_offset.Length() <= JUMP_MIN_MARGIN)
+   if (aligned && at_launch)
       aligned = JumpFlightIsClear(pEdict->v.origin + Vector(0, 0, 1), v_velocity, time, dont_ignore_monsters, pEdict);
+
+   const qboolean can_jump = aligned && at_launch && pBot.b_on_ground && !pBot.b_ducking;
 
    if (ahead > 100.0f)
       pBot.v_jump_move = (v_offset - v_dir * (ahead - 64.0f)).Normalize() * pBot.f_max_speed;
-   else if (aligned)
+   else if (can_jump)
       pBot.v_jump_move = v_dir * pBot.f_max_speed;
    else
    {
-      // slow down and wait at the launch place
+      // go to the launch place and wait there
       pBot.v_jump_move = v_offset * 5.0f;
       if (pBot.v_jump_move.Length() > pBot.f_max_speed)
          pBot.v_jump_move = pBot.v_jump_move.Normalize() * pBot.f_max_speed;
    }
 
-   if (!aligned || v_offset.Length() > JUMP_MIN_MARGIN || pEdict->v.velocity.Make2D().Length() <= 55.0f ||
-       !pBot.b_on_ground || pBot.b_ducking)
+   if (!can_jump || pEdict->v.velocity.Make2D().Length() <= 55.0f)
       return;
 
    pBot.b_longjump_do_jump = TRUE;

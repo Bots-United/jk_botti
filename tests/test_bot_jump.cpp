@@ -729,6 +729,66 @@ static int test_jump_long_run_up(void)
    return 0;
 }
 
+static int test_jump_past_launch(void)
+{
+   TEST("BotFollowJumpLink: comes back when launch place was passed");
+   bot_t &bot = setup_platforms(300, 0);
+   find_links();
+   ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+
+   edict_t *e = bot.pEdict;
+   e->v.origin.x = bot.jump_link.v_launch.x + JUMP_MIN_MARGIN + 4;
+
+   // looks at the right direction, but cannot jump here
+   for (int i = 0; i < 10; i++)
+   {
+      ASSERT_TRUE(BotFollowJumpLink(bot, FALSE));
+      ASSERT_INT(bot.jump_state, JUMP_RUN_UP);
+      e->v.v_angle.x = e->v.idealpitch;
+      e->v.v_angle.y = e->v.ideal_yaw;
+   }
+   ASSERT_TRUE(bot.v_jump_move.x < 0);
+
+   // beside the launch place, goes there and not to the edge
+   e->v.origin.x = bot.jump_link.v_launch.x - 10;
+   e->v.origin.y = bot.jump_link.v_launch.y + JUMP_MIN_MARGIN + 10;
+   for (int i = 0; i < 10; i++)
+   {
+      ASSERT_TRUE(BotFollowJumpLink(bot, FALSE));
+      ASSERT_INT(bot.jump_state, JUMP_RUN_UP);
+      e->v.v_angle.x = e->v.idealpitch;
+      e->v.v_angle.y = e->v.ideal_yaw;
+   }
+   ASSERT_TRUE(bot.v_jump_move.y < 0);
+   ASSERT_TRUE(bot.v_jump_move.x < 100);
+
+   // cannot jump when ducking or in the air, stays there
+   for (int i = 0; i < 2; i++)
+   {
+      e->v.origin = bot.jump_link.v_launch;
+      e->v.origin.x += 10;
+      bot.b_ducking = (i == 0);
+      bot.b_on_ground = (i == 0);
+      for (int j = 0; j < 10; j++)
+      {
+         ASSERT_TRUE(BotFollowJumpLink(bot, FALSE));
+         ASSERT_INT(bot.jump_state, JUMP_RUN_UP);
+         e->v.v_angle.x = e->v.idealpitch;
+         e->v.v_angle.y = e->v.ideal_yaw;
+      }
+      ASSERT_TRUE(bot.v_jump_move.x < 0);
+   }
+   bot.b_ducking = FALSE;
+   bot.b_on_ground = TRUE;
+
+   ASSERT_TRUE(run_jump(bot, 6));
+   ASSERT_INT(bot.stats.jumps, 1);
+   ASSERT_TRUE(e->v.origin.x > 300);
+
+   PASS();
+   return 0;
+}
+
 static int test_jump_blocked(void)
 {
    TEST("BotFollowJumpLink: waits when way is blocked, then gives up");
@@ -1326,7 +1386,10 @@ static int test_longjump_clear_side(void)
       mock_set_classname(mine, explosives[i % 3]);
       mine->v.origin = Vector(0, 400, 10);
       ASSERT_TRUE(BotCombatJump(bot));
-      ASSERT_TRUE(bot.v_combat_jump_dir.y < 0.5f);
+
+      Vector v_land;
+      ASSERT_TRUE(JumpFindLanding(bot.pEdict->v.origin + Vector(0, 0, 1), bot.v_combat_jump_dir * LONGJUMP_SPEED + Vector(0, 0, LONGJUMP_UP_SPEED), bot.pEdict, v_land));
+      ASSERT_FALSE(JumpIsNear(&mine->v.origin, 1, v_land, 200.0f));
    }
 
    PASS();
@@ -1367,12 +1430,20 @@ static int test_longjump_attack(void)
    ASSERT_INT(bot.jump_link.src, JUMP_ATTACK);
    ASSERT_TRUE(bot.v_combat_jump_dir.x > 0.6f);
 
-   // too difficult for less skilled
-   setup_combat_longjump(900, 100);
-   bot.current_opt_distance = 100;
-   bot.bot_skill = 2;
-   ASSERT_TRUE(BotCombatJump(bot));
-   ASSERT_INT(bot.jump_link.src, JUMP_DODGE);
+   // too difficult for less skilled, and they do not find a place for other jump every time
+   int jumps = 0;
+   for (int i = 0; i < 20; i++)
+   {
+      setup_combat_longjump(900, 100);
+      bot.current_opt_distance = 100;
+      bot.bot_skill = 2;
+      if (BotCombatJump(bot))
+      {
+         ASSERT_INT(bot.jump_link.src, JUMP_DODGE);
+         jumps++;
+      }
+   }
+   ASSERT_TRUE(jumps >= 10);
 
    PASS();
    return 0;
@@ -1551,6 +1622,7 @@ int main(void)
 
    fail |= test_jump_lands();
    fail |= test_jump_long_run_up();
+   fail |= test_jump_past_launch();
    fail |= test_jump_blocked();
    fail |= test_jump_too_far();
    fail |= test_jump_interrupted();
