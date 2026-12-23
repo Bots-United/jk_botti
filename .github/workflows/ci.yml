@@ -116,11 +116,19 @@ jobs:
       - name: Run tests with ASAN and UBSAN
         run: make sanitize
 
+  tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - name: Run tests of tools
+        run: python3 -m unittest discover tools
+
   build:
     uses: ./.github/workflows/build.yml
 
   package:
-    needs: [test, sanitize, test-clang, sanitize-clang, build]
+    needs: [test, sanitize, test-clang, sanitize-clang, tools, build]
     uses: ./.github/workflows/package.yml
     with:
       version: snapshot
