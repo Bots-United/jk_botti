@@ -24,6 +24,7 @@ void mock_reset(void);
 // Edict helpers
 edict_t *mock_alloc_edict(void);
 void mock_set_classname(edict_t *e, const char *name);
+edict_t *mock_alloc_ladder(const Vector &mins, const Vector &maxs);
 
 // Register a func_breakable in the breakable list
 void mock_add_breakable(edict_t *pEdict, int material_breakable);

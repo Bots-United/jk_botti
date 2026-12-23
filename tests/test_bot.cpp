@@ -158,7 +158,10 @@ void BotClient_Valve_DeathMsg(void *p, int bot_index) { (void)p; (void)bot_index
 void BotClient_Valve_ScreenFade(void *p, int bot_index) { (void)p; (void)bot_index; }
 
 // bot_navigate.cpp functions
-void BotOnLadder(bot_t &pBot, float moved_distance) { (void)pBot; (void)moved_distance; }
+static int mock_BotOnLadder_count = 0;
+static int mock_BotOffLadder_count = 0;
+void BotOnLadder(bot_t &pBot, float moved_distance) { (void)pBot; (void)moved_distance; mock_BotOnLadder_count++; }
+void BotOffLadder(bot_t &pBot) { (void)pBot; mock_BotOffLadder_count++; }
 void BotUnderWater(bot_t &pBot) { (void)pBot; }
 static qboolean mock_BotIsLeavingWater_ret = FALSE;
 qboolean BotIsLeavingWater(const bot_t &pBot) { (void)pBot; return mock_BotIsLeavingWater_ret; }
@@ -3996,43 +3999,26 @@ static int test_BotJustWanderAround_waypoint_found(void)
    return 0;
 }
 
-static int test_BotJustWanderAround_on_ladder(void)
+static int test_BotJustWanderAround_ladder(void)
 {
-   TEST("BotJustWanderAround: on ladder -> sets ladder time");
+   TEST("BotJustWanderAround: ladder handling on and off ladder");
    setup_engine_funcs();
 
    edict_t *e = mock_alloc_edict();
    bot_t bot;
    setup_alive_bot(bot, e);
+   mock_BotOnLadder_count = 0;
+   mock_BotOffLadder_count = 0;
+
    bot.b_on_ladder = TRUE;
-   bot.f_end_use_ladder_time = 0; // long ago
-   bot.f_start_use_ladder_time = 0;
-
    BotJustWanderAround(bot, 10.0f);
+   ASSERT_INT(mock_BotOnLadder_count, 1);
+   ASSERT_INT(mock_BotOffLadder_count, 0);
 
-   ASSERT_TRUE(bot.f_start_use_ladder_time == gpGlobals->time);
-   ASSERT_TRUE(bot.f_end_use_ladder_time == gpGlobals->time);
-   ASSERT_TRUE(bot.f_dont_avoid_wall_time > gpGlobals->time);
-
-   PASS();
-   return 0;
-}
-
-static int test_BotJustWanderAround_just_off_ladder(void)
-{
-   TEST("BotJustWanderAround: just off ladder -> reset dir");
-   setup_engine_funcs();
-
-   edict_t *e = mock_alloc_edict();
-   bot_t bot;
-   setup_alive_bot(bot, e);
    bot.b_on_ladder = FALSE;
-   bot.f_end_use_ladder_time = gpGlobals->time - 0.5f; // just got off (< 1.0 ago)
-   bot.ladder_dir = LADDER_UP;
-
    BotJustWanderAround(bot, 10.0f);
-
-   ASSERT_INT(bot.ladder_dir, LADDER_UNKNOWN);
+   ASSERT_INT(mock_BotOnLadder_count, 1);
+   ASSERT_INT(mock_BotOffLadder_count, 1);
 
    PASS();
    return 0;
@@ -4238,29 +4224,6 @@ static int test_BotJustWanderAround_stuck_random_turn_pickup(void)
    return 0;
 }
 
-static int test_BotJustWanderAround_ladder_stuck_timeout(void)
-{
-   TEST("BotJustWanderAround: ladder stuck > 5s -> random turn");
-   setup_engine_funcs();
-
-   edict_t *e = mock_alloc_edict();
-   bot_t bot;
-   setup_alive_bot(bot, e);
-   bot.b_on_ladder = TRUE;
-   bot.f_start_use_ladder_time = gpGlobals->time - 6.0f; // > 5s ago
-   bot.f_end_use_ladder_time = gpGlobals->time; // currently on ladder
-
-   mock_BotRandomTurn_count = 0;
-   BotJustWanderAround(bot, 10.0f);
-
-   ASSERT_TRUE(mock_BotRandomTurn_count > 0);
-   ASSERT_TRUE(bot.f_find_item > gpGlobals->time);
-   ASSERT_FLOAT(bot.f_start_use_ladder_time, 0.0f);
-
-   PASS();
-   return 0;
-}
-
 // ============================================================
 // Phase 3: BotDoStrafe
 // ============================================================
@@ -4411,127 +4374,6 @@ static int test_BotDoStrafe_ladder_waypoint_fast(void)
 
    ASSERT_FLOAT(bot.f_move_speed, 150.0f * bot.f_move_direction);
    ASSERT_TRUE(bot.b_not_maxspeed == TRUE);
-
-   PASS();
-   return 0;
-}
-
-static int test_BotDoStrafe_ladder_waypoint_slow(void)
-{
-   TEST("BotDoStrafe: ladder with waypoint, velocity < 20");
-   setup_engine_funcs();
-
-   edict_t *e = mock_alloc_edict();
-   bot_t bot;
-   setup_alive_bot(bot, e);
-   bot.pBotEnemy = NULL;
-   bot.b_on_ladder = TRUE;
-   bot.curr_waypoint_index = 0;
-   waypoints[0].flags = W_FL_LADDER;
-   waypoints[0].origin = Vector(0, 100, 50);
-   num_waypoints = 1;
-
-   // Set velocity < 20 in 2D
-   e->v.velocity = Vector(0, 5, 0);
-   e->v.v_angle = Vector(0, 0, 0);
-
-   BotDoStrafe(bot);
-
-   ASSERT_FLOAT(bot.f_move_speed, 150.0f * bot.f_move_direction);
-
-   PASS();
-   return 0;
-}
-
-static int test_BotDoStrafe_ladder_angle_variations(void)
-{
-   TEST("BotDoStrafe: ladder angle_diff > 45 -> strafe right");
-   setup_engine_funcs();
-
-   edict_t *e = mock_alloc_edict();
-   bot_t bot;
-   setup_alive_bot(bot, e);
-   bot.pBotEnemy = NULL;
-   bot.b_on_ladder = TRUE;
-   bot.curr_waypoint_index = 0;
-   waypoints[0].flags = W_FL_LADDER;
-   waypoints[0].origin = Vector(100, 100, 50);
-   num_waypoints = 1;
-
-   // Velocity going right at high speed (angle_diff = 90 > 45)
-   e->v.velocity = Vector(30, 0, 0); // moving at yaw 0
-   e->v.v_angle = Vector(0, -90, 0); // looking at yaw -90
-
-   BotDoStrafe(bot);
-
-   ASSERT_FLOAT(bot.f_strafe_direction, -1.0f); // strafe right
-   ASSERT_FLOAT(bot.f_move_direction, 1.0f);
-   ASSERT_FLOAT(bot.f_move_speed, 150.0f * bot.f_move_direction);
-
-   PASS();
-   return 0;
-}
-
-static int test_BotDoStrafe_ladder_angle_behind(void)
-{
-   TEST("BotDoStrafe: ladder angle_diff > 135 -> move forward (fast)");
-   setup_engine_funcs();
-
-   edict_t *e = mock_alloc_edict();
-   bot_t bot;
-   setup_alive_bot(bot, e);
-   bot.pBotEnemy = NULL;
-   bot.b_on_ladder = TRUE;
-   bot.curr_waypoint_index = 0;
-   waypoints[0].flags = W_FL_LADDER;
-   waypoints[0].origin = Vector(100, 100, 50);
-   num_waypoints = 1;
-
-   // Velocity nearly opposite to look direction (angle_diff ~= 170 > 135)
-   // move_dir = yaw of velocity, look_dir = v_angle.y
-   // angle_diff = WrapAngle(move_dir - look_dir)
-   // velocity at yaw ~0, looking at yaw ~-170 -> angle_diff ~= 170
-   e->v.velocity = Vector(30, 1, 0);   // moving at yaw ~0
-   e->v.v_angle = Vector(0, -170, 0);  // looking at yaw -170
-
-   BotDoStrafe(bot);
-
-   // angle_diff > 135: should move forward (not strafe)
-   ASSERT_FLOAT(bot.f_strafe_direction, 0.0f);
-   ASSERT_FLOAT(bot.f_move_direction, 1.0f);
-
-   PASS();
-   return 0;
-}
-
-static int test_BotDoStrafe_ladder_angle_behind_slow(void)
-{
-   TEST("BotDoStrafe: ladder angle_diff <= -135 -> move backward (slow)");
-   setup_engine_funcs();
-
-   edict_t *e = mock_alloc_edict();
-   bot_t bot;
-   setup_alive_bot(bot, e);
-   bot.pBotEnemy = NULL;
-   bot.b_on_ladder = TRUE;
-   bot.curr_waypoint_index = 0;
-   waypoints[0].flags = W_FL_LADDER;
-   waypoints[0].origin = Vector(100, 100, 50);
-   num_waypoints = 1;
-
-   // Slow velocity, waypoint behind look direction
-   // waypoint_dir ~= 45, look_dir = -135 -> angle_diff = WrapAngle(45 - (-135)) = WrapAngle(180) = 180 or -180
-   // Let's use look_dir = 180+45 = 225 -> wrapped = -135
-   // waypoint at (100,100,50) from origin (0,0,0): yaw = atan2(100,100) ~= 45
-   // angle_diff = WrapAngle(45 - 225) = WrapAngle(-180) = 180 > 135
-   e->v.velocity = Vector(0, 5, 0); // slow velocity
-   e->v.v_angle = Vector(0, 225, 0); // looking away from waypoint
-
-   BotDoStrafe(bot);
-
-   // angle_diff > 135: should move backward (slow path)
-   ASSERT_FLOAT(bot.f_strafe_direction, 0.0f);
-   ASSERT_FLOAT(bot.f_move_direction, -1.0f);
 
    PASS();
    return 0;
@@ -5642,8 +5484,7 @@ int main(void)
 
    // Phase 2: BotJustWanderAround
    fail |= test_BotJustWanderAround_waypoint_found();
-   fail |= test_BotJustWanderAround_on_ladder();
-   fail |= test_BotJustWanderAround_just_off_ladder();
+   fail |= test_BotJustWanderAround_ladder();
    fail |= test_BotJustWanderAround_stuck_corner();
    fail |= test_BotJustWanderAround_wall_left_first();
    fail |= test_BotJustWanderAround_wall_right_first();
@@ -5653,17 +5494,12 @@ int main(void)
    fail |= test_BotJustWanderAround_stuck_jump_recent();
    fail |= test_BotJustWanderAround_stuck_duck_under();
    fail |= test_BotJustWanderAround_stuck_random_turn_pickup();
-   fail |= test_BotJustWanderAround_ladder_stuck_timeout();
 
    // Phase 3: BotDoStrafe
    fail |= test_BotDoStrafe_combat_battle_strafe();
    fail |= test_BotDoStrafe_combat_optimal_dist();
    fail |= test_BotDoStrafe_combat_wall_checks();
    fail |= test_BotDoStrafe_ladder_waypoint_fast();
-   fail |= test_BotDoStrafe_ladder_waypoint_slow();
-   fail |= test_BotDoStrafe_ladder_angle_variations();
-   fail |= test_BotDoStrafe_ladder_angle_behind();
-   fail |= test_BotDoStrafe_ladder_angle_behind_slow();
 
    // Phase 4: BotFindItem weapon/ammo
    fail |= test_BotFindItem_weapon_dont_have();

@@ -213,7 +213,9 @@ static void BotSpawnInit_BehaviorAndInventory( bot_t &pBot )
    pBot.b_not_maxspeed = FALSE;
 
    pBot.ladder_dir = LADDER_UNKNOWN;
-   pBot.f_start_use_ladder_time = 0.0;
+   pBot.f_ladder_blocked_time = 0.0;
+   pBot.f_ladder_progress_time = 0.0;
+   pBot.f_ladder_progress_height = 0.0;
    pBot.f_end_use_ladder_time = 0.0;
    pBot.waypoint_top_of_ladder = FALSE;
 
@@ -2040,58 +2042,15 @@ static void BotWanderFreeRoam(bot_t &pBot, float moved_distance)
       found_waypoint = BotHeadTowardWaypoint(pBot);
    }
 
-   // check if the bot is on a ladder...
    if (pBot.b_on_ladder)
-   {
-      // check if bot JUST got on the ladder...
-      if ((pBot.f_end_use_ladder_time + 1.0) < gpGlobals->time)
-      {
-         BotTrace(pBot, "ladder: enter wpt=%d p=%.0f,%.0f,%.0f",
-            pBot.curr_waypoint_index,
-            pBot.pEdict->v.origin.x, pBot.pEdict->v.origin.y, pBot.pEdict->v.origin.z);
-         pBot.f_start_use_ladder_time = gpGlobals->time;
-      }
-
-      // go handle the ladder movement
-      BotOnLadder( pBot, moved_distance );
-
-      pBot.f_dont_avoid_wall_time = gpGlobals->time + 2.0;
-      pBot.f_end_use_ladder_time = gpGlobals->time;
-   }
+      BotOnLadder(pBot, moved_distance);
    else
-   {
-      // check if the bot JUST got off the ladder...
-      if ((pBot.f_end_use_ladder_time + 1.0) > gpGlobals->time)
-      {
-         if (pBot.ladder_dir != LADDER_UNKNOWN)
-            BotTrace(pBot, "ladder: leave wpt=%d p=%.0f,%.0f,%.0f",
-               pBot.curr_waypoint_index,
-               pBot.pEdict->v.origin.x, pBot.pEdict->v.origin.y, pBot.pEdict->v.origin.z);
-         pBot.ladder_dir = LADDER_UNKNOWN;
-      }
-   }
+      BotOffLadder(pBot);
 
    // if the bot isn't headed toward a waypoint...
    if (found_waypoint == FALSE)
    {
       BotWanderCheckWalls(pBot, moved_distance);
-   }
-
-   // check if bot is on a ladder and has been on a ladder for
-   // more than 5 seconds...
-   if (pBot.b_on_ladder && (pBot.f_start_use_ladder_time > 0.0f) &&
-       ((pBot.f_start_use_ladder_time + 5.0) <= gpGlobals->time))
-   {
-      // bot is stuck on a ladder...
-      BotTrace(pBot, "ladder: stuck 5s wpt=%d p=%.0f,%.0f,%.0f",
-         pBot.curr_waypoint_index,
-         pBot.pEdict->v.origin.x, pBot.pEdict->v.origin.y, pBot.pEdict->v.origin.z);
-      BotRandomTurn(pBot);
-
-      // don't look for items for 2 seconds
-      pBot.f_find_item = gpGlobals->time + 2.0;
-
-      pBot.f_start_use_ladder_time = 0.0;  // reset start ladder time
    }
 
    BotWanderHandleStuck(pBot, moved_distance);
@@ -2302,116 +2261,6 @@ static void BotDoStrafeCombat(bot_t &pBot)
 }
 
 
-static void BotDoStrafeLadder_AlignWithVelocity(bot_t &pBot)
-{
-   edict_t *pEdict = pBot.pEdict;
-
-   // First kill off sideways movement
-   float move_dir = UTIL_VecToAngles(pEdict->v.velocity).y;
-   float look_dir = pEdict->v.v_angle.y;
-
-   float angle_diff = UTIL_WrapAngle(move_dir - look_dir);
-
-   if(angle_diff > 135.0f || angle_diff <= -135.0f)
-   {
-      // move forward
-      pBot.f_strafe_direction = 0.0;
-      pBot.f_move_direction = 1.0;
-   }
-   else if(angle_diff > 45.0f)
-   {
-      // strafe on right
-      pBot.f_strafe_direction = -1.0;
-      pBot.f_move_direction = 1.0;
-   }
-   else if(angle_diff <= -45.0f)
-   {
-      // strafe on left
-      pBot.f_strafe_direction = 1.0;
-      pBot.f_move_direction = 1.0;
-   }
-   else
-   {
-      // move backwards
-      pBot.f_strafe_direction = 0.0;
-      pBot.f_move_direction = -1.0;
-   }
-}
-
-
-static void BotDoStrafeLadder_AlignWithWaypoint(bot_t &pBot)
-{
-   edict_t *pEdict = pBot.pEdict;
-
-   // Then move towards waypoint sideways
-   Vector v_wp = waypoints[pBot.curr_waypoint_index].origin;
-   Vector v_dir = (v_wp - pEdict->v.origin);
-
-   Vector v_angles = UTIL_VecToAngles(v_dir);
-
-   float waypoint_dir = v_angles.y;
-   float look_dir = pEdict->v.v_angle.y;
-
-   float angle_diff = UTIL_WrapAngle(waypoint_dir - look_dir);
-
-   if(angle_diff > 135.0f || angle_diff <= -135.0f)
-   {
-      // move backwards
-      pBot.f_strafe_direction = 0.0;
-      pBot.f_move_direction = -1.0;
-   }
-   else if(angle_diff > 45.0f)
-   {
-      // strafe on left
-      pBot.f_strafe_direction = 1.0;
-      pBot.f_move_direction = 1.0;
-   }
-   else if(angle_diff <= -45.0f)
-   {
-      // strafe on right
-      pBot.f_strafe_direction = -1.0;
-      pBot.f_move_direction = 1.0;
-   }
-   else
-   {
-      // move forward
-      pBot.f_strafe_direction = 0.0;
-      pBot.f_move_direction = 1.0;
-   }
-}
-
-
-static void BotDoStrafeLadder(bot_t &pBot)
-{
-   edict_t *pEdict = pBot.pEdict;
-
-   // do we have ladder waypoint?
-   if(pBot.curr_waypoint_index != -1 && waypoints[pBot.curr_waypoint_index].flags & W_FL_LADDER)
-   {
-      if(pEdict->v.velocity.Make2D().Length() > 20.0f)
-      {
-         BotDoStrafeLadder_AlignWithVelocity(pBot);
-      }
-      else
-      {
-         BotDoStrafeLadder_AlignWithWaypoint(pBot);
-      }
-   }
-   else
-   {
-      // move forward
-      pBot.f_strafe_direction = 0.0;
-      pBot.f_move_direction = 1.0;
-   }
-
-   pBot.f_move_speed = 150.0f;
-   pBot.b_not_maxspeed = TRUE;
-
-   // set move direction
-   pBot.f_move_speed *= pBot.f_move_direction;
-}
-
-
 static void BotDoStrafeNormal(bot_t &pBot)
 {
    edict_t *pEdict = pBot.pEdict;
@@ -2463,10 +2312,13 @@ static void BotDoStrafe(bot_t &pBot)
    {
       BotDoStrafeCombat(pBot);
    }
-   // ladder strage - on ladder and know about ladder
+   // ladder movement is controlled with buttons, speed only tells that bot is not paused
    else if (pBot.b_on_ladder)
    {
-      BotDoStrafeLadder(pBot);
+      pBot.f_strafe_direction = 0.0;
+      pBot.f_move_direction = 1.0;
+      pBot.f_move_speed = 150.0f;
+      pBot.b_not_maxspeed = TRUE;
    }
    // normal strafe - time to strafe yet?
    else if (pBot.f_strafe_time < gpGlobals->time)

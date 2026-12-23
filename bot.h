@@ -188,7 +188,9 @@ typedef struct
    edict_t *pBotPickupItem;
 
    int ladder_dir;
-   float f_start_use_ladder_time;
+   float f_ladder_blocked_time;  // keep ladder_dir until this time, way to the next waypoint is blocked
+   float f_ladder_progress_time;  // when bot was last seen getting up or down
+   float f_ladder_progress_height;
    float f_end_use_ladder_time;
    qboolean  waypoint_top_of_ladder;
 

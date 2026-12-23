@@ -17,6 +17,11 @@ typedef struct player_s
 
    int last_waypoint;
 
+   // for detecting when waypointing player gets on or off ladder
+   qboolean was_on_ladder;
+   float f_ladder_check_time;
+   Vector v_ladder_check_origin;
+
    float last_time_not_facing_wall;
    float last_time_dead;
 
