@@ -2506,6 +2506,7 @@ static int test_head_toward_timeout_resets(void)
    ASSERT_INT(bot.curr_waypoint_index, -1);
    ASSERT_INT(bot.waypoint_goal, -1);
    ASSERT_INT(result, FALSE);
+   ASSERT_INT(bot.stats.nav_timeouts, 1);
    PASS();
    return 0;
 }

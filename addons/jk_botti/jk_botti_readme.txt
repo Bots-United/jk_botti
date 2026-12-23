@@ -74,6 +74,11 @@ going through a teleport as zero distance when selecting routes. Teleports that
 other map logic can lock are not used in routes. Connections are saved in the
 same way as those of ladders.
 
+Statistics of how bots move around the map are written to server log when map
+ends or bot leaves, if trace logging is enabled with 'bot_trace' in config.
+There is one line for each bot, with times in seconds. Server console command
+'jk_botti bot_stats' prints the same for the current map.
+
 Credits:
  * Based on HPB bot 4.0 by botman.
  * Uses BotAim code by Pierre-Marie Baty.

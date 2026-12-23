@@ -1593,10 +1593,12 @@ static int test_client_disconnect_removes_bot(void)
    bots[bot_idx].is_used = TRUE;
    bots[bot_idx].pEdict = pBot;
    bots[bot_idx].userid = 100;
+   bots[bot_idx].stats.f_alive = 10;
 
    api_table.pfnClientDisconnect(pBot);
 
    ASSERT_INT(bots[bot_idx].is_used, FALSE);
+   ASSERT_FLOAT(bots[bot_idx].stats.f_alive, 0);
    ASSERT_INT(bots[bot_idx].userid, 0);
    ASSERT_FLOAT(bots[bot_idx].f_kick_time, gpGlobals->time);
 
@@ -1675,9 +1677,14 @@ static int test_server_deactivate_frees_breakables(void)
    mock_add_breakable(pBreak, 1);
    ASSERT_PTR_NOT_NULL(UTIL_LookupBreakable(pBreak));
 
+   bots[3].is_used = TRUE;
+   bots[3].pEdict = mock_alloc_edict();
+   bots[3].stats.f_alive = 10;
+
    api_table.pfnServerDeactivate();
 
    ASSERT_PTR_NULL(UTIL_LookupBreakable(pBreak));
+   ASSERT_FLOAT(bots[3].stats.f_alive, 0);
 
    PASS();
    return 0;

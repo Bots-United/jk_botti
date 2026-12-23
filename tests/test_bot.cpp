@@ -669,6 +669,8 @@ static int test_BotSpawnInit_resets_fields(void)
    bot.camp_type = WPT_GOAL_SNIPE;
    bot.f_next_camp_time = 999;
    bot.b_last_origin_known = TRUE;
+   bot.stats.b_last_known = bot.stats.b_riding_lift = TRUE;
+   bot.stats.jumps = 7;
    bot.pLiftControl = e;
    bot.f_tripmine_deploy_end = 999;
 
@@ -678,6 +680,8 @@ static int test_BotSpawnInit_resets_fields(void)
    ASSERT_INT(bot.camp_type, WPT_GOAL_NONE);
    ASSERT_FLOAT(bot.f_next_camp_time, gpGlobals->time);
    ASSERT_FALSE(bot.b_last_origin_known);
+   ASSERT_FALSE(bot.stats.b_last_known || bot.stats.b_riding_lift);
+   ASSERT_INT(bot.stats.jumps, 7);
    ASSERT_PTR_NULL(bot.pLiftControl);
    ASSERT_FLOAT(bot.f_tripmine_deploy_end, 0.0f);
    ASSERT_FLOAT(bot.f_frame_accumulator, 1.0f / 30.0f);
@@ -5057,6 +5061,36 @@ static int test_BotThink_runaway_to_teleport(void)
    return 0;
 }
 
+static int test_BotThink_stats(void)
+{
+   TEST("BotThink: time alive and getting stuck are counted");
+   setup_engine_funcs();
+   edict_t *e = mock_alloc_edict();
+   bot_t bot;
+   setup_alive_bot(bot, e);
+   bot.f_speed_check_time = 0;
+   BotThink(bot);
+   ASSERT_FLOAT(bot.stats.f_alive, 0);
+
+   for (int i = 0; i < 3; i++)
+   {
+      gpGlobals->time += 0.5f;
+      bot.f_prev_speed = 100;
+      bot.curr_waypoint_index = -1;
+      BotThink(bot);
+   }
+   ASSERT_FLOAT_NEAR(bot.stats.f_alive, 1.5f, 0.001f);
+   ASSERT_INT(bot.stats.stuck, 1);
+
+   e->v.deadflag = DEAD_DEAD;
+   gpGlobals->time += 0.5f;
+   BotThink(bot);
+   ASSERT_FLOAT_NEAR(bot.stats.f_alive, 1.5f, 0.001f);
+
+   PASS();
+   return 0;
+}
+
 static int test_BotThink_grenade_on_lift(void)
 {
    TEST("BotThink: grenade -> does not back off from lift");
@@ -5776,6 +5810,7 @@ int main(void)
    fail |= test_BotThink_runaway_to_teleport();
    fail |= test_BotThink_grenade_found();
    fail |= test_BotThink_grenade_on_lift();
+   fail |= test_BotThink_stats();
    fail |= test_BotThink_drop_check();
 
    // Phase 6b: f_last_time_attacked retreat logic

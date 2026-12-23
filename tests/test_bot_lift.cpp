@@ -398,6 +398,8 @@ static int test_ride_up_button(void)
    ASSERT_TRUE(time > 0.8f && time < 4.0f);
    ASSERT_TRUE(is_up(bot));
    ASSERT_INT(num_uses, 1);
+   ASSERT_INT(bot.stats.lifts, 1);
+   ASSERT_INT(bot.stats.lifts_failed, 0);
    ASSERT_INT(bot.curr_waypoint_index, 2);
    ASSERT_TRUE(BotIsUsingLift(bot));
    ASSERT_TRUE(BotIsOnLiftAtWaypoint(bot));
@@ -494,6 +496,8 @@ static int test_ride_up_button_outside_missed(void)
    ASSERT_INT(bot.waypoint_goal, -1);
    ASSERT_TRUE(gpGlobals->time - start < LIFT_PATIENCE + 5.0f);
    ASSERT_TRUE(num_uses > 0);
+   ASSERT_INT(bot.stats.lifts, 0);
+   ASSERT_INT(bot.stats.lifts_failed, 1);
    ASSERT_TRUE(BotIsAvoidingLift(bot, 2));
    PASS();
    return 0;
@@ -825,6 +829,54 @@ static int test_ride_fighting(void)
    return 0;
 }
 
+static int test_ride_fighting_counted(void)
+{
+   TEST("ride up: whole ride with shooting is counted");
+   bot_t &bot = setup_button_lift();
+   bot.lift_index = -1;
+   set_lift_state(GOING_UP);
+   for (int i = 0; i < 1000 && lift_state == GOING_UP; i++)
+      step(bot, TRUE);
+   ASSERT_TRUE(is_up(bot));
+   step(bot, TRUE);
+   step(bot, TRUE);
+   ASSERT_INT(bot.stats.lifts, 1);
+   ASSERT_FALSE(bot.stats.b_riding_lift);
+
+   PASS();
+   return 0;
+}
+
+static int test_ride_waypoint_lost(void)
+{
+   TEST("ride up: counted also when waypoint is lost");
+   bot_t &bot = setup_button_lift();
+   set_lift_state(GOING_UP);
+   step(bot);
+   ASSERT_TRUE(bot.stats.b_riding_lift);
+   bot.curr_waypoint_index = -1;
+   for (int i = 0; i < 1000 && lift_state == GOING_UP; i++)
+   {
+      ASSERT_INT(bot.stats.lifts, 0);
+      step(bot);
+   }
+   step(bot);
+   ASSERT_INT(bot.stats.lifts, 1);
+
+   // jumped off
+   bot_t &other = setup_button_lift();
+   set_lift_state(GOING_UP);
+   step(other);
+   other.jump_state = JUMP_FLYING;
+   other.pEdict->v.groundentity = NULL;
+   place_bot(other, 300, 0, 200);
+   step(other);
+   ASSERT_FALSE(other.stats.b_riding_lift);
+   ASSERT_INT(other.stats.lifts, 0);
+   PASS();
+   return 0;
+}
+
 static int test_ride_jumping(void)
 {
    TEST("ride up: bot in the air is still on the lift");
@@ -1096,6 +1148,8 @@ int main(void)
    fail |= test_stacked_lifts();
    fail |= test_ride_missed();
    fail |= test_ride_fighting();
+   fail |= test_ride_fighting_counted();
+   fail |= test_ride_waypoint_lost();
    fail |= test_ride_jumping();
    fail |= test_brake();
    fail |= test_not_holding();

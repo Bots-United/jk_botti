@@ -275,6 +275,18 @@ static int test_AmmoPickup_adds_to_existing(void)
    ASSERT_INT(bots[bi].m_rgAmmo[3], 18);
    ASSERT_INT(bots[bi].current_weapon.iAmmo1, 18);
 
+   // items are counted from three messages
+   bots[bi].need_to_initialize = TRUE;
+   msg_int(BotClient_Valve_AmmoPickup, bi, 3);
+   msg_int(BotClient_Valve_AmmoPickup, bi, 8);
+   ASSERT_INT(bots[bi].stats.items, 1);
+   gpGlobals->time += 1;
+   msg_int(BotClient_Valve_WeaponPickup, bi, VALVE_WEAPON_SHOTGUN);
+   ASSERT_INT(bots[bi].stats.items, 2);
+   gpGlobals->time += 1;
+   msg_str(BotClient_Valve_ItemPickup, bi, "item_healthkit");
+   ASSERT_INT(bots[bi].stats.items, 3);
+
    PASS();
    return 0;
 }

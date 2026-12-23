@@ -29,6 +29,9 @@ void BotTraceUpdateCache(void);
 // calling the function, avoiding all call overhead when tracing is off.
 void BotTracePrintf(bot_t &pBot, const char *fmt, ...);
 
+// Write to server log only, without checking the trace level.
+void BotTraceLog(bot_t &pBot, const char *message);
+
 // Convert WPT_GOAL_* constant to readable string
 const char *BotTraceGoalTypeName(int goal_type);
 

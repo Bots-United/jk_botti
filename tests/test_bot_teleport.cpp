@@ -212,6 +212,7 @@ static int test_check(void)
    ASSERT_INT(bot.prev_waypoint_index[0], -1);
    ASSERT_FLOAT(bot.f_waypoint_time, 100.0f);
    ASSERT_INT(num_interrupts, 1);
+   ASSERT_INT(bot.stats.teleports, 1);
    PASS();
 
    TEST("stays there on next frame");
@@ -349,6 +350,7 @@ static int test_avoid(void)
    BotGiveUpTeleport(bot);
    ASSERT_TRUE(BotIsAvoidingTeleport(bot, 0));
    ASSERT_FALSE(BotIsAvoidingTeleport(bot, 2));
+   ASSERT_INT(bot.stats.teleports_failed, 1);
    gpGlobals->time += TELEPORT_AVOID_TIME + 1;
    ASSERT_FALSE(BotIsAvoidingTeleport(bot, 0));
    PASS();
@@ -359,6 +361,7 @@ static int test_avoid(void)
    ASSERT_FALSE(BotIsUsingTeleport(bot));
    BotGiveUpTeleport(bot);
    ASSERT_INT(bot.teleport_avoided, -1);
+   ASSERT_INT(bot.stats.teleports_failed, 0);
    bot.curr_waypoint_index = -1;
    ASSERT_FALSE(BotIsUsingTeleport(bot));
    PASS();

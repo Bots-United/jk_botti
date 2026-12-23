@@ -556,6 +556,8 @@ static void BotLiftGiveUp(bot_t &pBot, int index, const char *reason)
 {
    BotTrace(pBot, "lift: give up, %s wpt=%d goal=%d", reason, pBot.curr_waypoint_index, pBot.waypoint_goal);
 
+   pBot.stats.lifts_failed++;
+   pBot.stats.b_riding_lift = FALSE;
    pBot.lift_avoided = index;
    pBot.f_lift_avoid_time = gpGlobals->time + LIFT_AVOID_TIME;
    pBot.f_lift_hold_start = 0;
@@ -825,6 +827,23 @@ static float LiftPatience(const lift_t &lift)
 }
 
 
+static void BotCheckLiftRideEnd(bot_t &pBot)
+{
+   if (!pBot.stats.b_riding_lift || pBot.stats.ridden_lift < 0 || pBot.stats.ridden_lift >= num_lifts)
+      return;
+
+   const lift_t &lift = lifts[pBot.stats.ridden_lift];
+   const qboolean on_lift = LiftExists(lift) && BotIsOnLift(pBot, lift);
+
+   if (on_lift && !lift.pEdict->v.velocity.is_zero_vector())
+      return;
+
+   pBot.stats.b_riding_lift = FALSE;
+   if (on_lift)
+      pBot.stats.lifts++;
+}
+
+
 // Wait for lift, make it move and stay on it until it has reached the other end.
 qboolean BotUseLiftRoute(bot_t &pBot, qboolean did_shoot)
 {
@@ -832,7 +851,10 @@ qboolean BotUseLiftRoute(bot_t &pBot, qboolean did_shoot)
    qboolean on_lift = FALSE, need_high = FALSE;
 
    if (num_lifts == 0 || pBot.curr_waypoint_index == -1 || pBot.b_on_ladder || pBot.b_in_water || pBot.jump_state != JUMP_NONE)
+   {
+      BotCheckLiftRideEnd(pBot);
       return FALSE;
+   }
 
    lift_t *pLift = BotFindOperatedLift(pBot, on_lift, need_high);
    if (pLift == NULL)
@@ -841,18 +863,30 @@ qboolean BotUseLiftRoute(bot_t &pBot, qboolean did_shoot)
 
       pLift = BotFindLiftInTheWay(pBot, on_lift, need_high);
       if (pLift == NULL)
+      {
+         BotCheckLiftRideEnd(pBot);
          return FALSE;
+      }
    }
 
    const lift_t &lift = *pLift;
    const int lift_index = pLift - lifts;
    qboolean is_moving = !lift.pEdict->v.velocity.is_zero_vector();
 
+   if (on_lift && is_moving)
+   {
+      pBot.stats.b_riding_lift = TRUE;
+      pBot.stats.ridden_lift = lift_index;
+   }
+
    if (did_shoot)
    {
       // fight without falling from the lift
       if (!on_lift || !is_moving)
+      {
+         BotCheckLiftRideEnd(pBot);
          return FALSE;
+      }
 
       pBot.f_move_speed = 0;
       pBot.f_lift_hold_time = gpGlobals->time;

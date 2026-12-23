@@ -19,6 +19,7 @@
 #include "bot_jump.h"
 #include "bot_teleport.h"
 #include "bot_trace.h"
+#include "bot_stats.h"
 #include "waypoint.h"
 
 extern WAYPOINT waypoints[MAX_WAYPOINTS];
@@ -226,6 +227,8 @@ void BotCheckTeleport(bot_t &pBot)
 
    BotTrace(pBot, "teleport: from=%d to=%d goal=%d", pBot.curr_waypoint_index, arrival, pBot.waypoint_goal);
 
+   BotStatsTeleported(pBot);
+
    // everything that was going on at the old place
    BotInterruptJump(pBot);
    if (pBot.f_tripmine_deploy_end > 0)
@@ -267,6 +270,7 @@ void BotGiveUpTeleport(bot_t &pBot)
 
    BotTrace(pBot, "teleport: give up wpt=%d", pBot.curr_waypoint_index);
 
+   pBot.stats.teleports_failed++;
    pBot.teleport_avoided = pBot.curr_waypoint_index;
    pBot.f_teleport_avoid_time = gpGlobals->time + TELEPORT_AVOID_TIME;
 }

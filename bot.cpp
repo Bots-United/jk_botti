@@ -21,6 +21,7 @@
 #include "bot_config_init.h"
 #include "bot_name_sanitize.h"
 #include "bot_trace.h"
+#include "bot_stats.h"
 #include "bot_jump.h"
 #include "bot_camp.h"
 #include "bot_lift.h"
@@ -121,6 +122,8 @@ static void BotSpawnInit_TimersAndPhysics( bot_t &pBot )
    pBot.waypoint_goal = -1;
    pBot.wpt_goal_type = WPT_GOAL_NONE;
    pBot.trace_last_stuck_wpt = -2;
+   pBot.stats.b_last_known = FALSE;
+   pBot.stats.b_riding_lift = FALSE;
    pBot.b_narrow_path = FALSE;
    pBot.v_prev_waypoint_origin = Vector(0, 0, 0);
    pBot.f_waypoint_goal_time = 0.0;
@@ -2029,6 +2032,7 @@ static void BotWanderHandleStuck(bot_t &pBot, float moved_distance)
          BotTrace(pBot, "stuck: wpt=%d goal=%d", pBot.curr_waypoint_index, pBot.waypoint_goal);
          pBot.trace_last_stuck_wpt = pBot.curr_waypoint_index;
       }
+      BotStatsStuck(pBot);
 
       pBot.f_dont_avoid_wall_time = gpGlobals->time + 1.0;
       pBot.f_look_for_waypoint_time = gpGlobals->time + 1.0;
@@ -2998,6 +3002,7 @@ void BotThink( bot_t &pBot )
    }
 
    BotCheckTeleport(pBot);
+   BotStatsThink(pBot);
 
    // don't do anything while blinded
    if (pBot.blinded_time > gpGlobals->time)
