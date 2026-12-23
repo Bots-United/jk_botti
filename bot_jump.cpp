@@ -23,6 +23,7 @@
 #include "bot_trace.h"
 #include "bot_jump.h"
 #include "bot_camp.h"
+#include "bot_lift.h"
 
 extern WAYPOINT waypoints[MAX_WAYPOINTS];
 extern int num_waypoints;
@@ -1110,7 +1111,7 @@ qboolean BotCombatJump(bot_t &pBot)
       return BotIsTurningForCombatJump(pBot);
 
    if (pBot.f_secondary_charging > 0.0f || pBot.f_primary_charging > 0.0f ||
-       pBot.b_in_water || pBot.b_on_ladder || !pBot.b_on_ground || pBot.b_ducking || BotIsCamping(pBot) ||
+       pBot.b_in_water || pBot.b_on_ladder || !pBot.b_on_ground || pBot.b_ducking || BotIsCamping(pBot) || BotIsUsingLift(pBot) ||
        pBot.f_reaction_target_time > gpGlobals->time || !FBitSet(pBot.pBotEnemy->v.flags, FL_CLIENT))
       return FALSE;
 

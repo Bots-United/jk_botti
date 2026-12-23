@@ -27,6 +27,7 @@
 #include "player.h"
 #include "bot_jump.h"
 #include "bot_camp.h"
+#include "bot_lift.h"
 
 #define Z_PREFIX
 #include "zlib/zlib.h"
@@ -172,6 +173,19 @@ static void WaypointDebug(void)
 #endif
 
 
+// Lift end is in the air when lift is not there.
+static qboolean WaypointIsMissingLift(int index)
+{
+   if (!(waypoints[index].flags & W_FL_LIFT_END))
+      return FALSE;
+
+   TraceResult tr;
+   UTIL_TraceMove(waypoints[index].origin, waypoints[index].origin - Vector(0, 0, 50), ignore_monsters, NULL, &tr);
+
+   return tr.flFraction > 0.999999f;
+}
+
+
 static inline int GetReachableFlags(int i1, int i2)
 {
    return((waypoints[i1].flags | waypoints[i2].flags) & (W_FL_LADDER | W_FL_CROUCH));
@@ -263,14 +277,15 @@ void WaypointInit(void)
 }
 
 
-static void WaypointAddPath(short int add_index, short int path_index)
+// Returns TRUE when path was not there already.
+static qboolean WaypointAddPath(short int add_index, short int path_index)
 {
    int i;
 
    if((waypoints[add_index].flags | waypoints[path_index].flags) & W_FL_DELETED)
    {
       UTIL_ConsolePrintf("%s", "Tried to add path to deleted waypoint!");
-      return;
+      return FALSE;
    }
 
    PATH &p = paths[add_index];
@@ -279,15 +294,17 @@ static void WaypointAddPath(short int add_index, short int path_index)
    {
       if(p.index[i] == -1 || p.index[i] == path_index)
       {
+         qboolean is_new = p.index[i] != path_index;
          p.index[i] = path_index;
-         return;
+         return is_new;
       }
    }
 
    if(i >= MAX_PATH_INDEX)
-      return;
+      return FALSE;
 
    p.index[p.last_idx_used++] = path_index;
+   return TRUE;
 }
 
 
@@ -328,12 +345,13 @@ int WaypointFindPath(int &path_index, int waypoint_index)
 }
 
 
-// calculate all the paths to this waypoint
-static void WaypointMakePathsWith(int index)
+// Calculate all the paths to this waypoint. Returns TRUE when paths were added.
+static qboolean WaypointMakePathsWith(int index)
 {
-   // calculate all the paths to this new waypoint
+   qboolean added = FALSE;
+
    if(!g_path_waypoint_enable)
-      return;
+      return FALSE;
 
    for (int i=0; i < num_waypoints; i++)
    {
@@ -349,7 +367,7 @@ static void WaypointMakePathsWith(int index)
          // check if the waypoint is reachable from the new one (one-way)
          if ( WaypointReachable(waypoints[index].origin, waypoints[i].origin, GetReachableFlags(index, i)))
          {
-            WaypointAddPath(index, i);
+            added |= WaypointAddPath(index, i);
          }
       }
 
@@ -359,10 +377,12 @@ static void WaypointMakePathsWith(int index)
          // check if the new one is reachable from the waypoint (other way)
          if ( WaypointReachable(waypoints[i].origin, waypoints[index].origin, GetReachableFlags(i, index)))
          {
-            WaypointAddPath(i, index);
+            added |= WaypointAddPath(i, index);
          }
       }
    }
+
+   return added;
 }
 
 
@@ -1368,7 +1388,7 @@ static qboolean WaypointAddSpawnItems(void)
    num_spawnpoints = 0;
    memset(&spawnpoints, 0, sizeof(spawnpoints));
 
-   return g_lifts_added || count;
+   return count > 0;
 }
 
 
@@ -1408,7 +1428,9 @@ static qboolean WaypointRepair(void)
 
 void WaypointAddSpawnObjects(void)
 {
-   qboolean changed = WaypointAddSpawnItems();
+   qboolean changed = WaypointAddSpawnItems() || g_lifts_added > 0;
+
+   g_lifts_added = 0;
 
    changed |= WaypointRepair();
 
@@ -1447,97 +1469,131 @@ void WaypointAutoSave(void)
 }
 
 
-//
+static qboolean WaypointHasPath(int from, int to)
+{
+   int path_index = -1;
+
+   for (int i = WaypointFindPath(path_index, from); i != -1; i = WaypointFindPath(path_index, from))
+      if (to == -1 ? !(waypoints[i].flags & (W_FL_LIFT_START | W_FL_LIFT_END)) : i == to)
+         return TRUE;
+
+   return FALSE;
+}
+
+
+// Is there a way from the lift start to its surroundings and back?
+static qboolean WaypointIsLiftStartConnected(int index_start)
+{
+   if (!WaypointHasPath(index_start, -1))
+      return FALSE;
+
+   for (int i = 0; i < num_waypoints; i++)
+      if (i != index_start && !(waypoints[i].flags & (W_FL_DELETED | W_FL_LIFT_START | W_FL_LIFT_END)) && WaypointHasPath(i, index_start))
+         return TRUE;
+
+   return FALSE;
+}
+
+
+static int WaypointFindLift(const Vector &origin, int flag)
+{
+   for (int i = 0; i < num_waypoints; i++)
+      if (!(waypoints[i].flags & W_FL_DELETED) && (waypoints[i].flags & flag) &&
+          (origin - waypoints[i].origin).Length() < 100.0f)
+         return i;
+
+   return -1;
+}
+
+
+static int WaypointAddLiftPoint(const Vector &origin, int flag)
+{
+   int index = WaypointFindFreeSlot();
+   if (index < 0) // out of space
+      return -1;
+
+   // increment total number of waypoints if adding at end of array...
+   if (index == num_waypoints)
+      num_waypoints++;
+
+   waypoints[index].origin = origin;
+   waypoints[index].flags = flag;
+   waypoints[index].itemflags = 0;
+   wp_display_time[index] = 0.0;
+
+   return index;
+}
+
+
+// Add waypoints for lift, or what is missing from existing ones.
 void WaypointAddLift(edict_t * pent, const Vector &start, const Vector &end)
 {
-   int index_start, index_end;
-
    if(end.z - start.z < 16.0f)
       return;
 
    TraceResult tr;
-   Vector origin = VecBModelOrigin(pent);
+   Vector spawn_origin = pent->v.origin;
 
-   Vector move = end - start;
+   // some lifts wait at the upper position
+   SET_ORIGIN(pent, start);
+
+   Vector origin = VecBModelOrigin(pent);
+   Vector stand_start = Vector(origin.x, origin.y, pent->v.absmax.z + 72/2);
+   Vector stand_end = stand_start + (end - start);
 
    // test if this is trap
-   Vector stand_start = Vector(origin.x, origin.y, pent->v.absmax.z + 72/2);
-   Vector stand_end = stand_start + move;
-
    UTIL_TraceDuck(stand_start, stand_end, ignore_monsters, NULL, &tr);
 
    if(tr.fAllSolid || tr.fStartSolid || tr.flFraction < 1.0f)
-      return;
-
-   // Detect if waypoints already exists for this lift
-   for(int i = 0; i < num_waypoints; i++)
    {
-      if(waypoints[i].flags & W_FL_DELETED)
-         continue;
-
-      //check start point
-      if(waypoints[i].flags & W_FL_LIFT_START)
-      {
-         if((stand_start - waypoints[i].origin).Length() < 100.0f)
-            return;
-      }
-
-      //check end point
-      if(waypoints[i].flags & W_FL_LIFT_END)
-      {
-         if((stand_end - waypoints[i].origin).Length() < 100.0f)
-            return;
-      }
+      SET_ORIGIN(pent, spawn_origin);
+      return;
    }
 
-   // Get two free waypoint indexes
-   index_start = WaypointFindFreeSlot();
-   if (index_start < 0) // out of space
-      return;
+   LiftAdd(pent, start, end);
 
-   // increment total number of waypoints if adding at end of array...
-   if (index_start == num_waypoints)
-      num_waypoints++;
+   int index_start = WaypointFindLift(stand_start, W_FL_LIFT_START);
+   int index_end = WaypointFindLift(stand_end, W_FL_LIFT_END);
+   qboolean new_start = index_start == -1, new_end = index_end == -1;
+   qboolean changed = FALSE;
 
-   index_end = WaypointFindFreeSlot(index_start);
-   if (index_end < 0) // out of space
-      return;
+   if (new_start)
+      index_start = WaypointAddLiftPoint(stand_start, W_FL_LIFT_START);
+   if (new_end && index_start != -1)
+      index_end = WaypointAddLiftPoint(stand_end, W_FL_LIFT_END);
 
-   // increment total number of waypoints if adding at end of array...
-   if (index_end == num_waypoints)
-      num_waypoints++;
-
-   // Add waypoints (W_FL_LIFT_START -> W_FL_LIFT_END)
-   waypoints[index_start].origin = stand_start;
-   waypoints[index_start].flags = W_FL_LIFT_START;
-   waypoints[index_start].itemflags = 0;
-
-   waypoints[index_end].origin = stand_end;
-   waypoints[index_end].flags = W_FL_LIFT_END;
-   waypoints[index_end].itemflags = 0;
-
-   // Add one way path
-   WaypointAddPath(index_start, index_end);
-
-   // Make path links with start point
-   WaypointMakePathsWith(index_start);
-
-   // Move lift to upper position and make path links with end point
-   SET_ORIGIN(pent, end);
-   WaypointMakePathsWith(index_end);
-   SET_ORIGIN(pent, start);
-
-   // done
-   g_lifts_added++;
-   g_waypoint_updated = TRUE;
-
-   if(0)
+   if (index_start != -1 && index_end != -1)
    {
-      UTIL_ConsolePrintf("%s\n", STRING(pent->v.classname));
-      UTIL_ConsolePrintf(" - start : %4.1f, %4.1f, %4.1f", start.x, start.y, start.z);
-      UTIL_ConsolePrintf(" - end   : %4.1f, %4.1f, %4.1f", end.x, end.y, end.z);
-      UTIL_ConsolePrintf(" - move  : %4.1f, %4.1f, %4.1f", move.x, move.y, move.z);
-      UTIL_ConsolePrintf(" - origin: %4.1f, %4.1f, %4.1f\n", origin.x, origin.y, origin.z);
+      if (!WaypointHasPath(index_start, index_end))
+      {
+         WaypointAddPath(index_start, index_end);
+         changed = TRUE;
+      }
+
+      if (new_start || !WaypointIsLiftStartConnected(index_start))
+         changed |= WaypointMakePathsWith(index_start) || new_start;
+
+      if (new_end || !WaypointHasPath(index_end, -1))
+      {
+         SET_ORIGIN(pent, end);
+         changed |= WaypointMakePathsWith(index_end) || new_end;
+      }
+
+      if (!LiftCanRideDown(pent) && WaypointHasPath(index_end, index_start))
+      {
+         WaypointDeletePath(index_end, index_start);
+         changed = TRUE;
+      }
+   }
+   else if (new_start && index_start != -1)
+      waypoints[index_start].flags = W_FL_DELETED;
+
+   SET_ORIGIN(pent, spawn_origin);
+
+   if (changed)
+   {
+      g_lifts_added++;
+      g_waypoint_updated = TRUE;
    }
 }
 
@@ -1576,7 +1632,7 @@ int WaypointFindNearest(const Vector &v_origin, const Vector &v_offset, edict_t 
          else
             UTIL_TraceMove( v_origin + v_offset, waypoints[index].origin, ignore_monsters, pEntity->v.pContainingEntity, &tr );
 
-         if (tr.flFraction > 0.999999f)
+         if (tr.flFraction > 0.999999f && !WaypointIsMissingLift(index))
          {
             min_index = index;
             min_distance = distance;
@@ -3107,7 +3163,7 @@ int WaypointFindReachable(edict_t *pEntity, float range)
          UTIL_TraceMove( pEntity->v.origin + pEntity->v.view_ofs, waypoints[i].origin,
                          ignore_monsters, pEntity->v.pContainingEntity, &tr );
 
-         if (tr.flFraction > 0.999999f)
+         if (tr.flFraction > 0.999999f && !WaypointIsMissingLift(i))
          {
             if (WaypointReachable(pEntity->v.origin, waypoints[i].origin, GetReachableFlags(pEntity, i)))
             {
@@ -3586,6 +3642,10 @@ static void WaypointSaveFloydsMatrix(unsigned short *shortest_path, unsigned sho
 
 void WaypointSaveFloydsMatrix(void)
 {
+   // matrix file must match with the waypoint file
+   if (g_waypoint_updated)
+      return;
+
    return WaypointSaveFloydsMatrix(shortest_path, from_to);
 }
 

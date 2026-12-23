@@ -149,6 +149,11 @@ void WaypointAddLift(edict_t *pent, const Vector &start, const Vector &end)
    waypoint_add_lift_end = end;
 }
 
+static int lifts_reset_called = 0;
+void LiftsReset(void) { lifts_reset_called++; }
+static char lift_manager_target[32];
+void LiftAddManagerTarget(edict_t *, const char *target) { snprintf(lift_manager_target, sizeof(lift_manager_target), "%s", target); }
+
 static int waypoint_load_called = 0;
 qboolean WaypointLoad(edict_t *pEntity) { (void)pEntity; waypoint_load_called++; return FALSE; }
 
@@ -421,6 +426,7 @@ static void reset_test_state(void)
    collect_map_spawn_items_called = 0;
    collect_map_spawn_items_arg = NULL;
    waypoint_init_called = 0;
+   lifts_reset_called = 0;
    waypoint_load_called = 0;
    waypoint_save_called = 0;
    waypoint_save_floyds_called = 0;
@@ -749,6 +755,7 @@ static int test_spawn_worldspawn(void)
    ASSERT_TRUE(need_to_open_cfg);
    ASSERT_TRUE(free_posdata_list_called > 0);
    ASSERT_TRUE(waypoint_init_called > 0);
+   ASSERT_TRUE(lifts_reset_called > 0);
    ASSERT_TRUE(waypoint_load_called > 0);
    ASSERT_INT(g_in_intermission, FALSE);
 
@@ -960,7 +967,7 @@ static int test_spawn_post_func_plat_uses_default_height(void)
 
 static int test_spawn_post_func_plat_with_targetname(void)
 {
-   TEST("Spawn_Post func_plat: targetname swaps start/end");
+   TEST("Spawn_Post func_plat: with targetname starts from the top");
 
    reset_test_state();
 
@@ -974,9 +981,8 @@ static int test_spawn_post_func_plat_with_targetname(void)
    api_post_table.pfnSpawn(pPlat);
 
    ASSERT_INT(waypoint_add_lift_called, 1);
-   // with targetname: start=position1(0,0,100), end=position2(0,0,-108)
-   ASSERT_FLOAT(waypoint_add_lift_start.z, 100.0);
-   ASSERT_FLOAT(waypoint_add_lift_end.z, -108.0);
+   ASSERT_FLOAT(waypoint_add_lift_start.z, -108.0);
+   ASSERT_FLOAT(waypoint_add_lift_end.z, 100.0);
 
    PASS();
    return 0;
@@ -1219,6 +1225,28 @@ static int test_dispatch_keyvalue_func_plat_height(void)
    ASSERT_INT(waypoint_add_lift_called, 1);
    ASSERT_FLOAT(waypoint_add_lift_start.z, 100.0 - 500.0);
    ASSERT_FLOAT(waypoint_add_lift_end.z, 100.0);
+
+   PASS();
+   return 0;
+}
+
+static int test_dispatch_keyvalue_multi_manager(void)
+{
+   TEST("DispatchKeyValue_Post multi_manager: saves target");
+
+   reset_test_state();
+
+   edict_t *pManager = mock_alloc_edict();
+   mock_set_classname(pManager, "multi_manager");
+
+   KeyValueData kvd;
+   kvd.szKeyName = (char*)"lift1";
+   kvd.szValue = (char*)"0.5";
+   kvd.szClassName = (char*)"multi_manager";
+   kvd.fHandled = 0;
+   api_post_table.pfnKeyValue(pManager, &kvd);
+
+   ASSERT_STR(lift_manager_target, "lift1");
 
    PASS();
    return 0;
@@ -2990,6 +3018,7 @@ int main(void)
    fail |= test_dispatch_keyvalue_func_pushable();
    fail |= test_dispatch_keyvalue_func_plat_height();
    fail |= test_dispatch_keyvalue_func_door_lip();
+   fail |= test_dispatch_keyvalue_multi_manager();
    fail |= test_dispatch_keyvalue_deathmatch_0_ignored();
 
    printf("=== ClientConnect tests ===\n");

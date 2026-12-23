@@ -23,6 +23,7 @@
 #include "bot_trace.h"
 #include "bot_jump.h"
 #include "bot_camp.h"
+#include "bot_lift.h"
 
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -164,6 +165,14 @@ static void BotSpawnInit_CombatState( bot_t &pBot )
    pBot.f_sniper_aim_time = 0.0;
    pBot.camp_type = WPT_GOAL_NONE;
    pBot.f_next_camp_time = gpGlobals->time;
+
+   pBot.lift_avoided = -1;
+   pBot.f_lift_avoid_time = 0;
+   pBot.f_lift_hold_start = 0;
+   pBot.f_lift_hold_time = 0;
+   pBot.f_lift_use_time = 0;
+   pBot.lift_index = -1;
+   pBot.pLiftControl = NULL;
 
    pBot.f_shoot_time = gpGlobals->time;
    pBot.f_primary_charging = -1.0;
@@ -1231,6 +1240,10 @@ static qboolean BotFindItemCheckFuncButton(bot_t &pBot, edict_t *pent, const cha
 {
    // check if entity is a button...
    if (!(FIsClassname(item_name, tr.pHit) && strcmp("func_button", item_name) == 0))
+      return FALSE;
+
+   // pressed only when bot wants to use the lift
+   if (LiftIsControl(pent))
       return FALSE;
 
    // use the button about 100% of the time, if haven't
@@ -2671,7 +2684,8 @@ static void BotThinkHandleEnemy_RunawayLogic(bot_t &pBot, edict_t *pAvoidEnemy)
       //   UTIL_ConsolePrintf("[%s] Set runaway waypoint: %d -> %d", pBot.name, pBot.waypoint_goal, runaway_waypoint);
 
       pBot.wpt_goal_type = WPT_GOAL_LOCATION;
-      pBot.curr_waypoint_index = self_waypoint;
+      if (!BotIsUsingLift(pBot))
+         pBot.curr_waypoint_index = self_waypoint;
       pBot.waypoint_goal = runaway_waypoint;
 
       pBot.f_waypoint_goal_time = gpGlobals->time + 10.0f;
@@ -2732,6 +2746,7 @@ static void BotThinkHandleNavigation(bot_t &pBot, qboolean did_shoot, float move
    edict_t *pEdict = pBot.pEdict;
    qboolean is_jumping = BotFollowJumpLink(pBot, did_shoot);
    qboolean is_camping = BotCamp(pBot, did_shoot);
+   qboolean is_using_lift = !is_camping && BotUseLiftRoute(pBot, did_shoot);
 
    if(did_shoot)
    {
@@ -2744,6 +2759,10 @@ static void BotThinkHandleNavigation(bot_t &pBot, qboolean did_shoot, float move
    else if (is_camping)
    {
       // stay at the place
+   }
+   else if (is_using_lift)
+   {
+      // waiting, pressing button or riding
    }
    else if (BotDeployTripmine(pBot))
    {
@@ -2772,23 +2791,6 @@ static void BotThinkHandleNavigation(bot_t &pBot, qboolean did_shoot, float move
 
          pBot.f_pause_look_time = gpGlobals->time + RANDOM_FLOAT(0.5, 1.0);
       }
-   }
-   // next if lift-end and on moving platform
-   else if(pBot.curr_waypoint_index != -1 && waypoints[pBot.curr_waypoint_index].flags & W_FL_LIFT_END &&
-           !FNullEnt(pEdict->v.groundentity) && (!pEdict->v.groundentity->v.velocity.is_zero_vector()))
-   {
-      Vector v_to_wp = waypoints[pBot.curr_waypoint_index].origin - GetGunPosition( pEdict );
-
-      Vector wp_angle = UTIL_VecToAngles(v_to_wp);
-
-      pEdict->v.idealpitch = UTIL_WrapAngle(wp_angle.x);
-      pEdict->v.ideal_yaw = UTIL_WrapAngle(wp_angle.y);
-
-      pBot.f_move_speed = 50.0f;
-      pBot.b_not_maxspeed = TRUE;
-
-      pBot.f_strafe_direction = 0;
-      pBot.f_strafe_time = gpGlobals->time + 0.2f;
    }
    else
    {
@@ -3067,7 +3069,7 @@ void BotThink( bot_t &pBot )
          pBot.f_grenade_found_time = gpGlobals->time;
    }
 
-   if (pBot.f_grenade_found_time + 1.0 > gpGlobals->time)
+   if (pBot.f_grenade_found_time + 1.0 > gpGlobals->time && !BotIsHoldingForLift(pBot))
    {
       // move backwards for 1.0 second after seeing a grenade...
       pBot.f_move_speed = -pBot.f_move_speed;
@@ -3077,7 +3079,7 @@ void BotThink( bot_t &pBot )
       pBot.f_strafe_time = gpGlobals->time + 2.0f;
    }
 
-   if (pBot.jump_state == JUMP_NONE)
+   if (pBot.jump_state == JUMP_NONE && !BotIsHoldingForLift(pBot))
       BotDoStrafe(pBot);
    else
       pBot.f_strafe_direction = 0;
@@ -3093,6 +3095,11 @@ void BotThink( bot_t &pBot )
    {
       pBot.f_move_speed = pBot.f_strafe_direction = 0;
       pEdict->v.button = (pEdict->v.button & ~IN_JUMP) | IN_DUCK;
+   }
+   else if (BotIsHoldingForLift(pBot))
+   {
+      pBot.f_strafe_direction = 0;
+      pEdict->v.button &= ~IN_JUMP;
    }
    else
       BotDoRandomJumpingAndDucking(pBot, moved_distance);

@@ -24,6 +24,7 @@
 #include "bot_trace.h"
 #include "bot_jump.h"
 #include "bot_camp.h"
+#include "bot_lift.h"
 #include "player.h"
 
 extern bot_weapon_t weapon_defs[MAX_WEAPONS];
@@ -765,7 +766,8 @@ void BotRemoveEnemy( bot_t &pBot, qboolean b_keep_tracking, const char *reason )
    pBot.f_next_find_visible_sound_enemy_time = gpGlobals->time + 0.2f;
 
    // update bot waypoint after combat
-   pBot.curr_waypoint_index = WaypointFindNearest(pEdict, 1024);
+   if (!BotIsUsingLift(pBot))
+      pBot.curr_waypoint_index = WaypointFindNearest(pEdict, 1024);
 }
 
 

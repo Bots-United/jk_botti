@@ -21,6 +21,7 @@
 #include "bot_trace.h"
 #include "bot_jump.h"
 #include "bot_camp.h"
+#include "bot_lift.h"
 
 
 extern WAYPOINT waypoints[MAX_WAYPOINTS];
@@ -193,7 +194,8 @@ static void BotFindWaypoint_RankByDistance( bot_t &pBot, float *min_distance, in
    while (index != -1)
    {
       // if index is not a current or recent previous waypoint...
-      if ((index != pBot.curr_waypoint_index) &&
+      if (!BotIsAvoidingLift(pBot, index) &&
+          (index != pBot.curr_waypoint_index) &&
           (index != pBot.prev_waypoint_index[0]) &&
           (index != pBot.prev_waypoint_index[1]) &&
           (index != pBot.prev_waypoint_index[2]) &&
@@ -1072,13 +1074,16 @@ static qboolean BotHeadTowardWaypointCalcTouching(bot_t &pBot)
    // small moves on ladder do not mean that floor beside it was reached
    qboolean leaving_ladder = pBot.b_on_ladder && !(waypoints[pBot.curr_waypoint_index].flags & W_FL_LADDER);
 
+   // bot has to get on the lift
+   qboolean is_lift = (waypoints[pBot.curr_waypoint_index].flags & (W_FL_LIFT_START | W_FL_LIFT_END)) != 0;
+
    // did the bot run past the waypoint? (prevent the loop-the-loop problem)
-   if (!swim_to_ladder && !leaving_ladder && !BotIsArrivingToCampPlace(pBot) && !BotIsClimbingToLand(pBot) && (pBot.prev_waypoint_distance > 1.0f) &&
+   if (!is_lift && !swim_to_ladder && !leaving_ladder && !BotIsArrivingToCampPlace(pBot) && !BotIsClimbingToLand(pBot) && (pBot.prev_waypoint_distance > 1.0f) &&
        (waypoint_distance > pBot.prev_waypoint_distance))
       touching = TRUE;
 
    // are we close enough to a target waypoint...
-   if (waypoint_distance <= min_distance)
+   if (waypoint_distance <= min_distance || BotIsOnLiftAtWaypoint(pBot))
       touching = TRUE;
 
    // save current distance as previous
@@ -1206,6 +1211,12 @@ static qboolean BotHeadTowardWaypointFindNextRoute(bot_t &pBot, qboolean waypoin
       i = WaypointRouteFromTo(pBot.curr_waypoint_index, pBot.waypoint_goal);
 
       i = BotJumpSelectRoute(pBot, i);
+
+      if (i != WAYPOINT_UNREACHABLE && BotIsAvoidingLift(pBot, i))
+      {
+         pBot.waypoint_goal = -1;
+         i = WAYPOINT_UNREACHABLE;
+      }
 
       if (i != WAYPOINT_UNREACHABLE)  // can we get to the goal from here?
       {

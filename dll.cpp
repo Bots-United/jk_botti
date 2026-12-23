@@ -29,6 +29,7 @@
 #include "bot_trace.h"
 #include "bot_jump.h"
 #include "bot_camp.h"
+#include "bot_lift.h"
 
 extern enginefuncs_t g_engfuncs;
 extern globalvars_t  *gpGlobals;
@@ -219,6 +220,7 @@ static void SpawnInitWorld(void)
    memset(players, 0, sizeof(players));
 
    // do level initialization stuff here...
+   LiftsReset();
    WaypointInit();
    WaypointLoad(NULL);
 
@@ -292,19 +294,8 @@ static void SpawnPostHandlePlat(edict_t *pent)
    Vector v_position2 = m_origin;
    v_position2.z -= m_height;
 
-   Vector start, end;
-   if(!FStringNull(pent->v.targetname))
-   {
-      start = v_position1;
-      end = v_position2;
-   }
-   else
-   {
-      start = v_position2;
-      end = v_position1;
-   }
-
-   WaypointAddLift(pent, start, end);
+   // plat with name starts from the upper position
+   WaypointAddLift(pent, v_position2, v_position1);
 }
 
 
@@ -385,6 +376,10 @@ static FORCE_STACK_ALIGN void DispatchKeyValue_Post( edict_t *pentKeyvalue, KeyV
          // save lip?
          if (FStrEq(pkvd->szKeyName, "lip"))
             m_lip = atof(pkvd->szValue);
+      }
+      else if(FIsClassname(pentKeyvalue, "multi_manager"))
+      {
+         LiftAddManagerTarget(pentKeyvalue, pkvd->szKeyName);
       }
    }
 

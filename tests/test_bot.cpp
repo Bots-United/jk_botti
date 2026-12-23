@@ -171,6 +171,18 @@ void BotOffLadder(bot_t &pBot) { (void)pBot; mock_BotOffLadder_count++; }
 void BotUnderWater(bot_t &pBot) { (void)pBot; }
 static qboolean mock_BotIsLeavingWater_ret = FALSE;
 qboolean BotIsLeavingWater(const bot_t &pBot) { (void)pBot; return mock_BotIsLeavingWater_ret; }
+static qboolean mock_lift_control = FALSE;
+static qboolean mock_lift_hold = FALSE;
+qboolean LiftIsControl(edict_t *) { return mock_lift_control; }
+qboolean BotUseLiftRoute(bot_t &pBot, qboolean)
+{
+   if (mock_lift_hold)
+   {
+      pBot.f_lift_hold_time = gpGlobals->time;
+      pBot.f_move_speed = 0;
+   }
+   return mock_lift_hold;
+}
 void BotUseLift(bot_t &pBot, float moved_distance) { (void)pBot; (void)moved_distance; }
 void BotTurnAtWall(bot_t &pBot, TraceResult *tr, qboolean negative) { (void)pBot; (void)tr; (void)negative; }
 static int mock_BotRandomTurn_count = 0;
@@ -3130,6 +3142,12 @@ static int test_BotFindItem_func_button(void)
       ptr->pHit = NULL;
    };
 
+   mock_lift_control = TRUE;
+   BotFindItem(bot);
+   ASSERT_FALSE(bot.b_use_button);
+   mock_lift_control = FALSE;
+   bot.f_find_item = 0.0;
+
    BotFindItem(bot);
 
    ASSERT_TRUE(bot.b_use_button == TRUE);
@@ -3739,9 +3757,9 @@ static int test_BotThink_recently_attacked_resets_pause(void)
    return 0;
 }
 
-static int test_BotThink_lift_end_waypoint(void)
+static int test_BotThink_using_lift(void)
 {
-   TEST("BotThink: W_FL_LIFT_END + moving ground -> pause");
+   TEST("BotThink: does not wander, strafe or jump while using lift");
    setup_engine_funcs();
 
    edict_t *e = mock_alloc_edict();
@@ -3750,33 +3768,48 @@ static int test_BotThink_lift_end_waypoint(void)
    bot.need_to_initialize = FALSE;
    bot.f_speed_check_time = gpGlobals->time + 10.0f;
    bot.v_prev_origin = e->v.origin;
-
-   // Set a W_FL_LIFT_END waypoint
-   bot.curr_waypoint_index = 0;
-   waypoints[0].flags = W_FL_LIFT_END;
-   waypoints[0].origin = Vector(0, 0, 100);
-   num_waypoints = 1;
-
-   // Set groundentity to a moving lift
-   edict_t *lift = mock_alloc_edict();
-   lift->v.speed = 100.0f; // lift is moving
-   e->v.groundentity = lift;
-
-   // Start paused to keep test simple
-   bot.f_pause_time = gpGlobals->time + 5.0f;
+   bot.b_on_ground = TRUE;
+   bot.f_strafe_direction = 1;
+   bot.f_grenade_found_time = gpGlobals->time;
+   e->v.flags |= FL_ONGROUND;
 
    for (int i = 0; i < 5; i++)
    {
       skill_settings[i].pause_frequency = 0;
-      skill_settings[i].normal_strafe = 0;
-      skill_settings[i].random_jump_frequency = 0;
+      skill_settings[i].normal_strafe = 100;
+      skill_settings[i].random_jump_frequency = 100;
       skill_settings[i].random_duck_frequency = 0;
       skill_settings[i].random_longjump_frequency = 0;
    }
 
+   mock_lift_hold = TRUE;
    BotThink(bot);
+   mock_lift_hold = FALSE;
 
-   // No crash, test passes
+   ASSERT_TRUE(bot.f_prev_speed == 0.0f);
+   ASSERT_TRUE(bot.f_strafe_direction == 0.0f);
+   ASSERT_INT(e->v.button & IN_JUMP, 0);
+
+   // same with enemy
+   edict_t *pEnemy = mock_alloc_edict();
+   pEnemy->v.origin = Vector(300, 0, 0);
+   pEnemy->v.flags = FL_CLIENT;
+   pEnemy->v.health = 100;
+   e->v.health = 100;
+   e->v.weapons = (1u << VALVE_WEAPON_SHOTGUN);
+   bot.m_rgAmmo[weapon_defs[VALVE_WEAPON_SHOTGUN].iAmmo1] = 50;
+   bot.current_weapon_index = 0;
+   bot.current_weapon.iId = VALVE_WEAPON_SHOTGUN;
+   bot.current_weapon.iClip = 8;
+   bot.pBotEnemy = pEnemy;
+   gpGlobals->time += 0.1;
+   mock_lift_hold = TRUE;
+   BotThink(bot);
+   mock_lift_hold = FALSE;
+
+   ASSERT_PTR_EQ(bot.pBotEnemy, pEnemy);
+   ASSERT_TRUE(bot.f_prev_speed == 0.0f);
+   ASSERT_TRUE(bot.f_strafe_direction == 0.0f);
    PASS();
    return 0;
 }
@@ -5557,7 +5590,7 @@ int main(void)
    fail |= test_BotThink_door_waypoint_slows();
    fail |= test_BotThink_crouch_waypoint();
    fail |= test_BotThink_recently_attacked_resets_pause();
-   fail |= test_BotThink_lift_end_waypoint();
+   fail |= test_BotThink_using_lift();
    fail |= test_BotThink_deploying_tripmine();
    fail |= test_BotThink_pause_look_idealpitch();
 

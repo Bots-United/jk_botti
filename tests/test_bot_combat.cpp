@@ -1054,6 +1054,9 @@ static int test_find_enemy_nearest_to_point(void)
    return 0;
 }
 
+static qboolean mock_using_lift = FALSE;
+qboolean BotIsUsingLift(const bot_t &) { return mock_using_lift; }
+
 static int test_bot_remove_enemy_tracking(void)
 {
    printf("BotRemoveEnemy:\n");
@@ -1082,6 +1085,18 @@ static int test_bot_remove_enemy_tracking(void)
    BotRemoveEnemy(testbot, FALSE, "test");
    ASSERT_PTR_NULL(testbot.pBotEnemy);
    ASSERT_INT(testbot.wpt_goal_type, WPT_GOAL_NONE);
+   PASS();
+
+   TEST("waypoint is kept on lift");
+   testbot.pBotEnemy = pEnemy;
+   testbot.curr_waypoint_index = 5;
+   mock_using_lift = TRUE;
+   BotRemoveEnemy(testbot, FALSE, "test");
+   mock_using_lift = FALSE;
+   ASSERT_INT(testbot.curr_waypoint_index, 5);
+   testbot.pBotEnemy = pEnemy;
+   BotRemoveEnemy(testbot, FALSE, "test");
+   ASSERT_TRUE(testbot.curr_waypoint_index != 5);
    PASS();
 
    return 0;
