@@ -1,0 +1,851 @@
+//
+// JK_Botti - scenario tests, real bot modules together
+//
+// test_scenario.cpp
+//
+// Runs BotThink() over many frames in a simple world and checks what bot got done. Only engine and
+// player movement (player_sim.h) are imitated. Set SCENARIO_TRACE=1 in environment to see bot_trace.
+//
+
+#include <stdlib.h>
+#include <math.h>
+#include <stdarg.h>
+
+#include "../waypoint.cpp"
+
+#include "engine_mock.h"
+#include "test_common.h"
+
+#include <usercmd.h>
+#include "bot_camp.h"
+#include "bot_func.h"
+#include "bot_lift.h"
+#include "bot_skill.h"
+#include "bot_sound.h"
+#include "bot_stats.h"
+#include "bot_trace.h"
+#include "bot_weapons.h"
+#include "player_sim.h"
+
+extern bot_weapon_t weapon_defs[MAX_WEAPONS];
+extern int bot_shoot_breakables;
+
+// dll.cpp and engine.cpp globals
+int bot_add_level_tag = 0;
+int bot_chat_percent = 0;
+int bot_taunt_percent = 0;
+int bot_whine_percent = 0;
+int bot_endgame_percent = 0;
+int bot_logo_percent = 0;
+int bot_chat_tag_percent = 0;
+int bot_chat_drop_percent = 0;
+int bot_chat_swap_percent = 0;
+int bot_chat_lower_percent = 0;
+int default_bot_skill = 1;
+int team_balancetype = 0;
+char *team_blockedlist = NULL;
+float bot_think_spf = SIM_FRAME;
+qboolean g_in_intermission = FALSE;
+
+#define SEEDS 10   // each scenario is run with different random numbers
+
+static Vector v_goal;
+static float goal_radius;
+static edict_t *const bot_edict = &mock_edicts[SIM_BOT];
+static edict_t *const enemy_edict = &mock_edicts[SIM_ENEMY];
+static bot_t &bot = bots[0];
+
+// ============================================================
+// Selecting weapons
+// ============================================================
+
+void FakeClientCommand(edict_t *pBot, const char *arg1, const char *arg2, const char *arg3)
+{
+   (void)pBot;
+   (void)arg2;
+   (void)arg3;
+   for (int i = 1; i < 32; i++)
+      if (strcmp(weapon_defs[i].szClassname, arg1) == 0)
+         sim_select_weapon(bot, i);
+}
+
+static void sim_cmd_start(const edict_t *player, const struct usercmd_s *cmd, unsigned int seed)
+{
+   (void)player;
+   (void)seed;
+   if (cmd->weaponselect)
+      sim_select_weapon(bot, cmd->weaponselect);
+}
+
+static void print_trace(ALERT_TYPE atype, char *szFmt, ...)
+{
+   va_list ap;
+
+   if (atype != at_logged)
+      return;
+   printf("\n   %7.2f ", gpGlobals->time);
+   va_start(ap, szFmt);
+   vprintf(szFmt, ap);
+   va_end(ap);
+}
+
+// ============================================================
+// Building the map
+// ============================================================
+
+static void setup_world(int seed)
+{
+   sim_reset();
+   WaypointInit();
+   LiftsReset();
+   TeleportsReset();
+   pSoundEnt->Initialize();
+   fast_random_seed(seed);
+   ResetSkillsToDefault();
+   InitWeaponSelect(SUBMOD_HLDM);
+
+   for (int i = 0; i < 32; i++)
+   {
+      weapon_defs[i].iAmmo1 = sim_ammo_index(i);
+      weapon_defs[i].iAmmo2 = -1;
+   }
+   for (int i = 0; weapon_select[i].iId; i++)
+      safe_strcopy(weapon_defs[weapon_select[i].iId].szClassname, sizeof(weapon_defs[0].szClassname), weapon_select[i].weapon_name);
+   safe_strcopy(weapon_defs[VALVE_WEAPON_TRIPMINE].szClassname, sizeof(weapon_defs[0].szClassname), "weapon_tripmine");
+
+   gpGamedllFuncs->dllapi_table->pfnCmdStart = sim_cmd_start;
+
+   bot_trace_level = BOT_TRACE_OFF;
+   if (getenv("SCENARIO_TRACE") != NULL && atoi(getenv("SCENARIO_TRACE")) != 0)
+   {
+      bot_trace_level = BOT_TRACE_LOG;
+      g_engfuncs.pfnAlertMessage = print_trace;
+   }
+
+   g_waypoint_paths = TRUE;
+   goal_radius = 100;
+}
+
+static void add_waypoint(int index, float x, float y, float z, int flags = 0)
+{
+   waypoints[index].origin = Vector(x, y, z);
+   waypoints[index].flags = flags;
+   num_waypoints = MAX(num_waypoints, index + 1);
+}
+
+static void add_path(int from, int to)
+{
+   WaypointAddPath(from, to);
+   WaypointAddPath(to, from);
+}
+
+// Bot wants the health kit, as it does not have full health
+static void set_goal(int index)
+{
+   v_goal = waypoints[index].origin;
+   waypoints[index].flags |= W_FL_HEALTH;
+
+   edict_t *e = mock_alloc_edict();
+   mock_set_classname(e, "item_healthkit");
+   e->v.origin = v_goal - Vector(0, 0, 30);
+}
+
+// Bot joins as dead and spawns by pressing fire
+static void start_bot(const Vector &v_spawn, qboolean random_moves = FALSE)
+{
+   WaypointRouteInit(TRUE);
+   while (WaypointSlowFloyds() != -1) {}
+   while (!JumpLinksThink(UTIL_GetSecs() + 10)) {}
+   for (int i = 0; i < num_waypoints; i++)
+      CampSpotsThink(UTIL_GetSecs() + 10);
+
+   for (int i = 0; i < 5; i++)
+   {
+      skill_settings[i].snipe_frequency = skill_settings[i].camp_frequency = 0;
+      skill_settings[i].can_longjump = skill_settings[i].can_taujump = TRUE;
+      skill_settings[i].route_longjump_frequency = skill_settings[i].route_taujump_frequency = 100;
+
+      if (random_moves)
+         continue;
+
+      skill_settings[i].normal_strafe = 0;
+      skill_settings[i].pause_frequency = 0;
+      skill_settings[i].random_jump_frequency = skill_settings[i].random_longjump_frequency = 0;
+   }
+
+   bot.is_used = TRUE;
+   bot.pEdict = bot_edict;
+   bot.bot_skill = 0;
+   bot.weapon_skill = 1;
+   bot.camp_waypoint = -1;
+   bot.need_to_initialize = TRUE;
+   bot.f_bot_chat_time = gpGlobals->time;
+   sim_add_enemy();
+   sim_player(bot_edict).v_spawn = v_spawn;
+   sim_kill(bot_edict);
+   bot_edict->v.yaw_speed = 250;
+   bot_edict->v.pitch_speed = 270;
+}
+
+// ============================================================
+// Running
+// ============================================================
+
+static qboolean run_until(qboolean (*done)(void), float seconds)
+{
+   for (float end = gpGlobals->time + seconds; gpGlobals->time < end; )
+   {
+      sim_frame();
+      if (done())
+         return TRUE;
+   }
+   return FALSE;
+}
+
+static void run_for(float seconds)
+{
+   for (float end = gpGlobals->time + seconds; gpGlobals->time < end; )
+      sim_frame();
+}
+
+static qboolean is_alive(void) { return bot_edict->v.deadflag == DEAD_NO; }
+static qboolean is_at_goal(void)
+{
+   Vector v_away = bot_edict->v.origin - v_goal;
+   return is_alive() && fabs(v_away.z) < 60 && v_away.Make2D().Length() < goal_radius;
+}
+static qboolean is_flying(void) { return bot.jump_state == JUMP_FLYING; }
+static qboolean is_not_jumping(void) { return bot.jump_state == JUMP_NONE; }
+static qboolean is_enemy_dead(void) { return enemy_edict->v.deadflag != DEAD_NO; }
+static qboolean is_on_ladder(void) { return bot_edict->v.movetype == MOVETYPE_FLY; }
+static qboolean is_off_ladder(void) { return !is_on_ladder(); }
+static qboolean is_deploying(void) { return bot.f_tripmine_deploy_end > 0 && bot.current_weapon.iId == VALVE_WEAPON_TRIPMINE; }
+static qboolean is_charging(void) { return sim_player(bot_edict).gauss_start > 0; }
+static qboolean is_waiting_for_lift(void) { return BotIsHoldingForLift(bot) && bot_edict->v.groundentity != sim_lift.pEdict; }
+static qboolean is_riding(void) { return bot_edict->v.groundentity == sim_lift.pEdict && sim_lift.pEdict->v.velocity.z > 0; }
+static qboolean is_camping(void) { return BotIsHoldingCampPlace(bot); }
+
+// Nothing is left from the life before
+static qboolean is_clean_after_death(void)
+{
+   return bot.jump_state == JUMP_NONE && !BotIsCamping(bot) && !BotIsHoldingForLift(bot) && !is_charging() &&
+      bot.pLiftControl == NULL && bot.f_gauss_charge_start <= 0 && bot.f_gauss_hold_time <= 0 && bot.f_secondary_charging <= 0 && bot.f_tripmine_deploy_end <= 0 &&
+      bot.f_longjump_time <= gpGlobals->time && !bot.b_longjump_do_jump && bot.pBotEnemy == NULL;
+}
+
+// Dies now, spawns and gets to the goal
+static qboolean dies_and_reaches_goal(void)
+{
+   sim_kill(bot_edict);
+   sim_frame();
+   if (!is_clean_after_death() || !run_until(is_alive, 10) || !is_clean_after_death())
+      return FALSE;
+   return run_until(is_at_goal, 40);
+}
+
+// ============================================================
+// Two platforms, bridge between them is far from the straight way over the gap
+// ============================================================
+
+#define GAP 350.0f
+
+static void setup_gap(int seed)
+{
+   setup_world(seed);
+   sim_longjump = TRUE;
+
+   add_box(-700, -300, -64, 0, 1500, 0);
+   add_box(0, 1100, -64, GAP, 1500, 0);
+   add_box(GAP, -300, -64, GAP + 700, 1500, 0);
+   add_box(-2000, -2000, -1100, 4000, 3000, -1000);
+
+   // walls beside the gap, open at the straight way and at the bridge
+   add_box(-20, 150, 0, 0, 1110, 300);
+   add_box(GAP, 150, 0, GAP + 20, 1110, 300);
+
+   // to the launch place and from the landing place
+   add_waypoint(0, -500, 0, 36);
+   add_waypoint(1, -100, 0, 36);
+   add_waypoint(2, GAP + 100, 0, 36);
+   add_waypoint(3, GAP + 500, 0, 36);
+   add_path(0, 1);
+   add_path(2, 3);
+
+   // over the bridge, without sharp turns
+   add_waypoint(4, -500, 350, 36);
+   add_waypoint(5, -500, 700, 36);
+   add_waypoint(6, -450, 1000, 36);
+   add_waypoint(7, -250, 1230, 36);
+   add_waypoint(8, 0, 1300, 36);
+   add_waypoint(9, GAP, 1300, 36);
+   add_waypoint(10, GAP + 250, 1230, 36);
+   add_waypoint(11, GAP + 450, 1000, 36);
+   add_waypoint(12, GAP + 500, 700, 36);
+   add_waypoint(13, GAP + 500, 350, 36);
+   add_path(0, 4);
+   for (int i = 4; i < 13; i++)
+      add_path(i, i + 1);
+   add_path(13, 3);
+   set_goal(3);
+}
+
+static int test_gap_basic(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      TEST("gap: bot jumps over it to the goal");
+      setup_gap(seed);
+      start_bot(Vector(-500, 0, 40));
+      ASSERT_TRUE(run_until(is_at_goal, 20));
+      ASSERT_INT(bot.stats.jumps, 1);
+      PASS();
+
+      TEST("gap: bot without long jump uses the bridge");
+      setup_gap(seed);
+      sim_longjump = FALSE;
+      start_bot(Vector(-500, 0, 40));
+      ASSERT_TRUE(run_until(is_at_goal, 60));
+      ASSERT_INT(bot.stats.jumps + bot.stats.jumps_failed, 0);
+      PASS();
+   }
+   return 0;
+}
+
+static int test_enemy_lost_in_air(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      TEST("gap: enemy lost during the jump, continues after landing");
+      setup_gap(seed);
+      start_bot(Vector(-500, 0, 40));
+      ASSERT_TRUE(run_until(is_flying, 20));
+      sim_move_enemy(Vector(GAP + 600, 200, 36));
+      run_for(0.3f);
+      ASSERT_PTR_EQ(bot.pBotEnemy, enemy_edict);
+      sim_kill(enemy_edict);
+      ASSERT_TRUE(run_until(is_not_jumping, 5));
+      ASSERT_TRUE(bot_edict->v.origin.x > GAP);
+      ASSERT_TRUE(bot.curr_waypoint_index >= 0 && bot.curr_waypoint_index < num_waypoints);
+      ASSERT_TRUE(waypoints[bot.curr_waypoint_index].origin.x > GAP);
+      ASSERT_TRUE(run_until(is_at_goal, 10));
+      ASSERT_INT(bot.stats.jumps, 1);
+      ASSERT_INT(sim_player(bot_edict).spawns, 1);
+      PASS();
+   }
+   return 0;
+}
+
+static int test_mine_near_launch(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      TEST("gap: own tripmine near the launch place, uses the bridge");
+      setup_gap(seed);
+      start_bot(Vector(-500, 0, 40));
+
+      edict_t *pMine = mock_alloc_edict();
+      mock_set_classname(pMine, "monster_tripmine");
+      pMine->v.origin = Vector(-50, -150, 50);
+      pMine->v.owner = bot_edict;
+      bot.own_tripmines[0].pEdict = pMine;
+      bot.own_tripmines[0].v_origin = pMine->v.origin;
+      bot.own_tripmines[0].v_end = Vector(-50, -300, 50);
+      bot.own_tripmines[0].f_time = gpGlobals->time - 10;
+
+      ASSERT_TRUE(run_until(is_at_goal, 60));
+      ASSERT_INT(bot.stats.jumps, 0);
+      ASSERT_INT(bot.stats.jumps_failed, 0);
+      PASS();
+   }
+   return 0;
+}
+
+// ============================================================
+// Two rooms, teleport from the first to the second
+// ============================================================
+
+static edict_t *trap;   // second teleport, moved to where bot is
+
+static edict_t *add_teleport(const Vector &v_min, const Vector &v_max)
+{
+   edict_t *e = mock_alloc_edict();
+   mock_set_classname(e, "trigger_teleport");
+   e->v.target = sim_string("dest");
+   e->v.solid = SOLID_TRIGGER;
+   e->v.absmin = v_min;
+   e->v.absmax = v_max;
+   return e;
+}
+
+static void spring_trap(void)
+{
+   trap->v.absmin = bot_edict->v.absmin;
+   trap->v.absmax = bot_edict->v.absmax;
+   sim_frame();
+   trap->v.absmin = trap->v.absmax = Vector(0, 0, -3000);
+}
+
+static qboolean is_in_second_room(void) { return bot_edict->v.origin.x > 2000; }
+
+static void setup_teleport_rooms(int seed)
+{
+   setup_world(seed);
+
+   // two corridors
+   add_box(-200, -200, -64, 1500, 200, 0);
+   add_box(-200, -220, 0, 1500, -100, 600);
+   add_box(-200, 100, 0, 1500, 220, 600);
+   add_box(-220, -200, 0, -200, 200, 600);
+   add_box(1500, -200, -64, 1520, 200, 600);
+   add_box(2000, -200, -64, 4000, 200, 0);
+   add_box(2000, -220, 0, 4000, -100, 600);
+   add_box(2000, 100, 0, 4000, 220, 600);
+   add_box(1980, -200, 0, 2000, 200, 600);
+   add_box(4000, -200, 0, 4020, 200, 600);
+
+   edict_t *pDest = mock_alloc_edict();
+   mock_set_classname(pDest, "info_teleport_destination");
+   pDest->v.targetname = sim_string("dest");
+   pDest->v.origin = Vector(2200, 0, 0);
+   add_teleport(Vector(1400, -100, 0), Vector(1500, 100, 100));
+   trap = add_teleport(Vector(0, 0, -3000), Vector(0, 0, -3000));
+   TeleportsFind();
+
+   for (int i = 0; i < 5; i++)
+      add_waypoint(i, i * 300, 0, 36);
+   add_waypoint(5, 1450, 0, 36, W_FL_TELEPORT);
+   add_waypoint(6, 2200, 0, 36);
+   add_waypoint(7, 2600, 0, 36);
+   add_waypoint(8, 3000, 0, 36);
+   add_waypoint(9, 3400, 0, 36);
+   for (int i = 0; i < 4; i++)
+      add_path(i, i + 1);
+   WaypointAddPath(4, 5);
+   WaypointAddPath(5, 6);
+   for (int i = 6; i < 9; i++)
+      add_path(i, i + 1);
+   set_goal(9);
+}
+
+static int test_teleport_basic(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      TEST("teleport: bot goes through it to the goal");
+      setup_teleport_rooms(seed);
+      start_bot(Vector(0, 0, 37));
+      ASSERT_TRUE(run_until(is_at_goal, 30));
+      ASSERT_INT(bot.stats.teleports, 1);
+      ASSERT_INT(bot.stats.teleports_failed, 0);
+      PASS();
+   }
+   return 0;
+}
+
+static int test_teleported_with_tripmine(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      TEST("teleport: while placing a tripmine");
+      setup_teleport_rooms(seed);
+      sim_weapons |= 1u << VALVE_WEAPON_TRIPMINE;
+      start_bot(Vector(0, 0, 37));
+      ASSERT_TRUE(run_until(is_alive, 10));
+      bot.f_tripmine_search_time = 0;   // no need to wait after spawn
+      ASSERT_TRUE(run_until(is_deploying, 10));
+      ASSERT_INT(sim_player(bot_edict).mines, 0);
+      spring_trap();
+      ASSERT_TRUE(is_in_second_room());
+      sim_frame();
+      ASSERT_FALSE(bot.f_tripmine_deploy_end > 0);
+      ASSERT_TRUE(run_until(is_at_goal, 20));
+      ASSERT_INT(sim_player(bot_edict).mines, 0);
+      ASSERT_TRUE(bot.current_weapon.iId != VALVE_WEAPON_TRIPMINE);
+      PASS();
+   }
+   return 0;
+}
+
+// ============================================================
+// High platform that is reached with gauss, or by a long way
+// ============================================================
+
+#define LEDGE 200.0f
+
+static void setup_ledge(int seed)
+{
+   setup_world(seed);
+   sim_weapons |= 1u << VALVE_WEAPON_GAUSS;
+
+   add_box(-700, -200, -64, 1000, 200, 0);
+   add_box(400, -200, 0, 1000, 200, LEDGE);
+   add_box(-700, -220, -64, 1000, -200, 800);
+   add_box(-700, 200, -64, 1000, 220, 800);
+   add_box(-720, -200, -64, -700, 200, 800);
+   add_box(1000, -200, -64, 1020, 200, 800);
+
+   add_waypoint(0, -500, 0, 36);
+   add_waypoint(1, -180, 0, 36);
+   add_waypoint(2, 150, 0, 36);
+   add_waypoint(3, 480, 0, LEDGE + 36);
+   add_waypoint(4, 850, 0, LEDGE + 36);
+   add_path(0, 1);
+   add_path(1, 2);
+   add_path(3, 4);
+   WaypointAddPath(3, 2);
+
+   // long way, outside of the room
+   add_waypoint(5, -500, 380, 36);
+   add_waypoint(6, -500, 760, 36);
+   add_waypoint(7, -120, 760, 36);
+   add_waypoint(8, 260, 760, 36);
+   add_waypoint(9, 420, 560, LEDGE / 2 + 36);
+   add_waypoint(10, 550, 380, LEDGE + 36);
+   WaypointAddPath(0, 5);
+   for (int i = 5; i < 10; i++)
+      WaypointAddPath(i, i + 1);
+   WaypointAddPath(10, 3);
+   set_goal(4);
+
+   edict_t *pDest = mock_alloc_edict();
+   mock_set_classname(pDest, "info_teleport_destination");
+   pDest->v.targetname = sim_string("dest");
+   pDest->v.origin = Vector(550, 0, LEDGE);
+   trap = add_teleport(Vector(0, 0, -3000), Vector(0, 0, -3000));
+   TeleportsFind();
+}
+
+static int test_gauss_jump(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      TEST("ledge: bot jumps there with gauss");
+      setup_ledge(seed);
+      start_bot(Vector(-500, 0, 37));
+      ASSERT_TRUE(run_until(is_at_goal, 15));
+      ASSERT_INT(bot.stats.jumps, 1);
+      ASSERT_INT(sim_player(bot_edict).shots, 1);
+      PASS();
+
+      TEST("ledge: teleported while charging gauss");
+      setup_ledge(seed);
+      start_bot(Vector(-500, 0, 37));
+      ASSERT_TRUE(run_until(is_charging, 20));
+      ASSERT_TRUE(bot.jump_state != JUMP_NONE);
+      run_for(0.2f);
+      spring_trap();
+      ASSERT_TRUE(bot_edict->v.origin.z > LEDGE);
+      sim_frame();
+      ASSERT_INT(bot.jump_state, JUMP_NONE);
+      ASSERT_TRUE(run_until(is_at_goal, 10));
+      ASSERT_FALSE(is_charging());
+      ASSERT_INT(bot.stats.jumps, 0);
+      ASSERT_INT(bot.stats.jumps_failed, 0);
+      ASSERT_INT(sim_player(bot_edict).spawns, 1);
+      PASS();
+
+      TEST("ledge: dies while charging gauss");
+      setup_ledge(seed);
+      start_bot(Vector(-500, 0, 37));
+      ASSERT_TRUE(run_until(is_charging, 20));
+      ASSERT_TRUE(dies_and_reaches_goal());
+      PASS();
+   }
+   return 0;
+}
+
+static int test_death_in_jump(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      TEST("gap: dies during the jump");
+      setup_gap(seed);
+      start_bot(Vector(-500, 0, 40));
+      ASSERT_TRUE(run_until(is_flying, 20));
+      ASSERT_TRUE(dies_and_reaches_goal());
+      PASS();
+   }
+   return 0;
+}
+
+// ============================================================
+// Lift with a button beside it
+// ============================================================
+
+#define LIFT_TRAVEL 160.0f
+
+static void setup_lift(int seed)
+{
+   setup_world(seed);
+
+   sim_add_lift(Vector(-64, -64, -16), Vector(64, 64, 0), LIFT_TRAVEL, Vector(0, 62, 48));
+   add_box(64, -300, -64, 900, 300, 0);        // lower floor
+   add_box(64, -300, 100, 900, 300, 160);      // upper floor
+   add_box(-200, -300, -64, -64, 300, 500);
+   add_box(-64, 64, -64, 64, 300, 500);
+   add_box(-64, -300, -64, 64, -64, 500);
+   add_box(64, -320, -64, 900, -300, 500);
+   add_box(64, 300, -64, 900, 320, 500);
+   add_box(900, -320, -64, 920, 320, 500);
+   add_box(-64, -64, -100, 64, 64, -80);
+   LiftAdd(sim_lift.pEdict, Vector(0, 0, 0), Vector(0, 0, LIFT_TRAVEL));
+
+   add_waypoint(0, 700, 0, 36);
+   add_waypoint(1, 350, 0, 36);
+   add_waypoint(2, 0, 0, 38, W_FL_LIFT_START);
+   add_waypoint(3, 0, 0, LIFT_TRAVEL + 38, W_FL_LIFT_END);
+   add_waypoint(4, 300, 0, LIFT_TRAVEL + 36);
+   add_waypoint(5, 650, 0, LIFT_TRAVEL + 36);
+   for (int i = 0; i < 5; i++)
+      WaypointAddPath(i, i + 1);
+   WaypointAddPath(1, 0);
+   WaypointAddPath(2, 1);
+   WaypointAddPath(5, 4);
+   set_goal(5);
+   goal_radius = 570;   // anywhere on the upper floor
+}
+
+static int test_lift_basic(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      TEST("lift: bot rides it to the goal");
+      setup_lift(seed);
+      start_bot(Vector(700, 0, 37));
+      ASSERT_TRUE(run_until(is_at_goal, 30));
+      ASSERT_TRUE(sim_lift.uses > 0);
+      ASSERT_TRUE(bot.stats.lifts > 0);
+      PASS();
+   }
+   return 0;
+}
+
+static int test_enemy_at_lift(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      TEST("lift: enemy appears while waiting");
+      setup_lift(seed);
+      sim_lift.pEdict->v.origin.z = 0;
+      start_bot(Vector(700, 0, 37));
+      ASSERT_TRUE(run_until(is_alive, 10));
+      sim_send_lift_up();
+      ASSERT_TRUE(run_until(is_waiting_for_lift, 20));
+      sim_move_enemy(Vector(600, 100, 36));
+      sim_damage(bot_edict, 1);   // turns to see who it was
+      bot_edict->v.ideal_yaw = 20;
+      bot_edict->v.v_angle.y = 20;
+      ASSERT_TRUE(run_until(is_enemy_dead, 60));
+      ASSERT_TRUE(run_until(is_at_goal, 60));
+      PASS();
+
+      TEST("lift: enemy appears during the ride");
+      setup_lift(seed);
+      start_bot(Vector(700, 0, 37));
+      ASSERT_TRUE(run_until(is_riding, 20));
+      sim_move_enemy(Vector(300, 40, LIFT_TRAVEL + 36));
+      ASSERT_TRUE(run_until(is_enemy_dead, 60));
+      ASSERT_TRUE(run_until(is_at_goal, 40));
+      PASS();
+
+      TEST("lift: dies during the ride");
+      setup_lift(seed);
+      start_bot(Vector(700, 0, 37));
+      ASSERT_TRUE(run_until(is_riding, 20));
+      ASSERT_TRUE(dies_and_reaches_goal());
+      PASS();
+   }
+   return 0;
+}
+
+// ============================================================
+// Room with a ladder to upper floor
+// ============================================================
+
+static void setup_ladder(int seed)
+{
+   setup_world(seed);
+
+   add_box(-800, -300, -64, 0, 300, 0);
+   add_box(0, -300, -64, 800, 300, 160);
+   add_box(-800, -320, -64, 800, -300, 600);
+   add_box(-800, 300, -64, 800, 320, 600);
+   add_box(-820, -300, -64, -800, 300, 600);
+   add_box(800, -300, -64, 820, 300, 600);
+   mock_alloc_ladder(Vector(-4, -16, 10), Vector(0, 16, 170));
+
+   add_waypoint(0, -600, 0, 36);
+   add_waypoint(1, -300, 0, 36);
+   add_waypoint(2, -18, 0, 46, W_FL_LADDER);
+   add_waypoint(3, -18, 0, 196, W_FL_LADDER);
+   add_waypoint(4, 80, 0, 196);
+   add_waypoint(5, 400, 0, 196);
+   for (int i = 0; i < 5; i++)
+      add_path(i, i + 1);
+   set_goal(5);
+   goal_radius = 380;   // anywhere on the upper floor
+}
+
+static int test_ladder(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      TEST("ladder: bot climbs to the goal");
+      setup_ladder(seed);
+      start_bot(Vector(-600, 0, 37));
+      ASSERT_TRUE(run_until(is_at_goal, 30));
+      ASSERT_TRUE(bot.stats.f_ladder > 0);
+      PASS();
+
+      TEST("ladder: enemy is seen, gets off the ladder and fights");
+      setup_ladder(seed);
+      start_bot(Vector(-600, 0, 37));
+      ASSERT_TRUE(run_until(is_on_ladder, 20));
+      run_for(0.2f);
+      sim_move_enemy(Vector(-400, 100, 36));
+      bot_edict->v.v_angle = Vector(0, 166, 0);
+      bot_edict->v.ideal_yaw = 166;
+      ASSERT_TRUE(run_until(is_off_ladder, 2));
+      ASSERT_TRUE(run_until(is_enemy_dead, 60));
+      ASSERT_TRUE(run_until(is_at_goal, 40));
+      PASS();
+   }
+   return 0;
+}
+
+// ============================================================
+// Room with breakable wall in the middle
+// ============================================================
+
+static void setup_breakable(int seed)
+{
+   setup_world(seed);
+
+   add_box(-800, -300, -64, 800, 300, 0);
+   add_box(-800, -320, -64, 800, -300, 300);
+   add_box(-800, 300, -64, 800, 320, 300);
+   add_box(-820, -300, -64, -800, 300, 300);
+   add_box(800, -300, -64, 820, 300, 300);
+
+   edict_t *e = mock_alloc_edict();
+   mock_set_classname(e, "func_breakable");
+   e->v.solid = SOLID_BSP;
+   e->v.takedamage = DAMAGE_YES;
+   e->v.health = 50;
+   e->v.mins = e->v.absmin = Vector(0, -300, 0);
+   e->v.maxs = e->v.absmax = Vector(8, 300, 300);
+   e->v.size = e->v.maxs - e->v.mins;
+   box_edicts[num_boxes] = e;
+   add_box(0, -300, 0, 8, 300, 300);
+   mock_add_breakable(e, TRUE);
+
+   for (int i = 0; i < 4; i++)
+      add_waypoint(i, -700 + i * 200, 0, 36);
+   for (int i = 0; i < 3; i++)
+      add_path(i, i + 1);
+   set_goal(3);
+}
+
+static int test_breakable(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      TEST("breakable: enemy behind it, bot_shoot_breakables 0");
+      setup_breakable(seed);
+      bot_shoot_breakables = 0;
+      start_bot(Vector(-700, 0, 37));
+      ASSERT_TRUE(run_until(is_alive, 10));
+      sim_move_enemy(Vector(600, 0, 36));
+      run_for(15);
+      ASSERT_INT(sim_player(bot_edict).shots, 0);
+      PASS();
+
+      TEST("breakable: enemy behind it, bot_shoot_breakables 1");
+      setup_breakable(seed);
+      bot_shoot_breakables = 1;
+      start_bot(Vector(-700, 0, 37));
+      ASSERT_TRUE(run_until(is_alive, 10));
+      sim_move_enemy(Vector(600, 0, 36));
+      ASSERT_TRUE(run_until(is_enemy_dead, 60));
+      PASS();
+   }
+   return 0;
+}
+
+// ============================================================
+// Camping
+// ============================================================
+
+static int test_death_in_camp(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      TEST("camp: dies at the place");
+      setup_teleport_rooms(seed);
+      sim_weapons |= 1u << VALVE_WEAPON_CROSSBOW;
+      start_bot(Vector(0, 0, 37));
+      skill_settings[0].snipe_frequency = 100;
+      skill_settings[0].snipe_time = 60;
+      ASSERT_TRUE(run_until(is_camping, 40));
+      skill_settings[0].snipe_frequency = 0;
+      ASSERT_TRUE(dies_and_reaches_goal());
+      PASS();
+   }
+   return 0;
+}
+
+// ============================================================
+// Default settings, with random strafing, jumping and pauses. Ledge is not used, as part of its waypoints
+// have no floor and bot can select one of those as a random goal.
+// ============================================================
+
+static int test_random_moves(void)
+{
+   static const struct
+   {
+      const char *name;
+      void (*setup)(int seed);
+      Vector v_spawn;
+   } maps[] = {
+      { "random moves: gap", setup_gap, Vector(-500, 0, 40) },
+      { "random moves: teleport", setup_teleport_rooms, Vector(0, 0, 37) },
+      { "random moves: lift", setup_lift, Vector(700, 0, 37) },
+      { "random moves: ladder", setup_ladder, Vector(-600, 0, 37) },
+   };
+
+   for (int seed = 0; seed < SEEDS; seed++)
+      for (unsigned int i = 0; i < sizeof(maps) / sizeof(maps[0]); i++)
+      {
+         TEST(maps[i].name);
+         maps[i].setup(seed);
+         start_bot(maps[i].v_spawn, TRUE);
+         ASSERT_TRUE(run_until(is_at_goal, 300));
+         PASS();
+      }
+   return 0;
+}
+
+// ============================================================
+
+int main(void)
+{
+   int fail = 0;
+
+   printf("=== scenario tests ===\n");
+   fail |= test_gap_basic();
+   fail |= test_enemy_lost_in_air();
+   fail |= test_mine_near_launch();
+   fail |= test_teleport_basic();
+   fail |= test_teleported_with_tripmine();
+   fail |= test_gauss_jump();
+   fail |= test_death_in_jump();
+   fail |= test_lift_basic();
+   fail |= test_enemy_at_lift();
+   fail |= test_ladder();
+   fail |= test_breakable();
+   fail |= test_death_in_camp();
+   fail |= test_random_moves();
+
+   printf("\n%d/%d tests passed\n", tests_passed, tests_run);
+   return fail;
+}
