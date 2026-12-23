@@ -227,7 +227,17 @@ BOT_CAMP_OBJS = engine_mock.o test_bot_camp.o \
 test_bot_camp: $(BOT_CAMP_OBJS)
 	${CXX} $(COVERAGE_FLAGS) -o $@ $(BOT_CAMP_OBJS) -lm
 
-ALL_TESTS = test_name_sanitize test_posdata_list test_bot_combat test_bot_weapons test_util test_util_math test_bot_chat test_safe_snprintf test_random_num test_neuralnet test_geneticalg test_waypoint test_bot_navigate test_bot_skill test_bot_sound test_h_export test_bot_config_init test_bot_models test_bot_client test_bot test_commands test_dll test_engine test_bot_trace test_bot_jump test_bot_camp test_bot_query_hook test_bot_query_hook_linux test_bot_query_hook_win32 test_shim
+# bot_lift tests (bot_lift.cpp is #included in test file, not linked separately)
+test_bot_lift.o: test_bot_lift.cpp box_world.h ../bot_lift.cpp ../bot_lift.h
+	${CXX} ${TEST_CXXFLAGS} -c $< -o $@
+
+BOT_LIFT_OBJS = engine_mock.o test_bot_lift.o \
+	bot_trace.o bot_weapons.o util.o safe_snprintf.o random_num.o
+
+test_bot_lift: $(BOT_LIFT_OBJS)
+	${CXX} $(COVERAGE_FLAGS) -o $@ $(BOT_LIFT_OBJS) -lm
+
+ALL_TESTS = test_name_sanitize test_posdata_list test_bot_combat test_bot_weapons test_util test_util_math test_bot_chat test_safe_snprintf test_random_num test_neuralnet test_geneticalg test_waypoint test_bot_navigate test_bot_skill test_bot_sound test_h_export test_bot_config_init test_bot_models test_bot_client test_bot test_commands test_dll test_engine test_bot_trace test_bot_jump test_bot_camp test_bot_lift test_bot_query_hook test_bot_query_hook_linux test_bot_query_hook_win32 test_shim
 
 all: $(ALL_TESTS)
 
@@ -258,6 +268,7 @@ run: $(ALL_TESTS)
 	./test_bot_trace
 	./test_bot_jump
 	./test_bot_camp
+	./test_bot_lift
 	./test_bot_query_hook
 	./test_bot_query_hook_linux
 	./test_bot_query_hook_win32
@@ -292,6 +303,7 @@ valgrind: $(ALL_TESTS)
 	$(VALGRIND) ./test_bot_trace
 	$(VALGRIND) ./test_bot_jump
 	$(VALGRIND) ./test_bot_camp
+	$(VALGRIND) ./test_bot_lift
 	$(VALGRIND) ./test_bot_query_hook
 	$(VALGRIND) ./test_bot_query_hook_linux
 	$(VALGRIND) ./test_bot_query_hook_win32

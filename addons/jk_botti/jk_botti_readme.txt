@@ -62,6 +62,12 @@ from water to land are also added on map start. These are kept in memory, and
 are saved to the waypoint file only with 'waypoint save' command or together
 with new waypoints from player movement.
 
+Lifts (func_plat and func_door moving up) get waypoints on map start, and
+missing ones or missing paths are added to existing files. Bots find buttons
+and triggers of a lift from the map entities, wait for the lift, ride it and
+call it back when needed. Lifts made with func_train are not supported.
+Without 'autowaypoint' these are kept only in memory.
+
 Credits:
  * Based on HPB bot 4.0 by botman.
  * Uses BotAim code by Pierre-Marie Baty.

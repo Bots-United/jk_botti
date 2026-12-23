@@ -304,6 +304,18 @@ typedef struct
    Vector v_combat_jump_dir;
    float f_combat_gaussjump_time;    // next time to consider gauss jump in combat
 
+   int lift_avoided;                 // index of lift that did not work, until f_lift_avoid_time
+   float f_lift_avoid_time;
+   float f_lift_hold_start;          // waiting for or riding a lift since this time
+   float f_lift_hold_time;           // latest time when doing that
+   float f_lift_use_time;
+   int lift_index;                   // lift of latest waiting or riding
+   edict_t *pLiftControl;            // button or trigger that bot is going to use
+   Vector v_lift_control_place;      // place where to use it
+   float f_lift_control_time;        // latest time when going there
+   int lift_control_waypoint;        // current waypoint when control was selected
+   qboolean b_lift_control_high;     // lift is wanted to its upper position
+
    int camp_type;                    // WPT_GOAL_SNIPE or WPT_GOAL_CAMP when bot stays at camp_waypoint
    int camp_waypoint;                // current or previous one, -1 = none
    qboolean b_camp_in_place;         // stopped and ducked

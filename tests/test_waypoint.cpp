@@ -59,6 +59,9 @@ static void setup_path(short int from, short int to)
    WaypointAddPath(from, to);
 }
 
+static qboolean mock_ride_down = TRUE;
+qboolean LiftCanRideDown(edict_t *) { return mock_ride_down; }
+
 static edict_t *setup_entity(const char *classname, Vector origin)
 {
    edict_t *e = mock_alloc_edict();
@@ -1133,6 +1136,17 @@ static int test_WaypointSaveFloydsMatrix(void)
    from_to[0 * 3 + 2] = 1;
    from_to[1 * 3 + 2] = 2;
 
+   // matrix of unsaved waypoints is not written
+   {
+      char filename[512];
+      snprintf(filename, sizeof(filename),
+               "%s/valve/addons/jk_botti/waypoints/testmap.matrix", test_tmpdir);
+      g_waypoint_updated = TRUE;
+      WaypointSaveFloydsMatrix();
+      g_waypoint_updated = FALSE;
+      ASSERT_TRUE(access(filename, F_OK) != 0);
+   }
+
    WaypointSaveFloydsMatrix();
 
    // Read back manually and verify
@@ -2082,10 +2096,8 @@ static int test_WaypointAddLift(void)
       Vector end(0, 0, 200);
       WaypointAddLift(pent, start, end);
 
-      // SET_ORIGIN is called with end then start, so origin should be restored
-      ASSERT_TRUE(pent->v.origin.x == start.x);
-      ASSERT_TRUE(pent->v.origin.y == start.y);
-      ASSERT_TRUE(pent->v.origin.z == start.z);
+      ASSERT_TRUE(pent->v.origin == Vector(100, 200, 0));
+      ASSERT_TRUE(pent->v.absmax == Vector(150, 250, 50));
    }
    PASS();
 
@@ -4198,6 +4210,204 @@ static int test_WaypointSaveError(void)
 }
 
 // ============================================================
+// Tests: WaypointAddLift repairs existing waypoints
+// ============================================================
+
+static edict_t *setup_lift_waypoints(int start_flags, int end_flags)
+{
+   reset_waypoint_state();
+   mock_trace_hull_fn = trace_for_reachable;
+   mock_trace_line_fn = trace_for_reachable;
+   reachable_visibility_result = 0;
+   reachable_ground_fraction = 0.01f;
+
+   edict_t *pent = setup_entity("func_door", Vector(0, 0, 0));
+   pent->v.absmin = Vector(-50, -50, -50);
+   pent->v.absmax = Vector(50, 50, 50);
+   pent->v.size = Vector(100, 100, 100);
+
+   waypoints[0].origin = Vector(0, 0, 86);
+   waypoints[0].flags = start_flags;
+   waypoints[1].origin = Vector(0, 0, 286);
+   waypoints[1].flags = end_flags;
+   waypoints[2].origin = Vector(100, 0, 286);
+   num_waypoints = 3;
+   return pent;
+}
+
+// moves to +x are blocked
+static void trace_one_way(const float *v1, const float *v2, int fNoMonsters, int hullNumber,
+                          edict_t *pentToSkip, TraceResult *ptr)
+{
+   trace_for_reachable(v1, v2, fNoMonsters, hullNumber, pentToSkip, ptr);
+   if (v2[0] > v1[0] + 1.0f)
+      ptr->flFraction = 0.5f;
+}
+
+static int test_WaypointAddLiftRepair(void)
+{
+   const Vector start(0, 0, 0), end(0, 0, 200);
+
+   printf("WaypointAddLift repairs:\n");
+
+   TEST("missing paths are added to existing waypoints");
+   {
+      edict_t *pent = setup_lift_waypoints(W_FL_LIFT_START, W_FL_LIFT_END);
+      WaypointAddLift(pent, start, end);
+      ASSERT_INT(num_waypoints, 3);
+      ASSERT_INT(g_lifts_added, 1);
+      ASSERT_TRUE(g_waypoint_updated);
+      ASSERT_TRUE(WaypointHasPath(0, 1));
+      ASSERT_TRUE(WaypointHasPath(1, 2));
+      ASSERT_FALSE(WaypointHasPath(2, 1));
+
+      // nothing to do for the second time
+      g_waypoint_updated = FALSE;
+      WaypointAddLift(pent, start, end);
+      ASSERT_INT(g_lifts_added, 1);
+      ASSERT_FALSE(g_waypoint_updated);
+   }
+   PASS();
+
+   TEST("missing way to existing lift start is added");
+   {
+      edict_t *pent = setup_lift_waypoints(W_FL_LIFT_START, W_FL_LIFT_END);
+      waypoints[3].origin = Vector(100, 0, 86);
+      num_waypoints = 4;
+      WaypointAddPath(0, 1);
+      WaypointAddPath(1, 2);
+      WaypointAddLift(pent, start, end);
+      ASSERT_INT(g_lifts_added, 1);
+      ASSERT_TRUE(WaypointHasPath(3, 0));
+      ASSERT_TRUE(WaypointHasPath(0, 3));
+
+      // leaving the lift start is not enough
+      WaypointDeletePath(3, 0);
+      WaypointDeletePath(2, 0);
+      WaypointAddLift(pent, start, end);
+      ASSERT_INT(g_lifts_added, 2);
+      ASSERT_TRUE(WaypointHasPath(3, 0));
+   }
+   PASS();
+
+   TEST("one-way path to existing lift start is noticed");
+   {
+      edict_t *pent = setup_lift_waypoints(W_FL_LIFT_START, W_FL_LIFT_END);
+      waypoints[3].origin = Vector(100, 0, 86);
+      num_waypoints = 4;
+      WaypointAddPath(0, 1);
+      WaypointAddPath(1, 0);
+      WaypointAddPath(1, 2);
+      WaypointAddPath(2, 0);
+      mock_trace_hull_fn = trace_one_way;
+      mock_trace_line_fn = trace_one_way;
+      WaypointAddLift(pent, start, end);
+      ASSERT_TRUE(WaypointHasPath(3, 0));
+      ASSERT_FALSE(WaypointHasPath(0, -1));
+      ASSERT_INT(g_lifts_added, 1);
+
+      // nothing new
+      WaypointAddLift(pent, start, end);
+      ASSERT_INT(g_lifts_added, 1);
+   }
+   PASS();
+
+   TEST("routes are calculated again also without autowaypoint");
+   {
+      edict_t *pent = setup_lift_waypoints(W_FL_LIFT_START, W_FL_LIFT_END);
+      WaypointAddLift(pent, start, end);
+      g_auto_waypoint = FALSE;
+      wp_matrix_initialized = TRUE;
+      WaypointAddSpawnObjects();
+      ASSERT_FALSE(wp_matrix_initialized);
+      ASSERT_INT(g_lifts_added, 0);
+
+      // only once
+      wp_matrix_initialized = TRUE;
+      WaypointAddSpawnObjects();
+      ASSERT_TRUE(wp_matrix_initialized);
+      g_auto_waypoint = TRUE;
+   }
+   PASS();
+
+   TEST("missing lift end or start is added");
+   {
+      edict_t *pent = setup_lift_waypoints(W_FL_LIFT_START, 0);
+      WaypointAddLift(pent, start, end);
+      ASSERT_INT(num_waypoints, 4);
+      ASSERT_TRUE(waypoints[3].flags & W_FL_LIFT_END);
+      ASSERT_TRUE(WaypointHasPath(0, 3));
+
+      pent = setup_lift_waypoints(0, W_FL_LIFT_END);
+      WaypointAddLift(pent, start, end);
+      ASSERT_INT(num_waypoints, 4);
+      ASSERT_TRUE(waypoints[3].flags & W_FL_LIFT_START);
+      ASSERT_TRUE(WaypointHasPath(3, 1));
+      ASSERT_TRUE(waypoints[3].origin == Vector(0, 0, 86));
+   }
+   PASS();
+
+   TEST("way down is removed from lift that cannot be ridden down");
+   {
+      edict_t *pent = setup_lift_waypoints(W_FL_LIFT_START, W_FL_LIFT_END);
+      WaypointAddPath(0, 1);
+      WaypointAddPath(1, 0);
+      WaypointAddPath(1, 2);
+      mock_ride_down = FALSE;
+      WaypointAddLift(pent, start, end);
+      mock_ride_down = TRUE;
+      ASSERT_INT(g_lifts_added, 1);
+      ASSERT_FALSE(WaypointHasPath(1, 0));
+      ASSERT_TRUE(WaypointHasPath(0, 1));
+   }
+   PASS();
+
+   TEST("no lone lift start when waypoints run out");
+   {
+      edict_t *pent = setup_lift_waypoints(0, 0);
+      num_waypoints = MAX_WAYPOINTS - 1;
+      WaypointAddLift(pent, start, end);
+      ASSERT_INT(g_lifts_added, 0);
+      ASSERT_TRUE(waypoints[MAX_WAYPOINTS - 1].flags & W_FL_DELETED);
+
+      num_waypoints = MAX_WAYPOINTS;
+      waypoints[MAX_WAYPOINTS - 1].flags = 0;
+      WaypointAddLift(pent, start, end);
+      ASSERT_INT(g_lifts_added, 0);
+      ASSERT_TRUE(pent->v.origin == Vector(0, 0, 0));
+   }
+   PASS();
+
+   TEST("lift that is up at spawn");
+   {
+      edict_t *pent = setup_lift_waypoints(0, 0);
+      num_waypoints = 0;
+      SET_ORIGIN(pent, end);
+      WaypointAddLift(pent, start, end);
+      ASSERT_INT(num_waypoints, 2);
+      ASSERT_TRUE(waypoints[0].origin == Vector(0, 0, 86));
+      ASSERT_TRUE(waypoints[1].origin == Vector(0, 0, 286));
+      ASSERT_TRUE(pent->v.origin == end);
+   }
+   PASS();
+
+   TEST("lift end is not nearest or reachable when lift is away");
+   {
+      edict_t *pent = setup_lift_waypoints(W_FL_LIFT_START, W_FL_LIFT_END);
+      pent->v.origin = Vector(10, 0, 286);
+      ASSERT_INT(WaypointFindNearest(pent, 200), 1);
+      ASSERT_INT(WaypointFindReachable(pent, 200), 1);
+
+      reachable_ground_fraction = 1.0f;
+      ASSERT_INT(WaypointFindNearest(pent, 200), 2);
+      ASSERT_TRUE(WaypointFindReachable(pent, 200) != 1);
+   }
+   PASS();
+
+   return 0;
+}
+
+// ============================================================
 // Tests: WaypointAddLift extra branches
 // ============================================================
 
@@ -5325,6 +5535,7 @@ int main()
    rc |= test_WaypointAutowayLadder();
    rc |= test_WaypointSaveError();
    rc |= test_WaypointAddLiftExtra();
+   rc |= test_WaypointAddLiftRepair();
    rc |= test_WaypointInlineWrappers();
 
    cleanup_temp_dir();

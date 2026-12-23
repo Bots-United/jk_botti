@@ -15,6 +15,7 @@ typedef struct
 } test_box_t;
 
 static test_box_t boxes[MAX_BOXES];
+static edict_t *box_edicts[MAX_BOXES];  // entity that the box belongs to
 static int num_boxes = 0;
 
 static void add_box(float x1, float y1, float z1, float x2, float y2, float z2)
@@ -25,7 +26,7 @@ static void add_box(float x1, float y1, float z1, float x2, float y2, float z2)
 
 static void box_world_trace(const float *v1, const float *v2, int fNoMonsters, int hullNumber, edict_t *pentToSkip, TraceResult *ptr)
 {
-   (void)fNoMonsters; (void)pentToSkip;
+   (void)fNoMonsters;
    float side = (hullNumber == point_hull) ? 0.0f : 16.0f;
    float height = (hullNumber == human_hull) ? 36.0f : (hullNumber == head_hull) ? 18.0f : 0.0f;
    float extent[3] = { side, side, height };
@@ -35,6 +36,9 @@ static void box_world_trace(const float *v1, const float *v2, int fNoMonsters, i
 
    for (int b = 0; b < num_boxes; b++)
    {
+      if (pentToSkip != NULL && box_edicts[b] == pentToSkip)
+         continue;
+
       float enter = -1.0f, leave = 1.0f;
       int axis = -1;
       bool miss = false;
@@ -62,11 +66,13 @@ static void box_world_trace(const float *v1, const float *v2, int fNoMonsters, i
       if (enter < 0.0f)
       {
          ptr->fStartSolid = 1;
+         ptr->pHit = box_edicts[b];
          ptr->flFraction = 0.0f;
       }
       else if (enter < ptr->flFraction)
       {
          ptr->flFraction = enter;
+         ptr->pHit = box_edicts[b];
          ptr->vecPlaneNormal = Vector(0, 0, 0);
          ptr->vecPlaneNormal[axis] = (v2[axis] > v1[axis]) ? -1.0f : 1.0f;
       }
@@ -84,6 +90,7 @@ static void box_world_trace(const float *v1, const float *v2, int fNoMonsters, i
 static void box_world_reset(void)
 {
    num_boxes = 0;
+   memset(box_edicts, 0, sizeof(box_edicts));
    mock_trace_hull_fn = box_world_trace;
    mock_trace_line_fn = box_world_trace;
 }

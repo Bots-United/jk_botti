@@ -26,6 +26,7 @@
 #include "player.h"
 #include "bot_jump.h"
 #include "bot_camp.h"
+#include "bot_lift.h"
 
 #include "engine_mock.h"
 
@@ -292,6 +293,17 @@ static edict_t *mock_pfnFindEntityByString(edict_t *pentStart,
       }
    }
 
+   if (strcmp(szKeyword, "target") == 0 || strcmp(szKeyword, "targetname") == 0)
+   {
+      for (int i = start; i < MOCK_MAX_EDICTS; i++)
+      {
+         edict_t *e = &mock_edicts[i];
+         string_t value = szKeyword[6] ? e->v.targetname : e->v.target;
+         if (e->v.classname != 0 && value != 0 && strcmp(STRING(value), szValue) == 0)
+            return e;
+      }
+   }
+
    // Return NULL to signal end of search
    return NULL;
 }
@@ -307,6 +319,10 @@ static void mock_pfnSetOrigin(edict_t *e, const float *rgflOrigin)
 {
    if (e)
    {
+      Vector move = Vector(rgflOrigin) - e->v.origin;
+      e->v.absmin = e->v.absmin + move;
+      e->v.absmax = e->v.absmax + move;
+
       e->v.origin[0] = rgflOrigin[0];
       e->v.origin[1] = rgflOrigin[1];
       e->v.origin[2] = rgflOrigin[2];
@@ -501,6 +517,16 @@ __attribute__((weak)) void CampSpotsReset(void) {}
 __attribute__((weak)) void CampSpotsThink(double end_time) { (void)end_time; }
 __attribute__((weak)) qboolean BotFindCampGoal(bot_t &pBot) { (void)pBot; return FALSE; }
 __attribute__((weak)) void BotStartCamping(bot_t &pBot) { pBot.camp_type = pBot.wpt_goal_type; pBot.camp_waypoint = pBot.waypoint_goal; }
+__attribute__((weak)) void LiftsReset(void) {}
+__attribute__((weak)) void LiftAdd(edict_t *pent, const Vector &v_low, const Vector &v_high) { (void)pent; (void)v_low; (void)v_high; }
+__attribute__((weak)) void LiftAddManagerTarget(edict_t *pManager, const char *target) { (void)pManager; (void)target; }
+__attribute__((weak)) qboolean LiftIsControl(edict_t *pent) { (void)pent; return FALSE; }
+__attribute__((weak)) qboolean LiftCanRideDown(edict_t *pent) { (void)pent; return TRUE; }
+__attribute__((weak)) qboolean BotIsAvoidingLift(const bot_t &pBot, int lift_end) { (void)pBot; (void)lift_end; return FALSE; }
+__attribute__((weak)) qboolean BotIsUsingLift(const bot_t &pBot) { (void)pBot; return FALSE; }
+__attribute__((weak)) qboolean BotIsOnLiftAtWaypoint(const bot_t &pBot) { (void)pBot; return FALSE; }
+__attribute__((weak)) qboolean BotUseLiftRoute(bot_t &pBot, qboolean did_shoot) { (void)pBot; (void)did_shoot; return FALSE; }
+
 __attribute__((weak)) qboolean BotCamp(bot_t &pBot, qboolean did_shoot) { (void)did_shoot; return BotIsCamping(pBot); }
 __attribute__((weak)) int BotSnipingWeaponIndex(bot_t &pBot) { (void)pBot; return -1; }
 

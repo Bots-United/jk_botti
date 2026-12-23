@@ -122,6 +122,11 @@ void BotRemoveEnemy(bot_t &pBot, qboolean b_keep_tracking, const char *reason)
    pBot.pBotEnemy = NULL;
 }
 
+static qboolean mock_on_lift_at_waypoint = FALSE;
+qboolean BotIsOnLiftAtWaypoint(const bot_t &) { return mock_on_lift_at_waypoint; }
+static int mock_avoided_lift = -1;
+qboolean BotIsAvoidingLift(const bot_t &, int lift_end) { return lift_end == mock_avoided_lift; }
+
 int WaypointFindNearestLand(int src)
 {
    (void)src;
@@ -4598,6 +4603,71 @@ static int test_head_toward_lift_end_min_distance(void)
    return 0;
 }
 
+static int test_head_toward_lift_run_past(void)
+{
+   TEST("BotHeadTowardWaypoint: running past is not enough for lift");
+   for (int on_lift = 0; on_lift < 2; on_lift++)
+   {
+      mock_reset();
+      reset_navigate_mocks();
+
+      edict_t *pEdict = mock_alloc_edict();
+      bot_t bot;
+      setup_bot_for_test(bot, pEdict);
+
+      setup_waypoint(0, Vector(60, 0, 0));
+      waypoints[0].flags = W_FL_LIFT_START;
+      bot.curr_waypoint_index = 0;
+      bot.waypoint_origin = waypoints[0].origin;
+      bot.f_waypoint_time = gpGlobals->time;
+      bot.prev_waypoint_distance = 40;
+
+      mock_trace_hull_fn = trace_all_clear;
+      mock_WaypointFindPath_results[0] = -1;
+      mock_WaypointFindPath_count = 1;
+
+      mock_on_lift_at_waypoint = on_lift;
+      BotHeadTowardWaypoint(bot);
+      mock_on_lift_at_waypoint = FALSE;
+
+      ASSERT_FLOAT_NEAR(bot.prev_waypoint_distance, on_lift ? 0.0f : 60.0f, 0.01f);
+   }
+   PASS();
+   return 0;
+}
+
+static int test_avoided_lift(void)
+{
+   TEST("BotHeadTowardWaypoint: goal behind avoided lift is dropped");
+   mock_reset();
+   reset_navigate_mocks();
+
+   edict_t *pEdict = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, pEdict);
+
+   setup_waypoint(0, Vector(0, 0, 0));
+   setup_waypoint(1, Vector(0, 0, 100));
+   setup_waypoint(2, Vector(100, 0, 100));
+   num_waypoints = 3;
+   bot.curr_waypoint_index = 0;
+   bot.waypoint_goal = 2;
+   bot.f_waypoint_goal_time = gpGlobals->time + 10;
+   mock_WaypointRouteFromTo_result = 1;
+   mock_WaypointFindPath_results[0] = 1;
+   mock_WaypointFindPath_results[1] = -1;
+   mock_WaypointFindPath_count = 2;
+
+   mock_avoided_lift = 1;
+   BotHeadTowardWaypointFindNextRoute(bot, FALSE);
+   mock_avoided_lift = -1;
+
+   ASSERT_INT(bot.waypoint_goal, -1);
+   ASSERT_TRUE(bot.curr_waypoint_index != 1);
+   PASS();
+   return 0;
+}
+
 // BotHeadTowardWaypoint: item waypoint min_distance=20 (line 877-878)
 static int test_head_toward_item_wp_min_distance(void)
 {
@@ -6028,6 +6098,8 @@ int main(void)
    failures += test_find_waypoint_goal_longjump_random_fallback();
    failures += test_head_toward_visibility_after_ladder();
    failures += test_head_toward_lift_end_min_distance();
+   failures += test_head_toward_lift_run_past();
+   failures += test_avoided_lift();
    failures += test_head_toward_item_wp_min_distance();
    failures += test_head_toward_weapon_goal_exclude_points();
    failures += test_can_jump_up_right_duck_blocked();
