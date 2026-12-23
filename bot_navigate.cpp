@@ -831,6 +831,26 @@ void BotCheckWaterTime(bot_t &pBot)
 }
 
 
+// Send bot to a waypoint that is not next on its route, state of the old waypoint is not used for it.
+// Bot that is already heading there does not get more time.
+void BotSetWaypoint(bot_t &pBot, int index)
+{
+   if (index != -1)
+   {
+      pBot.waypoint_origin = waypoints[index].origin;
+
+      if (index != pBot.curr_waypoint_index)
+      {
+         pBot.f_waypoint_time = gpGlobals->time;
+         pBot.v_prev_waypoint_origin = Vector(0, 0, 0);
+         pBot.waypoint_top_of_ladder = FALSE;
+      }
+   }
+
+   pBot.curr_waypoint_index = index;
+}
+
+
 static qboolean BotHeadTowardWaypointFindInitial(bot_t &pBot)
 {
    edict_t *pEdict = pBot.pEdict;
@@ -1967,7 +1987,7 @@ static void BotUseLiftPressButton(bot_t &pBot)
             pBot.prev_waypoint_index[1] = pBot.prev_waypoint_index[0];
             pBot.prev_waypoint_index[0] = pBot.curr_waypoint_index;
 
-            pBot.curr_waypoint_index = index;
+            BotSetWaypoint(pBot, index);
          }
       }
    }

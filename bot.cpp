@@ -2762,8 +2762,6 @@ static void BotThinkHandleEnemy_RunawayLogic(bot_t &pBot, edict_t *pAvoidEnemy)
       //   UTIL_ConsolePrintf("[%s] Set runaway waypoint: %d -> %d", pBot.name, pBot.waypoint_goal, runaway_waypoint);
 
       pBot.wpt_goal_type = WPT_GOAL_LOCATION;
-      if (!BotIsUsingLift(pBot) && !BotIsUsingTeleport(pBot))
-         pBot.curr_waypoint_index = self_waypoint;
       pBot.waypoint_goal = runaway_waypoint;
 
       pBot.f_waypoint_goal_time = gpGlobals->time + 10.0f;

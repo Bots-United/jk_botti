@@ -4008,6 +4008,7 @@ static int test_use_lift_finds_lift_start(void)
 
    // Should have found LIFT_START waypoint and set it as current
    ASSERT_INT(bot.curr_waypoint_index, 5);
+   ASSERT_FLOAT(bot.waypoint_origin.x, 10);
    ASSERT_INT(bot.prev_waypoint_index[0], 0); // old curr pushed
    PASS();
    return 0;
@@ -4842,6 +4843,47 @@ static int test_head_toward_visibility_after_ladder(void)
 
    // Should have found nearest (not reachable) since we just came off a ladder
    ASSERT_INT(bot.curr_waypoint_index, 1);
+   PASS();
+   return 0;
+}
+
+static int test_set_waypoint(void)
+{
+   TEST("BotSetWaypoint: position and time are of the new waypoint");
+   mock_reset();
+   reset_navigate_mocks();
+
+   edict_t *pEdict = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, pEdict);
+   setup_waypoint(0, Vector(100, 0, 0));
+   setup_waypoint(1, Vector(0, 200, 0));
+   bot.curr_waypoint_index = 0;
+   bot.waypoint_origin = waypoints[0].origin;
+   bot.f_waypoint_time = gpGlobals->time - 3;
+   bot.v_prev_waypoint_origin = Vector(-100, 0, 0);
+   bot.waypoint_top_of_ladder = TRUE;
+
+   BotSetWaypoint(bot, 1);
+   ASSERT_INT(bot.curr_waypoint_index, 1);
+   ASSERT_TRUE(bot.v_prev_waypoint_origin.is_zero_vector());
+   ASSERT_INT(bot.waypoint_top_of_ladder, FALSE);
+   ASSERT_TRUE(bot.waypoint_origin == waypoints[1].origin);
+   ASSERT_FLOAT(bot.f_waypoint_time, gpGlobals->time);
+   PASS();
+
+   TEST("BotSetWaypoint: same waypoint again does not get more time");
+   bot.f_waypoint_time = gpGlobals->time - 3;
+   bot.waypoint_origin = Vector(0, 0, 0);
+   BotSetWaypoint(bot, 1);
+   ASSERT_TRUE(bot.waypoint_origin == waypoints[1].origin);
+   ASSERT_FLOAT(bot.f_waypoint_time, gpGlobals->time - 3);
+   PASS();
+
+   TEST("BotSetWaypoint: no waypoint");
+   BotSetWaypoint(bot, -1);
+   ASSERT_INT(bot.curr_waypoint_index, -1);
+   ASSERT_FLOAT(bot.f_waypoint_time, gpGlobals->time - 3);
    PASS();
    return 0;
 }
@@ -6431,6 +6473,7 @@ int main(void)
    failures += test_find_waypoint_goal_armor_random_fallback();
    failures += test_find_waypoint_goal_longjump_random_fallback();
    failures += test_head_toward_visibility_after_ladder();
+   failures += test_set_waypoint();
    failures += test_head_toward_lift_end_min_distance();
    failures += test_head_toward_lift_run_past();
    failures += test_avoided_lift();

@@ -491,6 +491,16 @@ __attribute__((weak)) qboolean BotUpdateTrackSoundGoal(bot_t &pBot) { (void)pBot
 __attribute__((weak)) float BotChangeYaw(bot_t &pBot, float speed) { (void)pBot; (void)speed; return 0; }
 __attribute__((weak)) float BotChangePitch(bot_t &pBot, float speed) { (void)pBot; (void)speed; return 0; }
 __attribute__((weak)) qboolean BotHeadTowardWaypoint(bot_t &pBot) { (void)pBot; return FALSE; }
+__attribute__((weak)) void BotSetWaypoint(bot_t &pBot, int index)
+{
+   if (index != -1)
+   {
+      pBot.waypoint_origin = waypoints[index].origin;
+      if (index != pBot.curr_waypoint_index)
+         pBot.f_waypoint_time = gpGlobals->time;
+   }
+   pBot.curr_waypoint_index = index;
+}
 __attribute__((weak)) void BotTurnToItem(bot_t &pBot) { (void)pBot; }
 __attribute__((weak)) qboolean BotIsIgnoringItem(const bot_t &pBot, const edict_t *pItem) { (void)pBot; (void)pItem; return FALSE; }
 __attribute__((weak)) qboolean BotIsLeavingWater(const bot_t &pBot) { (void)pBot; return FALSE; }

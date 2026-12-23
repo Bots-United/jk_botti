@@ -239,8 +239,7 @@ int WaypointFindNearest(const Vector &v_origin, const Vector &v_offset,
                         edict_t *pEntity, float range, qboolean b_traceline)
 { (void)v_origin; (void)v_offset; (void)pEntity; (void)range; (void)b_traceline; return mock_WaypointFindNearest_ret; }
 
-static qboolean mock_using_teleport = FALSE;
-qboolean BotIsUsingTeleport(const bot_t &) { return mock_using_teleport; }
+qboolean BotIsUsingTeleport(const bot_t &) { return FALSE; }
 
 static int mock_WaypointFindRunawayPath_ret = -1;
 int WaypointFindRunawayPath(int runner, int enemy) { (void)runner; (void)enemy; return mock_WaypointFindRunawayPath_ret; }
@@ -5200,52 +5199,6 @@ static int test_BotThink_enemy_cant_attack_runaway(void)
    return 0;
 }
 
-static int test_BotThink_runaway_to_teleport(void)
-{
-   TEST("BotThink: running away to teleport -> keep going there");
-   setup_engine_funcs();
-
-   edict_t *e = mock_alloc_edict();
-   edict_t *enemy = mock_alloc_edict();
-   enemy->v.origin = Vector(200, 0, 0);
-   enemy->v.flags = FL_CLIENT;
-   enemy->v.health = 100;
-   enemy->v.deadflag = DEAD_NO;
-
-   bot_t bot;
-   setup_alive_bot(bot, e);
-   bot.pBotEnemy = enemy;
-   bot.current_weapon_index = -1; // no weapon -> can't attack
-   bot.current_weapon.iId = 0;
-
-   // Set up waypoints so runaway can find paths
-   num_waypoints = 3;
-   waypoints[2].flags = W_FL_TELEPORT;
-   waypoints[2].origin = Vector(300, 0, 0);
-   waypoints[0].flags = 0;
-   waypoints[0].origin = Vector(0, 0, 0);
-   waypoints[1].flags = 0;
-   waypoints[1].origin = Vector(500, 0, 0);
-   mock_WaypointFindNearest_ret = 0;
-   mock_WaypointFindRunawayPath_ret = 1;
-
-   bot.curr_waypoint_index = 2;
-   mock_using_teleport = TRUE;
-   BotThink(bot);
-   mock_using_teleport = FALSE;
-   ASSERT_INT(bot.waypoint_goal, 1);
-   ASSERT_INT(bot.curr_waypoint_index, 2);
-
-   // Bot should have set runaway waypoint
-   ASSERT_INT(bot.wpt_goal_type, WPT_GOAL_LOCATION);
-   ASSERT_INT(bot.waypoint_goal, 1);
-   // Enemy should be removed
-   ASSERT_PTR_NULL(bot.pBotEnemy);
-
-   PASS();
-   return 0;
-}
-
 static int test_BotThink_stats(void)
 {
    TEST("BotThink: time alive and getting stuck are counted");
@@ -5993,7 +5946,6 @@ int main(void)
    fail |= test_BotThink_enemy_zoom_off();
    fail |= test_BotThink_enemy_eagle_spot_off();
    fail |= test_BotThink_enemy_cant_attack_runaway();
-   fail |= test_BotThink_runaway_to_teleport();
    fail |= test_BotThink_grenade_found();
    fail |= test_BotThink_grenade_on_lift();
    fail |= test_BotThink_stats();

@@ -1059,6 +1059,9 @@ qboolean BotIsUsingLift(const bot_t &) { return mock_using_lift; }
 static qboolean mock_using_teleport = FALSE;
 qboolean BotIsUsingTeleport(const bot_t &) { return mock_using_teleport; }
 
+static int mock_nearest_waypoint = -1;
+int WaypointFindNearest(const Vector &, const Vector &, edict_t *, float, qboolean) { return mock_nearest_waypoint; }
+
 static int test_bot_remove_enemy_tracking(void)
 {
    printf("BotRemoveEnemy:\n");
@@ -1108,6 +1111,26 @@ static int test_bot_remove_enemy_tracking(void)
    testbot.pBotEnemy = pEnemy;
    BotRemoveEnemy(testbot, FALSE, "test");
    ASSERT_TRUE(testbot.curr_waypoint_index != 5);
+   PASS();
+
+   TEST("bot goes to nearest waypoint after a fight");
+   waypoints[3].origin = Vector(100, 50, 0);
+   mock_nearest_waypoint = 3;
+   testbot.pBotEnemy = pEnemy;
+   testbot.curr_waypoint_index = 5;
+   testbot.waypoint_origin = Vector(-900, 0, 0);
+   BotRemoveEnemy(testbot, FALSE, "test");
+   ASSERT_INT(testbot.curr_waypoint_index, 3);
+   ASSERT_TRUE(testbot.waypoint_origin == waypoints[3].origin);
+   PASS();
+
+   TEST("botdontshoot: waypoint is kept when there is no enemy");
+   testbot.curr_waypoint_index = 5;
+   b_botdontshoot = TRUE;
+   BotFindEnemy(testbot);
+   b_botdontshoot = FALSE;
+   mock_nearest_waypoint = -1;
+   ASSERT_INT(testbot.curr_waypoint_index, 5);
    PASS();
 
    return 0;
