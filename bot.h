@@ -126,6 +126,16 @@ typedef struct
    int  iAmmo2;  // amount of ammo in secondary reserve
 } bot_current_weapon_t;
 
+#define MAX_OWN_TRIPMINES 3
+
+typedef struct
+{
+   edict_t *pEdict;
+   Vector v_origin;
+   Vector v_end;  // where the beam ends
+   float f_time;  // when placed
+} own_tripmine_t;
+
 typedef struct
 {
    qboolean is_used;
@@ -268,6 +278,10 @@ typedef struct
    float f_satchel_check_time;     // throttle for proximity checks
    qboolean b_satchel_detonating;  // TRUE = committed to detonation, waiting for weapon switch
    int   charging_weapon_id;
+   own_tripmine_t own_tripmines[MAX_OWN_TRIPMINES];  // not cleared on death, mines stay in the map
+   float f_tripmine_search_time;   // next time to look for a place for tripmine
+   float f_tripmine_deploy_end;    // >0 = placing tripmine, value = give up time
+   int   tripmine_prev_weapon_id;  // weapon to switch back to
    float f_grenade_search_time;
    float f_grenade_found_time;
    int current_weapon_index;

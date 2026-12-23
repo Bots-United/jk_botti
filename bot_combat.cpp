@@ -29,6 +29,7 @@ extern qboolean b_observer_mode;
 extern qboolean is_team_play;
 extern qboolean checked_teamplay;
 extern int num_logos;
+extern WAYPOINT waypoints[MAX_WAYPOINTS];
 extern int submod_id;
 extern qboolean b_botdontshoot;
 extern int bot_shoot_breakables;
@@ -2166,6 +2167,246 @@ qboolean BotDetonateSatchel(bot_t &pBot)
       return BotDetonateSatchel_HandleDetonating(pBot);
 
    return BotDetonateSatchel_CheckAndCommit(pBot);
+}
+
+
+static qboolean BotOwnTripmineExists(const own_tripmine_t &mine)
+{
+   // edict can be reused for other mine and time restarts at map change
+   return !FNullEnt(mine.pEdict) && mine.f_time <= gpGlobals->time &&
+          FIsClassname(mine.pEdict, "monster_tripmine") && mine.pEdict->v.origin == mine.v_origin;
+}
+
+
+// Owner of the mine is changed to the wall after placing, bot needs to remember its mines
+qboolean BotIsOwnTripmine(bot_t &pBot, const edict_t *pMine)
+{
+   for (int i = 0; i < MAX_OWN_TRIPMINES; i++)
+      if (pBot.own_tripmines[i].pEdict == pMine && BotOwnTripmineExists(pBot.own_tripmines[i]))
+         return TRUE;
+
+   return FALSE;
+}
+
+
+// Check if tripmine placed with this view angle would block a corridor or doorway with its beam
+static qboolean BotGetTripmineBeam(bot_t &pBot, const Vector &v_src, const Vector &v_angle, Vector &v_origin, Vector &v_end)
+{
+   edict_t *pEdict = pBot.pEdict;
+   Vector v_forward = UTIL_AnglesToForward(v_angle);
+   TraceResult tr;
+
+   // mine is placed on wall within 128 units
+   UTIL_TraceLine(v_src, v_src + v_forward * 120.0f, dont_ignore_monsters, pEdict, &tr);
+
+   // only on world, mine falls off when the entity moves
+   if (tr.flFraction >= 1.0f || tr.fStartSolid || !FNullEnt(tr.pHit))
+      return FALSE;
+
+   Vector v_normal = tr.vecPlaneNormal;
+   if (fabs(v_normal.z) > 0.01f || DotProduct(v_normal, v_forward) > -0.9f)
+      return FALSE;
+
+   v_origin = tr.vecEndPos + v_normal * 8.0f;
+
+   UTIL_TraceLine(v_origin, v_origin + v_normal * 2048.0f, ignore_monsters, pEdict, &tr);
+   v_end = tr.vecEndPos;
+
+   float length = (v_end - v_origin).Length();
+   if (length < 48.0f || length > 400.0f)
+      return FALSE;
+
+   // standing player must hit the beam and ducking bot must fit under it
+   for (int i = 1; i <= 3; i++)
+   {
+      Vector v_point = v_origin + v_normal * (length * i * 0.25f);
+
+      UTIL_TraceLine(v_point, v_point - Vector(0, 0, 70), ignore_monsters, pEdict, &tr);
+
+      if (tr.flFraction >= 1.0f || tr.flFraction * 70.0f < 48.0f)
+         return FALSE;
+   }
+
+   return TRUE;
+}
+
+
+static qboolean BotIsGoodTimeForTripmine(bot_t &pBot)
+{
+   edict_t *pEdict = pBot.pEdict;
+
+   if (!BotIsCarryingWeapon(pBot, VALVE_WEAPON_TRIPMINE) || pBot.pBotEnemy != NULL ||
+       pBot.f_last_time_attacked > gpGlobals->time - 3.0f || pBot.pBotPickupItem != NULL ||
+       pBot.f_pause_time > gpGlobals->time || pBot.f_satchel_detonate_time > 0)
+      return FALSE;
+
+   if (!pBot.b_on_ground || pBot.b_on_ladder || pBot.b_in_water || pBot.b_ducking ||
+       pBot.b_use_button || pBot.b_use_health_station || pBot.b_use_HEV_station)
+      return FALSE;
+
+   if (pBot.curr_waypoint_index == -1 || (waypoints[pBot.curr_waypoint_index].flags &
+       (W_FL_LADDER | W_FL_DOOR | W_FL_CROUCH | W_FL_LIFT_START | W_FL_LIFT_END)))
+      return FALSE;
+
+   // walk away from the mine to direction where bot is already going to
+   return pEdict->v.velocity.Make2D().Length() > 100.0f;
+}
+
+
+// Returns -1 when bot has already placed all mines it is allowed to
+static int BotFindFreeTripmineSlot(bot_t &pBot)
+{
+   for (int i = 0; i < MAX_OWN_TRIPMINES; i++)
+      if (!BotOwnTripmineExists(pBot.own_tripmines[i]))
+         return i;
+
+   return -1;
+}
+
+
+static qboolean BotHasOwnTripmineNear(bot_t &pBot, const Vector &v_origin)
+{
+   for (int i = 0; i < MAX_OWN_TRIPMINES; i++)
+      if (BotOwnTripmineExists(pBot.own_tripmines[i]) && (pBot.own_tripmines[i].v_origin - v_origin).Length() < 400.0f)
+         return TRUE;
+
+   return FALSE;
+}
+
+
+static void BotStopDeployingTripmine(bot_t &pBot, const char *reason)
+{
+   int prev_id = pBot.tripmine_prev_weapon_id;
+
+   BotTrace(pBot, "tripmine: %s", reason);
+
+   pBot.f_tripmine_deploy_end = 0;
+   pBot.current_weapon_index = -1;
+
+   if (prev_id > 0 && prev_id < MAX_WEAPONS && prev_id != VALVE_WEAPON_TRIPMINE && BotIsCarryingWeapon(pBot, prev_id))
+      UTIL_SelectItem(pBot.pEdict, weapon_defs[prev_id].szClassname);
+}
+
+
+static qboolean BotRememberPlacedTripmine(bot_t &pBot)
+{
+   edict_t *pMine = NULL;
+
+   while ((pMine = UTIL_FindEntityByClassname(pMine, "monster_tripmine")) != NULL)
+   {
+      int slot = BotFindFreeTripmineSlot(pBot);
+      TraceResult tr;
+
+      if (slot == -1 || pMine->v.owner != pBot.pEdict || BotIsOwnTripmine(pBot, pMine))
+         continue;
+
+      Vector v_dir = UTIL_AnglesToForward(pMine->v.angles);
+      UTIL_TraceLine(pMine->v.origin, pMine->v.origin + v_dir * 2048.0f, ignore_monsters, pMine, &tr);
+
+      own_tripmine_t &mine = pBot.own_tripmines[slot];
+      mine.pEdict = pMine;
+      mine.v_origin = pMine->v.origin;
+      mine.v_end = tr.vecEndPos;
+      mine.f_time = gpGlobals->time;
+      return TRUE;
+   }
+
+   return FALSE;
+}
+
+
+// Place tripmine on wall beside the route when there is no enemy, returns TRUE when bot is busy with it
+qboolean BotDeployTripmine(bot_t &pBot)
+{
+   edict_t *pEdict = pBot.pEdict;
+   Vector v_origin, v_end;
+
+   if (pBot.f_tripmine_deploy_end <= 0)
+   {
+      if (pBot.f_tripmine_search_time > gpGlobals->time || !BotIsGoodTimeForTripmine(pBot))
+         return FALSE;
+
+      pBot.f_tripmine_search_time = gpGlobals->time + 0.2f;
+
+      Vector v_angle(0, UTIL_VecToAngles(pEdict->v.velocity).y + (RANDOM_LONG2(0, 1) ? 90.0f : -90.0f), 0);
+
+      // bot slides forward when stopping
+      Vector v_stop = GetGunPosition(pEdict) + Vector(pEdict->v.velocity.x, pEdict->v.velocity.y, 0) * 0.2f;
+
+      // explosion sets off other mines nearby
+      if (!BotGetTripmineBeam(pBot, v_stop, v_angle, v_origin, v_end) ||
+          BotFindFreeTripmineSlot(pBot) == -1 || BotHasOwnTripmineNear(pBot, v_origin))
+         return FALSE;
+
+      // straight towards the wall
+      pEdict->v.ideal_yaw = UTIL_WrapAngle(UTIL_VecToAngles(v_origin - v_end).y);
+
+      pBot.f_tripmine_deploy_end = gpGlobals->time + 3.0f;
+      pBot.tripmine_prev_weapon_id = pBot.current_weapon.iId;
+      UTIL_SelectItem(pEdict, "weapon_tripmine");
+   }
+   else if (BotRememberPlacedTripmine(pBot))
+   {
+      pBot.f_tripmine_search_time = gpGlobals->time + RANDOM_FLOAT2(10.0f, 20.0f);
+      BotStopDeployingTripmine(pBot, "placed");
+      return FALSE;
+   }
+   else if (pBot.f_tripmine_deploy_end <= gpGlobals->time || pBot.pBotEnemy != NULL ||
+            pBot.f_last_time_attacked > gpGlobals->time - 1.0f || !BotIsCarryingWeapon(pBot, VALVE_WEAPON_TRIPMINE))
+   {
+      pBot.f_tripmine_search_time = gpGlobals->time + 5.0f;
+      BotStopDeployingTripmine(pBot, pBot.f_tripmine_deploy_end <= gpGlobals->time ? "timeout" : "interrupted");
+      return FALSE;
+   }
+
+   pEdict->v.idealpitch = 0;
+   pBot.f_move_speed = 0;
+   pBot.f_pause_time = gpGlobals->time + 0.1f;
+   pBot.f_waypoint_time = gpGlobals->time;
+
+   if (pBot.current_weapon.iId == VALVE_WEAPON_TRIPMINE && fabs(pEdict->v.v_angle.x) < 3.0f &&
+       fabs(UTIL_WrapAngle(pEdict->v.v_angle.y - pEdict->v.ideal_yaw)) < 5.0f)
+   {
+      if (BotGetTripmineBeam(pBot, GetGunPosition(pEdict), pEdict->v.v_angle, v_origin, v_end))
+         pEdict->v.button |= IN_ATTACK;
+      else if (pEdict->v.velocity.Length() < 1.0f)
+      {
+         pBot.f_tripmine_search_time = gpGlobals->time + 1.0f;
+         BotStopDeployingTripmine(pBot, "bad place");
+         return FALSE;
+      }
+   }
+
+   return TRUE;
+}
+
+
+// Tripmines are placed so that bot can pass its own mine by ducking
+void BotDuckUnderOwnTripmines(bot_t &pBot)
+{
+   edict_t *pEdict = pBot.pEdict;
+
+   for (int i = 0; i < MAX_OWN_TRIPMINES; i++)
+   {
+      const own_tripmine_t &mine = pBot.own_tripmines[i];
+
+      // mine is activated 2.5 seconds after placing
+      if (!BotOwnTripmineExists(mine) || mine.f_time + 1.5f > gpGlobals->time ||
+          fabs(mine.v_origin.z - pEdict->v.origin.z) > 100.0f)
+         continue;
+
+      Vector2D v_beam = (mine.v_end - mine.v_origin).Make2D();
+      Vector2D v_bot = (pEdict->v.origin - mine.v_origin).Make2D();
+      float along = DotProduct(v_bot, v_beam) / DotProduct(v_beam, v_beam);
+      Vector2D v_away = v_bot - v_beam * (along < 0 ? 0 : (along > 1 ? 1 : along));
+
+      // ducking takes 0.4 seconds, also when leaving as bot can turn back suddenly
+      if (v_away.Length() < 180.0f)
+      {
+         pEdict->v.button = (pEdict->v.button & ~IN_JUMP) | IN_DUCK;
+         return;
+      }
+   }
 }
 
 

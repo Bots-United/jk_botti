@@ -168,6 +168,9 @@ static void BotSpawnInit_CombatState( bot_t &pBot )
    pBot.f_satchel_check_time = 0;
    pBot.b_satchel_detonating = FALSE;
    pBot.charging_weapon_id = 0;
+   pBot.f_tripmine_search_time = gpGlobals->time + 5.0f;
+   pBot.f_tripmine_deploy_end = 0;
+   pBot.tripmine_prev_weapon_id = 0;
    pBot.f_grenade_search_time = 0.0;
    pBot.f_grenade_found_time = 0.0;
    pBot.current_weapon_index = -1;
@@ -1344,6 +1347,9 @@ static qboolean BotFindItemCheckAmmo(bot_t &pBot, edict_t *pent, int itemflag)
 
 static void BotFindItemCheckTripmine(bot_t &pBot, edict_t *pent)
 {
+   if (BotIsOwnTripmine(pBot, pent))
+      return;
+
    edict_t *pEdict = pBot.pEdict;
    float distance = (pent->v.origin - pEdict->v.origin).Length( );
 
@@ -1602,6 +1608,12 @@ static void BotFindItem( bot_t &pBot )
             if ((itemflag = GetWeaponItemFlag(item_name)) != 0)
             {
                can_pickup = BotFindItemCheckWeapon(pBot, pent, itemflag);
+            }
+
+            // tripmine is not in weapon select list as it isn't used against visible enemy
+            else if (strcmp("weapon_tripmine", item_name) == 0)
+            {
+               can_pickup = !(pent->v.effects & EF_NODRAW) && !BotIsCarryingWeapon(pBot, VALVE_WEAPON_TRIPMINE);
             }
 
             // pick up ammo
@@ -2806,7 +2818,11 @@ static void BotThinkHandleNavigation(bot_t &pBot, qboolean did_shoot, float move
 
    if(did_shoot)
    {
-      // do nothing
+      pBot.f_tripmine_deploy_end = 0;
+   }
+   else if (BotDeployTripmine(pBot))
+   {
+      // stand still and face the wall
    }
    else if (pBot.f_pause_time > gpGlobals->time)  // is bot "paused"?
    {
@@ -3138,6 +3154,8 @@ void BotThink( bot_t &pBot )
       pBot.f_move_speed = pBot.f_strafe_direction = 0;  // don't move while pausing
 
    BotDoRandomJumpingAndDuckingAndLongJumping(pBot, moved_distance);
+
+   BotDuckUnderOwnTripmines(pBot);
 
    BotThinkFinalizeMovement(pBot);
 }
