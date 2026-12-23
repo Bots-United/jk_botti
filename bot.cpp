@@ -2459,7 +2459,7 @@ static qboolean BotRandomMovementStartLongjump(bot_t &pBot, float max_lj_distanc
          //UTIL_ConsolePrintf("%s - Clear longjump path found\n", STRING(pEdict->v.netname));
          pBot.b_combat_longjump = TRUE;
 
-         pEdict->v.ideal_yaw += 30 * mod;
+         pEdict->v.ideal_yaw = target_angle.y;
 
          BotFixIdealYaw(pEdict);
 
