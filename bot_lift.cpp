@@ -632,14 +632,6 @@ static int LiftFindWaypoint(const lift_t &lift, int flag)
 }
 
 
-static void BotSetLiftWaypoint(bot_t &pBot, int index)
-{
-   pBot.curr_waypoint_index = index;
-   pBot.waypoint_origin = waypoints[index].origin;
-   pBot.f_waypoint_time = gpGlobals->time;
-}
-
-
 // Lift can leave before bot has reached the waypoint at its lower end.
 static void BotCheckLiftLeft(bot_t &pBot)
 {
@@ -663,7 +655,7 @@ static void BotCheckLiftLeft(bot_t &pBot)
            (pBot.waypoint_goal != -1 && WaypointRouteFromTo(pBot.curr_waypoint_index, pBot.waypoint_goal) != end)))
          return;
 
-      BotSetLiftWaypoint(pBot, end);
+      BotSetWaypoint(pBot, end);
       return;
    }
 }
@@ -739,7 +731,7 @@ static lift_t *BotFindLiftInTheWay(bot_t &pBot, qboolean &on_lift, qboolean &nee
             return NULL;
          }
 
-         BotSetLiftWaypoint(pBot, start);
+         BotSetWaypoint(pBot, start);
          need_high = FALSE;
 
          if (LiftIsAt(lift, lift.v_low))

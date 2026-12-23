@@ -2532,7 +2532,6 @@ static int test_head_toward_touch_advances(void)
    setup_waypoint(0, Vector(100, 0, 0));
    setup_waypoint(1, Vector(200, 0, 0));
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time; // recent
    bot.prev_waypoint_distance = 0.0f; // reset
 
@@ -2564,7 +2563,6 @@ static int test_head_toward_loop_the_loop(void)
    setup_waypoint(0, Vector(100, 0, 0));
    setup_waypoint(1, Vector(200, 0, 0));
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
    bot.prev_waypoint_distance = 30.0f; // was closer
 
@@ -2595,7 +2593,6 @@ static int test_head_toward_door_flag(void)
    setup_waypoint(0, Vector(100, 0, 0), W_FL_DOOR);
    setup_waypoint(1, Vector(200, 0, 0));
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
 
    mock_WaypointFindPath_results[0] = 1;
@@ -2623,7 +2620,6 @@ static int test_head_toward_jump_flag(void)
    setup_waypoint(0, Vector(100, 0, 0), W_FL_JUMP);
    setup_waypoint(1, Vector(200, 0, 0));
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
 
    mock_WaypointFindPath_results[0] = 1;
@@ -2653,7 +2649,6 @@ static int test_head_toward_goal_reached(void)
    bot.curr_waypoint_index = 0;
    bot.waypoint_goal = 0; // goal IS the current waypoint
    bot.wpt_goal_type = WPT_GOAL_HEALTH;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
 
    mock_WaypointFindPath_results[0] = 1;
@@ -2683,7 +2678,6 @@ static int test_head_toward_camp_goal_reached(void)
    bot.curr_waypoint_index = 0;
    bot.waypoint_goal = 0;
    bot.wpt_goal_type = WPT_GOAL_SNIPE;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
 
    // getting farther does not mean that bot was there
@@ -2730,7 +2724,6 @@ static int test_passing_waypoint(void)
       setup_waypoint(0, Vector(cases[i].now, 0, cases[i].height), W_FL_HEALTH);
       bot.curr_waypoint_index = 0;
       bot.waypoint_goal = cases[i].goal;
-      bot.waypoint_origin = waypoints[0].origin;
       bot.prev_waypoint_distance = cases[i].before;
       ASSERT_INT(BotHeadTowardWaypointCalcTouching(bot), cases[i].touching);
       ASSERT_FLOAT_NEAR(bot.prev_waypoint_distance, waypoints[0].origin.Length(), 0.01f);
@@ -2749,7 +2742,6 @@ static int test_passing_waypoint(void)
    bot.prev_distance_waypoint = 0;
    bot.prev_waypoint_distance = 60;
    bot.curr_waypoint_index = 1;
-   bot.waypoint_origin = waypoints[1].origin;
    ASSERT_FALSE(BotHeadTowardWaypointCalcTouching(bot));
    ASSERT_FLOAT(bot.prev_waypoint_distance, 80.0f);
    bot.prev_waypoint_distance = 60;
@@ -2772,7 +2764,6 @@ static int test_time_for_waypoint(void)
    TEST("BotHeadTowardWaypoint: fighting does not use time of the waypoint");
    gpGlobals->time = 100;
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = 94;
    bot.f_waypoint_heading_time = 96;
    bot.prev_waypoint_distance = 60;
@@ -2883,7 +2874,6 @@ static int test_slow_down_in_turn(void)
       bot.f_waypoint_time = bot.f_waypoint_heading_time = gpGlobals->time;
       bot.prev_waypoint_distance = 0;
       bot.curr_waypoint_index = 0;
-      bot.waypoint_origin = Vector(0, 100, 0);
       bot.waypoint_goal = goal;
       BotHeadTowardWaypoint(bot);
       ASSERT_INT(bot.curr_waypoint_index, 0);
@@ -2947,7 +2937,6 @@ static int test_goal_item_is_picked_up_first(void)
    bot.b_on_ground = TRUE;
    bot.f_move_speed = bot.f_max_speed;
    bot.curr_waypoint_index = bot.waypoint_goal = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = bot.f_waypoint_heading_time = gpGlobals->time;
    ASSERT_TRUE(BotHeadTowardWaypoint(bot));
    ASSERT_INT(bot.curr_waypoint_index, 1);
@@ -2980,7 +2969,6 @@ static int test_head_toward_goal_routing(void)
    bot.curr_waypoint_index = 0;
    bot.waypoint_goal = 5;
    bot.wpt_goal_type = WPT_GOAL_WEAPON;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
    bot.f_waypoint_goal_time = 0.0f; // allow goal search
 
@@ -3009,7 +2997,6 @@ static int test_head_toward_ladder_flag(void)
    // Current waypoint is a ladder waypoint below bot
    setup_waypoint(0, Vector(100, 0, 50), W_FL_LADDER);
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
    bot.b_on_ladder = FALSE;
 
@@ -3036,7 +3023,6 @@ static int test_head_toward_in_water_exit(void)
    setup_waypoint(0, Vector(100, 0, 0));
    setup_waypoint(1, Vector(100, 0, 100)); // waypoint above
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
    bot.b_in_water = TRUE;
 
@@ -3072,7 +3058,6 @@ static int test_head_toward_retry_loop(void)
 
    setup_waypoint(0, Vector(100, 0, 0));
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
 
    // No paths available and no goal, so BotFindWaypoint will fail
@@ -3105,7 +3090,6 @@ static int test_head_toward_pitch_yaw_toward_waypoint(void)
    // Waypoint to the right (positive Y)
    setup_waypoint(0, Vector(0, 100, 0));
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
 
    mock_trace_hull_fn = trace_all_clear;
@@ -3513,7 +3497,6 @@ static int test_head_toward_longjump_to_waypoint(void)
    // Need distance >= 430 * 0.6 = 258
    setup_waypoint(0, Vector(400, 0, 0));
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
 
    bot.b_longjump = TRUE;
@@ -3575,7 +3558,6 @@ static int test_head_toward_visibility_recheck(void)
    setup_waypoint(0, Vector(500, 0, 0));
    setup_waypoint(1, Vector(100, 0, 0)); // closer replacement
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
    bot.f_exit_water_time = 0; // not exiting water
 
@@ -3629,7 +3611,6 @@ static int test_head_toward_visibility_recheck_fails(void)
 
    setup_waypoint(0, Vector(500, 0, 0));
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
    bot.f_exit_water_time = 0;
 
@@ -3660,7 +3641,6 @@ static int test_head_toward_crouch_min_distance(void)
    setup_waypoint(0, Vector(100, 0, 0), W_FL_CROUCH);
    setup_waypoint(1, Vector(200, 0, 0));
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
 
    mock_trace_hull_fn = trace_all_clear;
@@ -3688,7 +3668,6 @@ static int test_head_toward_lift_start_min_distance(void)
    setup_waypoint(0, Vector(100, 0, 0), W_FL_LIFT_START);
    setup_waypoint(1, Vector(200, 0, 0));
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
 
    mock_trace_hull_fn = trace_all_clear;
@@ -3715,7 +3694,6 @@ static int test_head_toward_item_min_distance(void)
    setup_waypoint(0, Vector(100, 0, 0), W_FL_HEALTH);
    setup_waypoint(1, Vector(200, 0, 0));
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
 
    mock_trace_hull_fn = trace_all_clear;
@@ -3741,7 +3719,6 @@ static int test_head_toward_exit_water_min_distance(void)
 
    setup_waypoint(0, Vector(100, 0, 0));
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
    bot.f_exit_water_time = gpGlobals->time + 10.0f; // exiting water
 
@@ -3772,7 +3749,6 @@ static int test_head_toward_goal_reached_with_enemy(void)
    bot.curr_waypoint_index = 0;
    bot.waypoint_goal = 0;
    bot.wpt_goal_type = WPT_GOAL_HEALTH;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
    bot.pBotEnemy = pEnemy;
 
@@ -3806,7 +3782,6 @@ static int test_head_toward_goal_time_enemy_vs_no_enemy(void)
    bot.curr_waypoint_index = 0;
    bot.waypoint_goal = 0;
    bot.wpt_goal_type = WPT_GOAL_HEALTH;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
    bot.pBotEnemy = NULL; // no enemy
 
@@ -3839,7 +3814,6 @@ static int test_head_toward_exclude_points(void)
    bot.curr_waypoint_index = 0;
    bot.waypoint_goal = 0;
    bot.wpt_goal_type = WPT_GOAL_ARMOR;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
    // Pre-fill exclude_points
    bot.exclude_points[0] = 99;
@@ -3871,7 +3845,6 @@ static int test_head_toward_track_sound_update(void)
 
    setup_waypoint(0, Vector(100, 0, 0));
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
    bot.wpt_goal_type = WPT_GOAL_TRACK_SOUND;
    bot.waypoint_goal = 5;
@@ -3902,7 +3875,6 @@ static int test_head_toward_goal_time_reset(void)
 
    setup_waypoint(0, Vector(100, 0, 0));
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
    bot.waypoint_goal = -1;
    bot.f_waypoint_goal_time = gpGlobals->time + 100.0f; // high, should reset
@@ -3955,7 +3927,6 @@ static int test_head_toward_enemy_goal_time(void)
    setup_waypoint(0, Vector(100, 0, 0));
    setup_waypoint(1, Vector(200, 0, 0));
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
    bot.pBotEnemy = pEnemy;
    pEnemy->v.origin = Vector(500, 0, 0);
@@ -4818,7 +4789,6 @@ static int test_head_toward_visibility_after_ladder(void)
    setup_waypoint(0, Vector(500, 0, 0));
    setup_waypoint(1, Vector(100, 0, 0));
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
    bot.f_exit_water_time = 0;
 
@@ -4846,6 +4816,43 @@ static int test_head_toward_visibility_after_ladder(void)
    return 0;
 }
 
+static int test_set_waypoint(void)
+{
+   TEST("BotSetWaypoint: time and direction of old waypoint are not used");
+   mock_reset();
+   reset_navigate_mocks();
+
+   edict_t *pEdict = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, pEdict);
+   bot.curr_waypoint_index = 0;
+   bot.f_waypoint_time = gpGlobals->time - 3;
+   bot.v_prev_waypoint_origin = Vector(-100, 0, 0);
+   bot.waypoint_top_of_ladder = TRUE;
+   bot.prev_distance_waypoint = 1;
+
+   BotSetWaypoint(bot, 1);
+   ASSERT_INT(bot.curr_waypoint_index, 1);
+   ASSERT_FLOAT(bot.f_waypoint_time, gpGlobals->time);
+   ASSERT_TRUE(bot.v_prev_waypoint_origin.is_zero_vector());
+   ASSERT_INT(bot.waypoint_top_of_ladder, FALSE);
+   ASSERT_INT(bot.prev_distance_waypoint, -1);
+   PASS();
+
+   TEST("BotSetWaypoint: same waypoint again does not get more time");
+   bot.f_waypoint_time = gpGlobals->time - 3;
+   BotSetWaypoint(bot, 1);
+   ASSERT_INT(bot.curr_waypoint_index, 1);
+   ASSERT_FLOAT(bot.f_waypoint_time, gpGlobals->time - 3);
+   PASS();
+
+   TEST("BotSetWaypoint: no waypoint");
+   BotSetWaypoint(bot, -1);
+   ASSERT_INT(bot.curr_waypoint_index, -1);
+   PASS();
+   return 0;
+}
+
 // BotHeadTowardWaypoint: LIFT_END waypoint → min_distance=20 (line 874)
 static int test_head_toward_lift_end_min_distance(void)
 {
@@ -4861,7 +4868,6 @@ static int test_head_toward_lift_end_min_distance(void)
    setup_waypoint(0, Vector(19, 0, 0));
    waypoints[0].flags = W_FL_LIFT_END;
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
    bot.f_exit_water_time = 0;
    pEdict->v.origin = Vector(0, 0, 0);
@@ -4893,7 +4899,6 @@ static int test_head_toward_lift_run_past(void)
       setup_waypoint(0, Vector(60, 0, 0));
       waypoints[0].flags = W_FL_LIFT_START;
       bot.curr_waypoint_index = 0;
-      bot.waypoint_origin = waypoints[0].origin;
       bot.f_waypoint_time = gpGlobals->time;
       bot.prev_waypoint_distance = 40;
 
@@ -4923,7 +4928,6 @@ static int test_going_to_teleport(void)
 
    setup_waypoint(0, Vector(5, 0, 0), W_FL_TELEPORT);
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
    bot.f_waypoint_heading_time = gpGlobals->time;
    bot.prev_waypoint_distance = 2;
@@ -5011,7 +5015,6 @@ static int test_head_toward_item_wp_min_distance(void)
    setup_waypoint(0, Vector(19, 0, 0));
    waypoints[0].flags = W_FL_HEALTH;
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
    bot.f_exit_water_time = 0;
    pEdict->v.origin = Vector(0, 0, 0);
@@ -5043,7 +5046,6 @@ static int test_head_toward_weapon_goal_exclude_points(void)
    waypoints[0].flags = W_FL_WEAPON;
    bot.curr_waypoint_index = 0;
    bot.waypoint_goal = 0; // this IS the goal
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
    bot.f_exit_water_time = 0;
    bot.wpt_goal_type = WPT_GOAL_WEAPON;
@@ -5269,7 +5271,6 @@ static int test_narrow_path_wide_corridor(void)
    e->v.origin = Vector(100, 100, 0);
    setup_waypoint(0, Vector(200, 100, 0));
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.b_on_ladder = FALSE;
    bot.b_in_water = FALSE;
 
@@ -5342,7 +5343,6 @@ static int test_narrow_path_drop_right(void)
    e->v.origin = Vector(100, 100, 0);
    setup_waypoint(0, Vector(200, 100, 0));
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.b_on_ladder = FALSE;
    bot.b_in_water = FALSE;
    bot.b_narrow_path = FALSE;
@@ -5401,7 +5401,6 @@ static int test_narrow_path_drop_left(void)
    e->v.origin = Vector(100, 100, 0);
    setup_waypoint(0, Vector(200, 100, 0));
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.b_on_ladder = FALSE;
    bot.b_in_water = FALSE;
    bot.b_narrow_path = FALSE;
@@ -5440,7 +5439,6 @@ static int test_narrow_path_walls_both_sides(void)
    e->v.origin = Vector(100, 100, 0);
    setup_waypoint(0, Vector(200, 100, 0));
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.b_on_ladder = FALSE;
    bot.b_in_water = FALSE;
 
@@ -5503,7 +5501,6 @@ static int test_narrow_path_touch_distance(void)
 
    setup_waypoint(0, Vector(135, 0, 0)); // 35 units away
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    e->v.origin = Vector(100, 0, 0);
    bot.prev_waypoint_distance = 40.0f;
 
@@ -5539,7 +5536,6 @@ static int test_narrow_path_steering(void)
    // Bot is offset to the right at (30,50,0) - early on the path
    setup_waypoint(0, Vector(0, 200, 0));
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.v_prev_waypoint_origin = Vector(0, 10, 0); // non-zero prev
    e->v.origin = Vector(30, 50, 0);
 
@@ -5571,7 +5567,6 @@ static int test_narrow_path_steering_no_prev(void)
 
    setup_waypoint(0, Vector(200, 0, 0));
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.v_prev_waypoint_origin = Vector(0, 0, 0); // zero = no prev
    bot.b_narrow_path = TRUE;
    e->v.origin = Vector(100, 50, 0);
@@ -5604,7 +5599,6 @@ static int test_update_bot_state_saves_prev_origin(void)
    setup_waypoint(10, Vector(400, 500, 600));
 
    bot.curr_waypoint_index = 5;
-   bot.waypoint_origin = waypoints[5].origin;
 
    BotFindWaypoint_UpdateBotState(bot, 10);
 
@@ -5656,7 +5650,6 @@ static edict_t *setup_swimming_bot(bot_t &bot)
    setup_waypoint(0, Vector(60, 0, -20));
    setup_waypoint(1, Vector(100, 0, 40));
    bot.curr_waypoint_index = 0;
-   bot.waypoint_origin = waypoints[0].origin;
    bot.f_waypoint_time = gpGlobals->time;
    mock_WaypointFindNearestLand_result = 1;
    return pEdict;
@@ -5667,7 +5660,6 @@ static void set_leaving_water(bot_t &bot, int waypoint)
    bot.wpt_goal_type = WPT_GOAL_LEAVE_WATER;
    bot.waypoint_goal = 1;
    bot.curr_waypoint_index = waypoint;
-   bot.waypoint_origin = waypoints[waypoint].origin;
 }
 
 static int test_water_time_limit(void)
@@ -5819,17 +5811,17 @@ static int test_climb_out_of_water(void)
    PASS();
 
    TEST("climb: nothing when waypoint is straight above");
-   waypoints[1].origin.x = bot.waypoint_origin.x = pEdict->v.origin.x = 10;
+   waypoints[1].origin.x = pEdict->v.origin.x = 10;
    mock_trace_hull_fn = trace_all_blocked;
    BotClimbOutOfWater(bot);
    ASSERT_INT(pEdict->v.button, 0);
    pEdict->v.origin.x = 9;
-   bot.waypoint_origin.x = 11;
+   waypoints[1].origin.x = 11;
    BotClimbOutOfWater(bot);
    ASSERT_TRUE(pEdict->v.button != 0);
    pEdict->v.button = 0;
    pEdict->v.origin.x = 0;
-   waypoints[1].origin.x = bot.waypoint_origin.x = 100;
+   waypoints[1].origin.x = 100;
    PASS();
 
    TEST("climb: only when waypoint is on land, higher and without ladder");
@@ -5858,7 +5850,7 @@ static int test_climb_out_of_water(void)
    PASS();
 
    TEST("climb: swimming past land waypoint does not count as reaching it");
-   bot.pEdict->v.origin = bot.waypoint_origin + Vector(0, 60, 0);
+   bot.pEdict->v.origin = waypoints[1].origin + Vector(0, 60, 0);
    bot.prev_waypoint_distance = 10.0f;
    ASSERT_FALSE(BotHeadTowardWaypointCalcTouching(bot));
    bot.waypoint_goal = -1;
@@ -5900,7 +5892,6 @@ static int test_swim_to_ladder(void)
    pEdict = setup_swimming_bot(bot);
    setup_waypoint(2, Vector(40, 0, 60), W_FL_LADDER);
    bot.curr_waypoint_index = 2;
-   bot.waypoint_origin = waypoints[2].origin;
    bot.prev_waypoint_distance = 10.0f;
    ASSERT_FALSE(BotHeadTowardWaypointCalcTouching(bot));
    pEdict->v.origin = Vector(30, 0, -20);
@@ -6097,7 +6088,6 @@ static int test_ladder_leave(void)
    for (int i = 0; i < 2; i++)
    {
       setup_waypoint(0, Vector(0, 80, 0), i ? W_FL_LADDER : 0);
-      bot.waypoint_origin = waypoints[0].origin;
       bot.prev_waypoint_distance = 78.0f;
       ASSERT_INT(BotHeadTowardWaypointCalcTouching(bot), i);
    }
@@ -6185,7 +6175,6 @@ static int test_ladder_leave(void)
    TEST("ladder: exit waypoint is not reached before leaving the ladder");
    setup_climbing_bot(bot, LADDER_UP);
    setup_waypoint(0, Vector(-40, 0, 0));
-   bot.waypoint_origin = waypoints[0].origin;
    ASSERT_FALSE(BotHeadTowardWaypointCalcTouching(bot));
    bot.b_on_ladder = FALSE;
    bot.prev_waypoint_distance = 0.0f;
@@ -6431,6 +6420,7 @@ int main(void)
    failures += test_find_waypoint_goal_armor_random_fallback();
    failures += test_find_waypoint_goal_longjump_random_fallback();
    failures += test_head_toward_visibility_after_ladder();
+   failures += test_set_waypoint();
    failures += test_head_toward_lift_end_min_distance();
    failures += test_head_toward_lift_run_past();
    failures += test_avoided_lift();

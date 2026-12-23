@@ -768,7 +768,7 @@ void BotRemoveEnemy( bot_t &pBot, qboolean b_keep_tracking, const char *reason )
 
    // update bot waypoint after combat
    if (!BotIsUsingLift(pBot) && !BotIsUsingTeleport(pBot))
-      pBot.curr_waypoint_index = WaypointFindNearest(pEdict, 1024);
+      BotSetWaypoint(pBot, WaypointFindNearest(pEdict, 1024));
 }
 
 
@@ -792,7 +792,8 @@ static qboolean BotFindEnemyCheckDontShoot(bot_t &pBot)
 
    pEdict->v.button |= IN_RELOAD;  // press reload button
 
-   BotRemoveEnemy(pBot, FALSE, "dontshoot");
+   if (pBot.pBotEnemy != NULL)
+      BotRemoveEnemy(pBot, FALSE, "dontshoot");
 
    return TRUE;
 }

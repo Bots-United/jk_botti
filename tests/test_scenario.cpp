@@ -29,6 +29,7 @@
 
 extern bot_weapon_t weapon_defs[MAX_WEAPONS];
 extern int bot_shoot_breakables;
+extern qboolean b_botdontshoot;
 
 // dll.cpp and engine.cpp globals
 int bot_add_level_tag = 0;
@@ -961,6 +962,72 @@ static int test_unreachable_item(void)
    return 0;
 }
 
+
+static int test_moved_in_fight(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      TEST("enemy lost: bot does not run to its old waypoint behind a wall");
+      setup_world(seed);
+      add_box(-900, -900, -64, 900, 900, 0);
+      add_box(-900, -20, 0, 600, 20, 40);
+      add_waypoint(0, -600, -300, 36);
+      add_waypoint(1, -200, -300, 36);
+      add_waypoint(2, -300, 300, 36);
+      add_waypoint(3, 0, 300, 36);
+      add_waypoint(4, 300, 300, 36);
+      add_path(0, 1);
+      add_path(2, 3);
+      add_path(3, 4);
+      set_goal(4);
+      start_bot(Vector(-300, 270, 37));
+      bot.bot_skill = seed % 5;
+      ASSERT_TRUE(run_until(is_alive, 10));
+
+      // was going to this one when the fight started
+      bot.curr_waypoint_index = 1;
+      BotRemoveEnemy(bot, FALSE, "test");
+      ASSERT_INT(bot.curr_waypoint_index, 2);
+
+      ASSERT_TRUE(run_until(is_at_goal, 10));
+      ASSERT_INT(bot.stats.nav_timeouts, 0);
+      ASSERT_INT(bot.stats.stuck, 0);
+      PASS();
+   }
+   return 0;
+}
+
+// Row of waypoints on open floor, goal is the last one
+static void setup_row(int seed, float distance)
+{
+   setup_world(seed);
+   add_box(-200, -900, -64, 3000, 900, 0);
+   for (int i = 0; i < 8; i++)
+   {
+      add_waypoint(i, i * distance, 0, 36);
+      if (i > 0)
+         add_path(i - 1, i);
+   }
+   set_goal(7);
+   start_bot(Vector(0, 0, 37));
+   bot.bot_skill = seed % 5;
+}
+
+static int test_no_shooting(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      TEST("botdontshoot: bot gets forward");
+      setup_row(seed, 350);
+      b_botdontshoot = TRUE;
+      qboolean is_there = run_until(is_at_goal, 30);
+      b_botdontshoot = FALSE;
+      ASSERT_TRUE(is_there);
+      PASS();
+   }
+   return 0;
+}
+
 static int test_item_at_corner(void)
 {
    for (int seed = 0; seed < SEEDS; seed++)
@@ -999,6 +1066,8 @@ int main(void)
    fail |= test_item_at_corner();
    fail |= test_zigzag();
    fail |= test_unreachable_item();
+   fail |= test_moved_in_fight();
+   fail |= test_no_shooting();
    fail |= test_random_moves();
 
    printf("\n%d/%d tests passed\n", tests_passed, tests_run);

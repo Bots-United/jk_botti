@@ -272,7 +272,6 @@ typedef struct
    float f_enter_water_time;         // when current swim started, 0 = not swimming
    float f_last_water_time;
 
-   Vector waypoint_origin;
    float f_waypoint_time;
    float f_waypoint_heading_time;    // when bot was last heading to the waypoint
    int curr_waypoint_index;

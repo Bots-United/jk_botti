@@ -1249,7 +1249,6 @@ static void BotJumpCheckLanding(bot_t &pBot)
 
    // losing enemy during the jump selects the nearest waypoint, which can be on the wrong side of the gap
    pBot.curr_waypoint_index = pBot.jump_link.dst;
-   pBot.waypoint_origin = waypoints[pBot.jump_link.dst].origin;
 }
 
 

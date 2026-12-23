@@ -205,7 +205,6 @@ static int test_check(void)
    bot.pEdict->v.origin = Vector(1000, 0, 37);
    BotCheckTeleport(bot);
    ASSERT_INT(bot.curr_waypoint_index, 1);
-   ASSERT_TRUE(bot.waypoint_origin == waypoints[1].origin);
    ASSERT_TRUE(bot.v_prev_waypoint_origin == Vector(1000, 0, 37));
    ASSERT_TRUE(bot.v_prev_origin == Vector(1000, 0, 37));
    ASSERT_INT(bot.waypoint_goal, 1);
