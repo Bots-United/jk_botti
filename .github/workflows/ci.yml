@@ -8,7 +8,7 @@ on:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       CXX: i686-linux-gnu-g++
       CC: i686-linux-gnu-gcc
@@ -16,12 +16,8 @@ jobs:
       RANLIB: i686-linux-gnu-ranlib
     steps:
       - uses: actions/checkout@v6
-      - name: Update package list for i386
-        run: sudo dpkg --add-architecture i386 && sudo apt-get -y update
       - name: Install packages
-        run: sudo apt-get -y install build-essential g++-i686-linux-gnu libstdc++6:i386
-      - name: Install valgrind
-        run: sudo apt-get -y install valgrind libc6-dbg:i386
+        run: .github/scripts/apt_install.sh build-essential g++-i686-linux-gnu libstdc++6:i386 valgrind libc6-dbg:i386
       - name: Run tests
         run: make test
       - name: Run valgrind
@@ -29,7 +25,7 @@ jobs:
 
   sanitize:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       CXX: i686-linux-gnu-g++
       CC: i686-linux-gnu-gcc
@@ -37,16 +33,14 @@ jobs:
       RANLIB: i686-linux-gnu-ranlib
     steps:
       - uses: actions/checkout@v6
-      - name: Update package list for i386
-        run: sudo dpkg --add-architecture i386 && sudo apt-get -y update
       - name: Install packages
-        run: sudo apt-get -y install build-essential g++-i686-linux-gnu libc6:i386 libstdc++6:i386 libasan8:i386 libubsan1:i386
+        run: .github/scripts/apt_install.sh build-essential g++-i686-linux-gnu libc6:i386 libstdc++6:i386 libasan8:i386 libubsan1:i386
       - name: Run tests with ASAN and UBSAN
         run: make sanitize
 
   coverage:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     env:
       CXX: i686-linux-gnu-g++
       CC: i686-linux-gnu-gcc
@@ -54,10 +48,8 @@ jobs:
       RANLIB: i686-linux-gnu-ranlib
     steps:
       - uses: actions/checkout@v6
-      - name: Update package list for i386
-        run: sudo dpkg --add-architecture i386 && sudo apt-get -y update
       - name: Install packages
-        run: sudo apt-get -y install build-essential g++-i686-linux-gnu libc6:i386 libstdc++6:i386 lcov
+        run: .github/scripts/apt_install.sh build-essential g++-i686-linux-gnu libc6:i386 libstdc++6:i386 lcov
       - name: Run coverage
         run: make coverage
       - name: Generate job summary
@@ -84,7 +76,7 @@ jobs:
 
   test-clang:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       CXX: "clang++ --target=i686-linux-gnu"
       CC: "clang --target=i686-linux-gnu"
@@ -92,16 +84,14 @@ jobs:
       RANLIB: i686-linux-gnu-ranlib
     steps:
       - uses: actions/checkout@v6
-      - name: Update package list for i386
-        run: sudo dpkg --add-architecture i386 && sudo apt-get -y update
       - name: Install packages
-        run: sudo apt-get -y install build-essential clang g++-i686-linux-gnu libc6:i386 libstdc++6:i386
+        run: .github/scripts/apt_install.sh build-essential clang g++-i686-linux-gnu libc6:i386 libstdc++6:i386
       - name: Run tests
         run: make test
 
   sanitize-clang:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       CXX: "clang++ --target=i686-linux-gnu"
       CC: "clang --target=i686-linux-gnu"
@@ -109,10 +99,8 @@ jobs:
       RANLIB: i686-linux-gnu-ranlib
     steps:
       - uses: actions/checkout@v6
-      - name: Update package list for i386
-        run: sudo dpkg --add-architecture i386 && sudo apt-get -y update
       - name: Install packages
-        run: sudo apt-get -y install build-essential clang g++-i686-linux-gnu libc6:i386 libstdc++6:i386
+        run: .github/scripts/apt_install.sh build-essential clang g++-i686-linux-gnu libc6:i386 libstdc++6:i386
       - name: Run tests with ASAN and UBSAN
         run: make sanitize
 
