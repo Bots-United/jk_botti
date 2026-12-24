@@ -1877,6 +1877,15 @@ static qboolean BotOnLadderHasFloor(const bot_t &pBot, const Vector &v_origin, c
 }
 
 
+// Walking straight away from ladder only moves bot down along it.
+static qboolean BotOnLadderNeedsToJump(const Vector &v_dir, const Vector &v_normal)
+{
+   const float away = DotProduct(v_dir, v_normal);
+
+   return away > LADDER_JUMP_DISTANCE || away > 0.7f * v_dir.Length();
+}
+
+
 // Direction to step off the ladder, returns FALSE when there is no floor near the ladder on the way to target.
 // Bot can move freely along the ladder, but jump takes it straight away from it.
 static qboolean BotOnLadderFindStepDirection(const bot_t &pBot, edict_t *pLadder, const Vector &v_origin, const Vector &v_normal, const Vector &v_target, Vector &v_step)
@@ -1888,7 +1897,7 @@ static qboolean BotOnLadderFindStepDirection(const bot_t &pBot, edict_t *pLadder
    if (pLadder == NULL || v_dir.Length() < 1.0f)
       return FALSE;
 
-   if (DotProduct(v_dir, v_normal) <= LADDER_JUMP_DISTANCE && BotOnLadderHasFloor(pBot, v_origin, v_dir.Normalize(), fminf(v_dir.Length(), LADDER_STEP_DISTANCE)))
+   if (!BotOnLadderNeedsToJump(v_dir, v_normal) && BotOnLadderHasFloor(pBot, v_origin, v_dir.Normalize(), fminf(v_dir.Length(), LADDER_STEP_DISTANCE)))
       return TRUE;
 
    const Vector v_side(-v_normal.y, v_normal.x, 0);
@@ -1944,7 +1953,7 @@ static int BotOnLadderFindWayOff(const bot_t &pBot, edict_t *pLadder, const Vect
       return LADDER_WAY_BLOCKED;
 
    // floor might be behind a wide gap
-   const Vector v_move = (DotProduct(v_dir, v_normal) > LADDER_JUMP_DISTANCE) ? v_normal : v_dir.Normalize();
+   const Vector v_move = BotOnLadderNeedsToJump(v_dir, v_normal) ? v_normal : v_dir.Normalize();
    TraceResult tr;
 
    UTIL_TraceHull(v_origin, v_origin + v_move * LADDER_STEP_DISTANCE, ignore_monsters, BotOnLadderHull(pBot), pBot.pEdict->v.pContainingEntity, &tr);
@@ -2032,7 +2041,7 @@ static void BotOnLadderLeave(bot_t &pBot, edict_t *pLadder, const Vector &v_norm
    pEdict->v.idealpitch = 0;
    pEdict->v.v_angle.x = 0;
 
-   if (DotProduct(v_dir, v_normal) > LADDER_JUMP_DISTANCE)
+   if (BotOnLadderNeedsToJump(v_dir, v_normal))
       BotJumpOffLadder(pBot);
    // moving forward would still climb the ladder when facing it
    else if (pLadder != NULL && !pBot.b_on_ground && DotProduct(UTIL_AnglesToForward(Vector(0, pEdict->v.v_angle.y, 0)), v_dir.Normalize()) < 0.7f)

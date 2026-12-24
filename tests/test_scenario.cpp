@@ -842,6 +842,15 @@ static void add_breakable(const Vector &v_mins, const Vector &v_maxs, float heal
 }
 
 // Long ladder in a shaft, floor at the top is beside the ladder, across the shaft or on both of these sides
+static void keep_goal(bot_t &pBot, int goal)
+{
+   pBot.waypoint_goal = goal;
+   pBot.wpt_goal_type = WPT_GOAL_LOCATION;
+   pBot.f_waypoint_goal_time = gpGlobals->time + 60;
+   pBot.pBotPickupItem = NULL;
+   pBot.f_find_item = gpGlobals->time + 1;
+}
+
 enum { FLOOR_BESIDE, FLOOR_ACROSS, FLOOR_CORNER };
 
 struct shaft_t
@@ -993,6 +1002,24 @@ static int test_shaft(void)
             ASSERT_TRUE(is_at_goal());
             PASS();
          }
+      }
+
+      for (int rate : rates)
+      {
+         TEST("shaft: waypoint right in front of the ladder");
+         static const shaft_t shaft = { "", FLOOR_ACROSS, 38, 300, 40, 300, 0, 0, 0 };
+         setup_shaft(seed, shaft);
+         waypoints[5].origin = Vector(-35, 10, 636);
+         waypoints[6].origin.x = -350;
+         set_frame_rate(rate);
+         start_bot(Vector(-600, 0, 37));
+         ASSERT_TRUE(run_until(is_alive, 10));
+         bot_edict->v.origin = Vector(-21, 0, 500 + seed);
+         bot.curr_waypoint_index = 4;
+         bot.f_waypoint_time = gpGlobals->time;
+         keep_goal(bot, 6);
+         ASSERT_TRUE(run_until(is_at_goal, 5));
+         PASS();
       }
 
       for (int rate : rates)

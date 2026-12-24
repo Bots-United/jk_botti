@@ -6733,6 +6733,19 @@ static int test_ladder_step_off(void)
    ASSERT_INT(pEdict->v.button, IN_JUMP);
    PASS();
 
+   TEST("ladder: jump off also when target is near in front of the ladder");
+   for (int i = 0; i < 2; i++)
+   {
+      pEdict = setup_climbing_bot(bot, LADDER_UP);
+      setup_shaft_floor(-300, -300, -20, 300);
+      setup_waypoint(0, i ? Vector(-14, 4, 0) : Vector(-14, 40, 0));
+      pEdict->v.origin.z = LADDER_STEP_HEIGHT;
+      pEdict->v.v_angle.y = 110;
+      BotOnLadder(bot, 10.0f);
+      ASSERT_INT(pEdict->v.button & IN_JUMP, i ? IN_JUMP : 0);
+   }
+   PASS();
+
    TEST("ladder: floor beside a wide ladder");
    pEdict = setup_climbing_bot(bot, LADDER_UP);
    setup_shaft_floor(-300, 70, 300, 300);
