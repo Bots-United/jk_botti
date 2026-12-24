@@ -658,25 +658,21 @@ static breakable_list_t * UTIL_FindBreakable_Internal(breakable_list_t * pbreaka
       return(pbreakable->next);
 }
 
+// Not unbreakable glass, not broken or deleted, and edict is not reused for something else
+static qboolean IsIntactBreakable(const breakable_list_t *pbreakable)
+{
+   return(pbreakable->material_breakable &&
+          !FNullEnt(pbreakable->pEdict) && !pbreakable->pEdict->free &&
+          pbreakable->pEdict->v.health > 0 &&
+          (FIsClassname(pbreakable->pEdict, "func_breakable") || FIsClassname(pbreakable->pEdict, "func_pushable")));
+}
+
 //
 breakable_list_t * UTIL_FindBreakable(breakable_list_t * pbreakable)
 {
    do {
       pbreakable = UTIL_FindBreakable_Internal(pbreakable);
-
-      if (unlikely(!pbreakable))
-         return(NULL);
-
-      // skip unbreakable glass
-      if (!pbreakable->material_breakable)
-         continue;
-
-      // skip deleted entities
-      if (FNullEnt(pbreakable->pEdict) || pbreakable->pEdict->v.health <= 0)
-         continue;
-
-   // skip reused/wrong name entities
-   } while (!FIsClassname(pbreakable->pEdict, "func_breakable") && !FIsClassname(pbreakable->pEdict, "func_pushable"));
+   } while (pbreakable && !IsIntactBreakable(pbreakable));
 
    return(pbreakable);
 }
@@ -689,11 +685,7 @@ breakable_list_t * UTIL_LookupBreakable(edict_t *pEdict)
 
    while (plist)
    {
-      if (plist->pEdict == pEdict &&
-         plist->material_breakable &&
-         !FNullEnt(plist->pEdict) &&
-         plist->pEdict->v.health > 0 &&
-         (FIsClassname(plist->pEdict, "func_breakable") || FIsClassname(plist->pEdict, "func_pushable")))
+      if (plist->pEdict == pEdict && IsIntactBreakable(plist))
       {
          return(plist);
       }

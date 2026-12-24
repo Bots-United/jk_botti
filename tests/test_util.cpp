@@ -1116,6 +1116,34 @@ static int test_find_breakable(void)
    ASSERT_PTR_NULL(p);
    PASS();
 
+   static const char *names[] = { "skips unbreakable glass", "skips broken one", "skips deleted one" };
+   for (int i = 0; i < 3; i++)
+   {
+      TEST(names[i]);
+      mock_reset();
+
+      edict_t *e_intact = NULL;
+      for (int k = 0; k < 3; k++)
+      {
+         edict_t *e = mock_alloc_edict();
+         mock_set_classname(e, "func_breakable");
+         e->v.health = 100;
+         mock_add_breakable(e, k == 1 || i != 0);
+         if (k == 1)
+            e_intact = e;
+         else if (i == 1)
+            e->v.health = 0;
+         else if (i == 2)
+            e->free = TRUE;
+      }
+
+      p = UTIL_FindBreakable(NULL);
+      ASSERT_PTR_NOT_NULL(p);
+      ASSERT_PTR_EQ(p->pEdict, e_intact);
+      ASSERT_PTR_NULL(UTIL_FindBreakable(p));
+      PASS();
+   }
+
    return 0;
 }
 
