@@ -614,6 +614,80 @@ static int test_route_goes_to_link(void)
    bot.curr_waypoint_index = 3;
    ASSERT_INT(BotJumpSelectRoute(bot, 2), 0);
    ASSERT_INT(bot.jump_state, JUMP_NONE);
+   ASSERT_FALSE(BotIsGoingToJumpLaunch(bot));
+   bot.curr_waypoint_index = 0;
+   ASSERT_TRUE(BotIsGoingToJumpLaunch(bot));
+   bot.pBotEnemy = mock_alloc_edict();
+   ASSERT_FALSE(BotIsGoingToJumpLaunch(bot));
+   bot.pBotEnemy = NULL;
+   PASS();
+
+   TEST("BotIsGoingToJumpLaunch: forgotten when route has no jump");
+   bot.b_longjump = FALSE;
+   ASSERT_INT(BotJumpSelectRoute(bot, 3), 3);
+   ASSERT_FALSE(BotIsGoingToJumpLaunch(bot));
+   bot.curr_waypoint_index = -1;
+   ASSERT_FALSE(BotIsGoingToJumpLaunch(bot));
+   PASS();
+   return 0;
+}
+
+static int test_wants_route_longjump(void)
+{
+   TEST("BotWantsRouteLongjump: decided per goal, needs the module");
+   bot_t &bot = setup_platforms(300, 0);
+
+   ASSERT_TRUE(BotWantsRouteLongjump(bot));
+   bot.b_longjump = FALSE;
+   ASSERT_FALSE(BotWantsRouteLongjump(bot));
+   bot.b_longjump = TRUE;
+   skill_settings[0].can_longjump = FALSE;
+   ASSERT_FALSE(BotWantsRouteLongjump(bot));
+   skill_settings[0].can_longjump = TRUE;
+
+   skill_settings[0].route_longjump_frequency = 0;
+   ASSERT_TRUE(BotWantsRouteLongjump(bot));
+   bot.waypoint_goal = 1;
+   ASSERT_FALSE(BotWantsRouteLongjump(bot));
+
+   skill_settings[0].route_longjump_frequency = 100;
+   bot.waypoint_goal = -1;
+   ASSERT_FALSE(BotWantsRouteLongjump(bot));
+   bot.waypoint_goal = 1;
+   ASSERT_TRUE(BotWantsRouteLongjump(bot));
+
+   PASS();
+   return 0;
+}
+
+static int test_launch_place_is_forgotten(void)
+{
+   TEST("BotIsGoingToJumpLaunch: only on the way to the same goal");
+   for (int i = 0; i < 4; i++)
+   {
+      bot_t &bot = setup_platforms(300, 0);
+      find_links();
+      bot.curr_waypoint_index = 3;
+      ASSERT_INT(BotJumpSelectRoute(bot, 2), 0);
+      bot.curr_waypoint_index = 0;
+      ASSERT_TRUE(BotIsGoingToJumpLaunch(bot));
+
+      if (i == 0)
+         bot.waypoint_goal = -1;
+      else if (i == 1)
+         bot.waypoint_goal = 1;
+      else if (i == 2)
+      {
+         bot.waypoint_goal = 1;
+         BotWantsRouteLongjump(bot);
+      }
+      else
+      {
+         BotAbortJump(bot, "missed");
+         bot.curr_waypoint_index = 0;
+      }
+      ASSERT_FALSE(BotIsGoingToJumpLaunch(bot));
+   }
 
    PASS();
    return 0;
@@ -1613,6 +1687,7 @@ int main(void)
 
    fail |= test_route_uses_link();
    fail |= test_route_goes_to_link();
+   fail |= test_wants_route_longjump();
    fail |= test_route_mine_at_launch();
    fail |= test_jump_waypoint_changed();
    fail |= test_jump_stuck_in_air();
@@ -1649,6 +1724,7 @@ int main(void)
    fail |= test_longjump_attack();
    fail |= test_longjump_items();
    fail |= test_longjump_conditions();
+   fail |= test_launch_place_is_forgotten();
    fail |= test_longjump_cancel();
 
    printf("\n%d/%d tests passed\n", tests_passed, tests_run);

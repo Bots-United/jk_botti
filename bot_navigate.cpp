@@ -989,7 +989,7 @@ static void BotHeadTowardWaypointTryLongjump(bot_t &pBot)
    edict_t *pEdict = pBot.pEdict;
    TraceResult tr;
 
-   if(!pBot.b_longjump || !skill_settings[pBot.bot_skill].can_longjump)
+   if (BotIsGoingToJumpLaunch(pBot) || !BotWantsRouteLongjump(pBot))
       return;
 
    Vector vecToWpt = waypoints[pBot.curr_waypoint_index].origin - pEdict->v.origin;

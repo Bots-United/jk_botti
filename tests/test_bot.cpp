@@ -3642,6 +3642,35 @@ static int test_BotCheckLogoSpraying_floor(void)
 // BotJustWanderAround branches
 // ============================================================
 
+static int test_BotJustWanderAround_edge_jump(void)
+{
+   TEST("BotJustWanderAround: jumps from edge, but not at place for long jump");
+   setup_engine_funcs();
+
+   edict_t *e = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, e);
+   bot.b_on_ground = TRUE;
+   bot.f_find_item = gpGlobals->time + 10;
+   e->v.velocity = Vector(100, 0, 0);
+   bot.curr_waypoint_index = 3;
+   waypoints[3].flags = 0;
+   for (int i = 0; i < 2; i++)
+   {
+      e->v.button = 0;
+      bot.waypoint_goal = bot.jump_goal = 2;
+      bot.jump_launch_waypoint = i ? 3 : -1;
+      mock_BotEdgeForward_ret = TRUE;
+      BotJustWanderAround(bot, 10.0f);
+      ASSERT_INT(FBitSet(e->v.button, IN_JUMP) != 0, i == 0);
+      bot.curr_waypoint_index = 3;
+   }
+   mock_BotEdgeForward_ret = FALSE;
+
+   PASS();
+   return 0;
+}
+
 static int test_BotJustWanderAround_tripmine_runaway(void)
 {
    TEST("BotJustWanderAround: see tripmine, no shoot -> run");
@@ -3941,6 +3970,21 @@ static int test_BotDoRandom_jump_start(void)
 
    ASSERT_TRUE(FBitSet(e->v.button, IN_JUMP));
    ASSERT_INT(bot.prev_random_type, 1);
+   PASS();
+
+   TEST("BotDoRandom: no random jump on the way to jump over a gap");
+   bot.pBotEnemy = NULL;
+   bot.curr_waypoint_index = 3;
+   for (int i = 0; i < 2; i++)
+   {
+      e->v.button = 0;
+      bot.prev_random_type = 0;
+      bot.f_random_jump_time = 0.0f;
+      bot.waypoint_goal = bot.jump_goal = 2;
+      bot.jump_launch_waypoint = i ? 3 : -1;
+      BotDoRandomJumpingAndDucking(bot, 10.0f);
+      ASSERT_INT(FBitSet(e->v.button, IN_JUMP) != 0, i == 0);
+   }
 
    PASS();
    return 0;
@@ -6029,6 +6073,7 @@ int main(void)
    fail |= test_BotThink_pause_look_idealpitch();
 
    // BotJustWanderAround
+   fail |= test_BotJustWanderAround_edge_jump();
    fail |= test_BotJustWanderAround_tripmine_runaway();
    fail |= test_BotJustWanderAround_health_station_active();
    fail |= test_BotJustWanderAround_health_station_timeout();

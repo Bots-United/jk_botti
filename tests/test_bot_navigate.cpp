@@ -220,6 +220,7 @@ static void setup_bot_for_test(bot_t &pBot, edict_t *pEdict)
    pBot.bot_skill = 2;
    pBot.curr_waypoint_index = -1;
    pBot.waypoint_goal = -1;
+   pBot.jump_launch_waypoint = -1;
    pBot.current_weapon_index = -1;
    pBot.f_primary_charging = -1;
    pBot.f_secondary_charging = -1;
@@ -3573,6 +3574,25 @@ static int test_head_toward_longjump_to_waypoint(void)
    ASSERT_TRUE(pEdict->v.button & IN_DUCK);
    ASSERT_INT(bot.b_longjump_do_jump, TRUE);
    ASSERT_TRUE(bot.f_longjump_time > gpGlobals->time);
+   PASS();
+
+   TEST("BotHeadTowardWaypoint: no longjump to launch place, or if not wanted");
+   for (int i = 0; i < 3; i++)
+   {
+      bot.b_longjump_do_jump = FALSE;
+      bot.f_longjump_time = 0;
+      bot.curr_waypoint_index = 0;
+      bot.f_waypoint_time = bot.f_waypoint_heading_time = gpGlobals->time;
+      bot.waypoint_goal = bot.jump_goal = 2;
+      bot.jump_launch_waypoint = (i == 1) ? 0 : -1;
+      bot.b_longjump = (i != 2);
+      pEdict->v.v_angle = Vector(0, 0, 0);
+      pEdict->v.button = 0;
+      lj_trace_call = 0;
+      BotHeadTowardWaypointTryLongjump(bot);
+      ASSERT_INT(bot.b_longjump_do_jump, i == 0);
+      ASSERT_INT(pEdict->v.button, (i == 0) ? IN_DUCK : 0);
+   }
    PASS();
    return 0;
 }

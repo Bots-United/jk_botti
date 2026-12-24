@@ -572,20 +572,35 @@ static qboolean BotCanGaussJump(bot_t &pBot, float charge)
 }
 
 
-// Can bot use jumps on the way to current goal? Decided once for each goal.
-static qboolean BotWantsJumpLinks(bot_t &pBot)
+// Does bot use jumps on the way to current goal? Decided once for each goal.
+static void BotDecideJumpsForGoal(bot_t &pBot)
 {
    const bot_skill_settings_t &skill = skill_settings[pBot.bot_skill];
 
+   if (pBot.jump_goal == pBot.waypoint_goal)
+      return;
+
+   pBot.jump_goal = pBot.waypoint_goal;
+   pBot.jump_launch_waypoint = -1;
+   pBot.b_jump_for_goal = pBot.waypoint_goal != -1 && RANDOM_LONG2(1, 100) <= skill.route_longjump_frequency;
+   pBot.b_gaussjump_for_goal = RANDOM_LONG2(1, 100) <= skill.route_taujump_frequency;
+}
+
+
+qboolean BotWantsRouteLongjump(bot_t &pBot)
+{
+   BotDecideJumpsForGoal(pBot);
+
+   return pBot.b_jump_for_goal && pBot.b_longjump && skill_settings[pBot.bot_skill].can_longjump;
+}
+
+
+static qboolean BotWantsJumpLinks(bot_t &pBot)
+{
    if (num_jump_links == 0 || pBot.pBotEnemy != NULL || pBot.b_in_water || pBot.b_on_ladder)
       return FALSE;
 
-   if (pBot.jump_goal != pBot.waypoint_goal)
-   {
-      pBot.jump_goal = pBot.waypoint_goal;
-      pBot.b_jump_for_goal = RANDOM_LONG2(1, 100) <= skill.route_longjump_frequency;
-      pBot.b_gaussjump_for_goal = RANDOM_LONG2(1, 100) <= skill.route_taujump_frequency;
-   }
+   BotDecideJumpsForGoal(pBot);
 
    return pBot.f_jump_retry_time <= gpGlobals->time;
 }
@@ -605,10 +620,12 @@ int BotJumpSelectRoute(bot_t &pBot, int next_waypoint)
    int goal = pBot.waypoint_goal;
    int best = -1;
 
+   pBot.jump_launch_waypoint = -1;
+
    if (!BotWantsJumpLinks(pBot))
       return next_waypoint;
 
-   qboolean use_longjump = pBot.b_jump_for_goal && pBot.b_longjump && skill_settings[pBot.bot_skill].can_longjump;
+   qboolean use_longjump = BotWantsRouteLongjump(pBot);
    qboolean use_gauss = pBot.b_gaussjump_for_goal && BotCanGaussJump(pBot, GAUSS_MIN_CHARGE);
 
    float best_distance = WaypointDistanceFromTo(src, goal) - JUMP_MIN_SAVING;
@@ -633,6 +650,8 @@ int BotJumpSelectRoute(bot_t &pBot, int next_waypoint)
 
    if (best == -1)
       return next_waypoint;
+
+   pBot.jump_launch_waypoint = jump_links[best].src;
 
    if (jump_links[best].src != src)
       return WaypointRouteFromTo(src, jump_links[best].src);
@@ -693,6 +712,7 @@ static void BotAbortJump(bot_t &pBot, const char *reason)
 
    pBot.stats.jumps_failed++;
    pBot.f_jump_retry_time = gpGlobals->time + 10.0f;
+   pBot.jump_launch_waypoint = -1;
    pBot.curr_waypoint_index = -1;
 }
 

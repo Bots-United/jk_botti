@@ -220,6 +220,7 @@ static void BotSpawnInit_SpecialAbilities( bot_t &pBot )
    pBot.f_jump_retry_time = 0.0;
    pBot.jump_goal = -1;
    pBot.b_jump_for_goal = FALSE;
+   pBot.jump_launch_waypoint = -1;
    pBot.b_gaussjump_for_goal = FALSE;
    pBot.f_gauss_charge_start = 0.0;
    pBot.gauss_charge_ammo = 0;
@@ -2281,6 +2282,7 @@ static void BotJustWanderAround(bot_t &pBot, float moved_distance)
    // Check if walking to edge.. jump for it!
    if(!FBitSet(pEdict->v.button, IN_DUCK) && !FBitSet(pEdict->v.button, IN_JUMP) && pBot.b_on_ground && !pBot.b_on_ladder &&
        !(pBot.curr_waypoint_index != -1 && waypoints[pBot.curr_waypoint_index].flags & (W_FL_LADDER | W_FL_LIFT_START | W_FL_LIFT_END | W_FL_TELEPORT)) &&
+       !BotIsGoingToJumpLaunch(pBot) &&
        pEdict->v.velocity.Length() > 50 && BotEdgeForward(pBot, pEdict->v.velocity))
    {
       pEdict->v.button |= IN_JUMP;
@@ -2496,7 +2498,7 @@ static qboolean BotRandomMovementCanStart(bot_t &pBot)
    edict_t *pEdict = pBot.pEdict;
 
    // random jump or duck?
-   if (pBot.jump_state != JUMP_NONE ||
+   if (pBot.jump_state != JUMP_NONE || BotIsGoingToJumpLaunch(pBot) ||
        pBot.f_random_jump_time > gpGlobals->time ||
        pBot.f_random_duck_time > gpGlobals->time)
    {
