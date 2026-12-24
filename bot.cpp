@@ -2716,8 +2716,7 @@ static void BotThinkHandleEnemy_FindAndAim(bot_t &pBot)
       (pBot.jump_state == JUMP_RUN_UP || pBot.f_jump_state_time + 0.5f > gpGlobals->time))
       return;
 
-   if(BotWeaponCanAttack(pBot, FALSE) &&
-      ((pBot.b_has_enough_ammo_for_good_weapon && !pBot.b_low_health) || pBot.f_last_time_attacked > gpGlobals->time - 3.0f))
+   if(BotWeaponCanAttack(pBot, FALSE) && BotLooksForEnemies(pBot))
    {
       // get enemy
       BotFindEnemy( pBot );

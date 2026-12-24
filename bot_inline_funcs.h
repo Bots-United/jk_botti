@@ -143,4 +143,10 @@ inline qboolean FVisible( const Vector &vecOrigin, edict_t *pEdict )
    return(FVisible(vecOrigin, pEdict, (edict_t **)NULL));
 }
 
+// Bot that is weak or without good weapon fights only when attacked
+inline qboolean BotLooksForEnemies(const bot_t &pBot)
+{
+   return((pBot.b_has_enough_ammo_for_good_weapon && !pBot.b_low_health) || pBot.f_last_time_attacked > gpGlobals->time - 3.0f);
+}
+
 #endif /*BOT_INLINE_FUNCS*/

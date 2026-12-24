@@ -33,6 +33,7 @@ qboolean FPredictedVisible(bot_t &pBot);
 void BotUpdateHearingSensitivity(bot_t &pBot);
 void BotRemoveEnemy( bot_t &pBot, qboolean b_keep_tracking, const char *reason);
 void BotFindEnemy( bot_t &pBot );
+qboolean BotShootsBreakable(bot_t &pBot, edict_t *pEntity);
 void BotShootAtEnemy( bot_t &pBot );
 qboolean BotShootTripmine( bot_t &pBot );
 qboolean BotDetonateSatchel( bot_t &pBot );
