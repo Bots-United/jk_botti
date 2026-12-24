@@ -54,6 +54,7 @@ void BotSetWaypoint(bot_t &pBot, int index);
 void BotTurnToItem(bot_t &pBot);
 qboolean BotIsIgnoringItem(const bot_t &pBot, const edict_t *pItem);
 void BotOnLadder( bot_t &pBot, float moved_distance );
+qboolean BotWaitForLadder( bot_t &pBot );
 void BotOffLadder( bot_t &pBot );
 void BotJumpOffLadder( bot_t &pBot );
 qboolean BotIsLeavingWater( const bot_t &pBot );

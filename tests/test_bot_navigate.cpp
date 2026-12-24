@@ -54,6 +54,7 @@ float mock_RANDOM_FLOAT2(float low, float high)
 static int mock_WaypointFindNearest_result = -1;
 static int mock_WaypointFindReachable_result = -1;
 static int mock_WaypointRouteFromTo_result = WAYPOINT_UNREACHABLE;
+static const int *mock_WaypointRouteFromTo_next = NULL;  // next waypoint from each waypoint
 static float mock_WaypointDistanceFromTo_result = 99999.0f;
 
 // WaypointFindPath: returns waypoint indices from a list, one per call
@@ -85,7 +86,7 @@ int WaypointFindReachable(edict_t *pEntity, float range)
 int WaypointRouteFromTo(int src, int dest)
 {
    (void)src; (void)dest;
-   return mock_WaypointRouteFromTo_result;
+   return (mock_WaypointRouteFromTo_next != NULL) ? mock_WaypointRouteFromTo_next[src] : mock_WaypointRouteFromTo_result;
 }
 
 float WaypointDistanceFromTo(int src, int dest)
@@ -256,6 +257,7 @@ static void reset_navigate_mocks(void)
    mock_WaypointFindNearest_result = -1;
    mock_WaypointFindReachable_result = -1;
    mock_WaypointRouteFromTo_result = WAYPOINT_UNREACHABLE;
+   mock_WaypointRouteFromTo_next = NULL;
    mock_WaypointDistanceFromTo_result = 99999.0f;
    mock_WaypointFindPath_count = 0;
    mock_WaypointFindPath_call = 0;
@@ -6353,6 +6355,342 @@ static int test_ladder_direction(void)
    return 0;
 }
 
+static void trace_steep_floor(const float *v1, const float *v2, int fNoMonsters, int hullNumber, edict_t *pentToSkip, TraceResult *ptr)
+{
+   box_world_trace(v1, v2, fNoMonsters, hullNumber, pentToSkip, ptr);
+   if (ptr->vecPlaneNormal.z > 0.9f)
+      ptr->vecPlaneNormal = Vector(0, 0.8f, 0.6f);
+}
+
+static edict_t *ladder_blocker;
+
+static void trace_blocker(const float *v1, const float *v2, int fNoMonsters, int hullNumber, edict_t *pentToSkip, TraceResult *ptr)
+{
+   box_world_trace(v1, v2, fNoMonsters, hullNumber, pentToSkip, ptr);
+   if (!fNoMonsters && ladder_blocker != NULL && fabs(v2[2] - v1[2]) < 20 && (v2[2] > v1[2]) == (ladder_blocker->v.origin.z > v1[2]))
+   {
+      ptr->flFraction = 0;
+      ptr->pHit = ladder_blocker;
+   }
+}
+
+// Another player on the ladder, bot when direction is known
+static edict_t *add_ladder_player(float height, int ladder_dir, float speed)
+{
+   edict_t *e = mock_alloc_edict();
+
+   memset(bots, 0, 32 * sizeof(bots[0]));
+   if (ladder_dir != LADDER_UNKNOWN)
+   {
+      setup_bot_for_test(bots[5], e);
+      bots[5].ladder_dir = ladder_dir;
+   }
+   e->v.flags = FL_CLIENT;
+   e->v.health = 100;
+   e->v.takedamage = DAMAGE_YES;
+   e->v.movetype = MOVETYPE_FLY;
+   e->v.origin = Vector(0, 0, height);
+   e->v.velocity.z = speed;
+   e->v.absmin = Vector(-17, -17, height - 37);
+   e->v.absmax = Vector(17, 17, height + 37);
+   ladder_blocker = e;
+   box_world_reset();
+   mock_trace_hull_fn = trace_blocker;
+   return e;
+}
+
+static int test_ladder_right_of_way(void)
+{
+   static const struct
+   {
+      const char *name;
+      int dir;
+      float height;
+      int other_dir;       // unknown for human
+      float other_speed;
+      int result;
+   } cases[] = {
+      { "ladder: bot going up gives way to bot coming down", LADDER_UP, 72, LADDER_DOWN, 0, LADDER_DOWN },
+      { "ladder: bot going up gives way to human coming down", LADDER_UP, 72, LADDER_UNKNOWN, -200, LADDER_DOWN },
+      { "ladder: bot going down does not give way", LADDER_DOWN, -72, LADDER_UP, 0, LADDER_DOWN },
+      { "ladder: bot waits behind other one going up", LADDER_UP, 72, LADDER_UP, 0, LADDER_UP },
+      { "ladder: bot waits behind human going up", LADDER_UP, 72, LADDER_UNKNOWN, 100, LADDER_UP },
+      { "ladder: bot waits behind other one going down", LADDER_DOWN, -72, LADDER_DOWN, 0, LADDER_DOWN },
+      { "ladder: bot going up backs off from human that does not move", LADDER_UP, 72, LADDER_UNKNOWN, 0, LADDER_DOWN },
+      { "ladder: bot going down backs off from human that does not move", LADDER_DOWN, -72, LADDER_UNKNOWN, 0, LADDER_UP },
+   };
+   bot_t bot;
+   edict_t *e;
+
+   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+   {
+      TEST(cases[i].name);
+      setup_climbing_bot(bot, cases[i].dir);
+      add_ladder_player(cases[i].height, cases[i].other_dir, cases[i].other_speed);
+      BotOnLadder(bot, 0.0f);
+      ASSERT_INT(bot.ladder_dir, cases[i].result);
+      PASS();
+   }
+
+   TEST("ladder: bot backs off from player that stands at the end of ladder");
+   setup_climbing_bot(bot, LADDER_UP);
+   add_ladder_player(72, LADDER_UP, 0)->v.movetype = MOVETYPE_WALK;
+   BotOnLadder(bot, 0.0f);
+   ASSERT_INT(bot.ladder_dir, LADDER_DOWN);
+   PASS();
+
+   TEST("ladder: keep out of the way until the other one is off the ladder");
+   setup_climbing_bot(bot, LADDER_UP);
+   e = add_ladder_player(72, LADDER_DOWN, 0);
+   BotOnLadder(bot, 0.0f);
+   for (int i = 0; i < 30; i++)
+   {
+      gpGlobals->time += 0.1f;
+      bot.f_ladder_progress_time = gpGlobals->time;
+      BotOnLadder(bot, (i & 1) ? 0.0f : 10.0f);   // there might be others at the foot of ladder
+      ASSERT_INT(bot.ladder_dir, LADDER_DOWN);
+   }
+   e->v.movetype = MOVETYPE_WALK;
+   gpGlobals->time += 0.4f;
+   BotOnLadder(bot, 10.0f);
+   ASSERT_INT(bot.ladder_dir, LADDER_UP);
+   PASS();
+
+   TEST("ladder: no giving way on wide ladder, there is room to pass");
+   for (int i = 0; i < 6; i++)
+   {
+      const qboolean is_wide = (i & 1);
+      setup_climbing_bot(bot, LADDER_UP);
+      climbed_ladder->v.absmax.y = climbed_ladder->v.absmin.y + LADDER_NARROW_WIDTH + (is_wide ? 5 : -5);
+      add_ladder_player((i < 4) ? 72 : -72, (i < 4) ? LADDER_DOWN : LADDER_UP, 0);
+      bot.ladder_dir = LADDER_DOWN;
+      bot.f_ladder_blocked_time = gpGlobals->time + 0.1f;
+      bot.f_prev_speed = 150.0f;
+      if (i < 2)
+      {
+         BotOnLadder(bot, 10.0f);
+         ASSERT_FLOAT(bot.f_ladder_blocked_time, gpGlobals->time + (is_wide ? 0.1f : 0.3f));
+         continue;
+      }
+      if (i < 4)
+         ladder_blocker = NULL;                          // on floor
+      BotOnLadder(bot, 0.0f);
+      ASSERT_INT(bot.ladder_dir, is_wide ? LADDER_UP : LADDER_DOWN);
+   }
+   PASS();
+
+   TEST("ladder: bot far above does not matter to one giving way");
+   setup_climbing_bot(bot, LADDER_UP);
+   add_ladder_player(LADDER_GIVE_WAY_DISTANCE + 10, LADDER_DOWN, -200);
+   bot.ladder_dir = LADDER_DOWN;
+   bot.f_ladder_blocked_time = gpGlobals->time + 0.1f;
+   BotOnLadder(bot, 10.0f);
+   ASSERT_FLOAT(bot.f_ladder_blocked_time, gpGlobals->time + 0.1f);
+   PASS();
+
+   ladder_blocker = NULL;
+   memset(bots, 0, 32 * sizeof(bots[0]));
+   return 0;
+}
+
+// Bot stands on floor in front of the ladder and is going up, the other one is coming down
+static edict_t *setup_ladder_wait(bot_t &bot)
+{
+   edict_t *pEdict = setup_climbing_bot(bot, LADDER_UP);
+
+   bot.b_on_ladder = FALSE;
+   bot.b_on_ground = TRUE;
+   bot.f_move_speed = bot.f_max_speed;
+   bot.f_strafe_direction = 1;
+   pEdict->v.origin.x = -60;
+   setup_waypoint(0, Vector(0, 0, 20), W_FL_LADDER);
+   add_ladder_player(200, LADDER_DOWN, -200);
+   ladder_blocker = NULL;
+   add_box(-300, -300, -100, 300, 300, -36);
+   return pEdict;
+}
+
+static int test_ladder_wait(void)
+{
+   bot_t bot;
+   edict_t *pEdict;
+
+   TEST("ladder: wait for the one coming down and make room");
+   pEdict = setup_ladder_wait(bot);
+   bot.b_not_maxspeed = TRUE;                            // would turn backing off into walking forward
+   ASSERT_TRUE(BotWaitForLadder(bot));
+   ASSERT_FLOAT(bot.f_move_speed, -bot.f_max_speed);
+   ASSERT_FALSE(bot.b_not_maxspeed);
+   ASSERT_FLOAT(bot.f_strafe_direction, 0);
+   ASSERT_FLOAT(bot.f_waypoint_time, gpGlobals->time);
+   pEdict->v.v_angle.y = 180;
+   ASSERT_TRUE(BotWaitForLadder(bot));
+   ASSERT_FLOAT(bot.f_move_speed, bot.f_max_speed);
+   pEdict->v.v_angle.y = 80;                             // turns first
+   ASSERT_TRUE(BotWaitForLadder(bot));
+   ASSERT_FLOAT(bot.f_move_speed, 0);
+   ASSERT_FLOAT_NEAR(pEdict->v.ideal_yaw, 0.0f, 0.01f);
+   PASS();
+
+   TEST("ladder: make room to a side when there is wall or no floor behind");
+   for (int i = 0; i < 3; i++)
+   {
+      pEdict = setup_ladder_wait(bot);
+      box_world_reset();
+      add_box((i == 1) ? -62 : -300, (i == 2) ? -10 : -300, -100, 300, (i == 2) ? 10 : 300, -36);
+      if (i != 1)
+         add_box(-300, -300, -36, -80, 300, 300);
+      pEdict->v.v_angle.y = -90;
+      ASSERT_TRUE(BotWaitForLadder(bot));
+      ASSERT_FLOAT(fabs(bot.f_move_speed), (i == 2) ? 0.0f : bot.f_max_speed);
+   }
+   PASS();
+
+   TEST("ladder: stand still when there is enough room");
+   pEdict = setup_ladder_wait(bot);
+   pEdict->v.origin.x = -LADDER_WAIT_DISTANCE - 5;
+   ASSERT_TRUE(BotWaitForLadder(bot));
+   ASSERT_FLOAT(bot.f_move_speed, 0);
+   pEdict->v.origin.x = 18;                              // no direction to go
+   waypoints[0].origin.x = 18;
+   ASSERT_TRUE(BotWaitForLadder(bot));
+   ASSERT_FLOAT(bot.f_move_speed, 0);
+   PASS();
+
+   TEST("ladder: no waiting when there is no reason to");
+   for (int i = 0; i < 11; i++)
+   {
+      pEdict = setup_ladder_wait(bot);
+      edict_t *e = bots[5].pEdict;
+      switch (i)
+      {
+      case 0: bot.b_on_ladder = TRUE; break;
+      case 1: bot.b_on_ground = FALSE; break;
+      case 2: bot.pBotEnemy = e; break;
+      case 3: pEdict->v.origin.x = -200; break;
+      case 4: climbed_ladder->v.absmin.y = climbed_ladder->v.absmax.y = 200; break;
+      case 5: bots[5].ladder_dir = LADDER_UP; break;
+      case 6: e->v.movetype = MOVETYPE_WALK; break;
+      case 7: e->v.health = 0; break;
+      case 8: e->v.absmin.y = e->v.absmax.y = 200; break;
+      case 9: e->v.origin.z = -50; break;
+      case 10: climbed_ladder->v.absmax.y += 200; break; // room to pass
+      }
+      ASSERT_FALSE(BotWaitForLadder(bot));
+      ASSERT_FLOAT(bot.f_move_speed, bot.f_max_speed);
+   }
+   PASS();
+
+   TEST("ladder: bot at the top waits for the one coming up");
+   for (int i = 0; i < 3; i++)
+   {
+      setup_ladder_wait(bot);
+      setup_waypoint(1, Vector(-60, 0, (i == 1) ? 300 : -300));
+      bots[5].pEdict->v.origin.z = -200;
+      bots[5].ladder_dir = LADDER_UP;
+      bot.waypoint_goal = (i == 2) ? 0 : 1;              // first ladder waypoint can be above also when going down
+      mock_WaypointRouteFromTo_result = 1;
+      ASSERT_INT(BotWaitForLadder(bot), i == 0);
+   }
+   mock_WaypointRouteFromTo_result = WAYPOINT_UNREACHABLE;
+   PASS();
+
+   TEST("ladder: direction of unknown route, and of one over the ladder");
+   for (int i = 0; i < 4; i++)
+   {
+      static const int next[4] = { 1, 2, 3, 3 };
+
+      setup_ladder_wait(bot);
+      setup_waypoint(0, Vector(0, 0, -10), W_FL_LADDER);
+      setup_waypoint(1, Vector(0, 0, 100), (i == 3) ? 0 : W_FL_LADDER);
+      setup_waypoint(2, Vector(0, 0, 200), W_FL_LADDER);
+      setup_waypoint(3, Vector(60, 0, -200));
+      bot.waypoint_goal = 3;
+      if (i > 0)
+         mock_WaypointRouteFromTo_next = next;
+      if (i == 2)                                        // last waypoint of the ladder
+         bot.curr_waypoint_index = 2;
+      ASSERT_INT(BotWaitForLadder(bot), (i & 1));
+   }
+   PASS();
+
+   TEST("ladder: make room only where bot fits and there is floor");
+   for (int i = 0; i < 5; i++)
+   {
+      pEdict = setup_ladder_wait(bot);
+      box_world_reset();
+      add_box(-62, -300, -100, 300, 300, -36);
+      add_box(-300, -300, -100, -62, 300, (i == 1) ? -60 : -36);
+      if (i == 2 || i == 3)
+         add_box(-300, -300, 25, -80, 300, 60);
+      if (i == 3)
+         pEdict->v.flags |= FL_DUCKING;
+      if (i == 4)
+         mock_trace_hull_fn = trace_steep_floor;
+      pEdict->v.origin.y = 0;
+      ASSERT_TRUE(BotWaitForLadder(bot));
+      if (i == 0 || i == 3)
+         ASSERT_FLOAT(bot.f_move_speed, -bot.f_max_speed);
+      else if (i == 4)
+         ASSERT_FLOAT(bot.f_move_speed, 0);
+      else
+         ASSERT_FLOAT_NEAR(fabs(pEdict->v.ideal_yaw), 90.0f, 0.01f);
+   }
+   PASS();
+
+   TEST("ladder: make room away from the ladder, not from waypoint");
+   pEdict = setup_ladder_wait(bot);
+   pEdict->v.origin.x = -3;
+   waypoints[0].origin.x = -7;
+   ASSERT_TRUE(BotWaitForLadder(bot));
+   ASSERT_FLOAT(bot.f_move_speed, -bot.f_max_speed);
+   pEdict->v.origin.x = 18;                              // right over the ladder
+   ASSERT_TRUE(BotWaitForLadder(bot));
+   ASSERT_FLOAT(bot.f_move_speed, bot.f_max_speed);
+   PASS();
+
+   TEST("ladder: no waiting at the top when there is no room for it");
+   for (int i = 0; i < 3; i++)
+   {
+      pEdict = setup_ladder_wait(bot);
+      box_world_reset();
+      if (i == 0)
+         pEdict->v.origin.x = -LADDER_BLOCKING_DISTANCE - 5;
+      if (i < 2)
+         setup_waypoint(0, Vector(0, 0, -20), W_FL_LADDER);
+      bots[5].pEdict->v.origin.z = (i < 2) ? -200 : 200;
+      bots[5].ladder_dir = (i < 2) ? LADDER_UP : LADDER_DOWN;
+      ASSERT_INT(BotWaitForLadder(bot), i != 1);
+      ASSERT_FLOAT(bot.f_move_speed, (i != 1) ? 0.0f : bot.f_max_speed);
+   }
+   PASS();
+
+   TEST("ladder: the last one gets time to step off");
+   setup_ladder_wait(bot);
+   ASSERT_TRUE(BotWaitForLadder(bot));
+   bots[5].pEdict->v.movetype = MOVETYPE_WALK;
+   gpGlobals->time += LADDER_CLEAR_TIME - 0.1f;
+   ASSERT_TRUE(BotWaitForLadder(bot));
+   gpGlobals->time += 0.2f;
+   ASSERT_FALSE(BotWaitForLadder(bot));
+   PASS();
+
+   TEST("ladder: patience runs out, and is back after a break");
+   setup_ladder_wait(bot);
+   for (float end = gpGlobals->time + LADDER_PATIENCE; gpGlobals->time < end - 0.2f; gpGlobals->time += 0.5f)
+      ASSERT_TRUE(BotWaitForLadder(bot));
+   gpGlobals->time += 0.5f;
+   ASSERT_FALSE(BotWaitForLadder(bot));
+   gpGlobals->time += 0.5f;
+   ASSERT_FALSE(BotWaitForLadder(bot));
+   gpGlobals->time += 2.0f;
+   ASSERT_TRUE(BotWaitForLadder(bot));
+   PASS();
+
+   memset(bots, 0, 32 * sizeof(bots[0]));
+   return 0;
+}
+
 static int test_ladder_state(void)
 {
    bot_t bot;
@@ -6392,8 +6730,10 @@ static int test_ladder_state(void)
    BotOnLadder(bot, 10.0f);
    ASSERT_TRUE(bot.f_dont_avoid_wall_time > gpGlobals->time);
    gpGlobals->time += 0.1f;
+   bot.f_ladder_blocked_time = gpGlobals->time + 1.0f;
    BotOffLadder(bot);
    ASSERT_INT(bot.ladder_dir, LADDER_UNKNOWN);
+   ASSERT_FLOAT(bot.f_ladder_blocked_time, 0.0f);
    gpGlobals->time += 5.0f;
    bot.ladder_dir = LADDER_DOWN;
    BotOffLadder(bot);
@@ -6409,13 +6749,6 @@ static void setup_shaft_floor(float x1, float y1, float x2, float y2)
    mock_trace_hull_fn = box_world_trace;
    box_world_reset();
    add_box(MIN(x1, x2), MIN(y1, y2), -100, MAX(x1, x2), MAX(y1, y2), -36);
-}
-
-static void trace_steep_floor(const float *v1, const float *v2, int fNoMonsters, int hullNumber, edict_t *pentToSkip, TraceResult *ptr)
-{
-   box_world_trace(v1, v2, fNoMonsters, hullNumber, pentToSkip, ptr);
-   if (ptr->vecPlaneNormal.z > 0.9f)
-      ptr->vecPlaneNormal = Vector(0, 0.8f, 0.6f);
 }
 
 static int test_ladder_step_off(void)
@@ -6733,6 +7066,19 @@ static int test_ladder_step_off(void)
    ASSERT_INT(pEdict->v.button, IN_JUMP);
    PASS();
 
+   TEST("ladder: jump off also when target is near in front of the ladder");
+   for (int i = 0; i < 2; i++)
+   {
+      pEdict = setup_climbing_bot(bot, LADDER_UP);
+      setup_shaft_floor(-300, -300, -20, 300);
+      setup_waypoint(0, i ? Vector(-14, 4, 0) : Vector(-14, 40, 0));
+      pEdict->v.origin.z = LADDER_STEP_HEIGHT;
+      pEdict->v.v_angle.y = 110;
+      BotOnLadder(bot, 10.0f);
+      ASSERT_INT(pEdict->v.button & IN_JUMP, i ? IN_JUMP : 0);
+   }
+   PASS();
+
    TEST("ladder: floor beside a wide ladder");
    pEdict = setup_climbing_bot(bot, LADDER_UP);
    setup_shaft_floor(-300, 70, 300, 300);
@@ -7032,6 +7378,8 @@ int main(void)
    failures += test_slow_turn_in_water();
    failures += test_swim_to_ladder();
    failures += test_ladder_surface();
+   failures += test_ladder_right_of_way();
+   failures += test_ladder_wait();
    failures += test_ladder_direction();
    failures += test_ladder_state();
    failures += test_ladder_leave();

@@ -194,6 +194,24 @@ static void start_bot(const Vector &v_spawn, qboolean random_moves = FALSE)
    bot_edict->v.pitch_speed = 270;
 }
 
+// Bot takes the place of enemy. It does not have weapons to use.
+static void start_second_bot(const Vector &v_spawn)
+{
+   bot_t &second = bots[1];
+
+   second.is_used = TRUE;
+   second.pEdict = enemy_edict;
+   second.bot_skill = 0;
+   second.weapon_skill = 1;
+   second.camp_waypoint = -1;
+   second.need_to_initialize = TRUE;
+   second.f_bot_chat_time = gpGlobals->time;
+   sim_player(enemy_edict).v_spawn = v_spawn;
+   sim_kill(enemy_edict);
+   enemy_edict->v.yaw_speed = 250;
+   enemy_edict->v.pitch_speed = 270;
+}
+
 // ============================================================
 // Running
 // ============================================================
@@ -842,6 +860,15 @@ static void add_breakable(const Vector &v_mins, const Vector &v_maxs, float heal
 }
 
 // Long ladder in a shaft, floor at the top is beside the ladder, across the shaft or on both of these sides
+static void keep_goal(bot_t &pBot, int goal)
+{
+   pBot.waypoint_goal = goal;
+   pBot.wpt_goal_type = WPT_GOAL_LOCATION;
+   pBot.f_waypoint_goal_time = gpGlobals->time + 60;
+   pBot.pBotPickupItem = NULL;
+   pBot.f_find_item = gpGlobals->time + 1;
+}
+
 enum { FLOOR_BESIDE, FLOOR_ACROSS, FLOOR_CORNER };
 
 struct shaft_t
@@ -908,6 +935,60 @@ static void setup_shaft(int seed, const shaft_t &shaft)
       add_path(i, i + 1);
    set_goal(6);
    goal_radius = 200;
+}
+
+static qboolean is_first_up, is_second_down;
+
+static qboolean have_swapped_floors(void)
+{
+   is_first_up = is_first_up || (bots[0].b_on_ground && bot_edict->v.origin.x > 50);
+   is_second_down = is_second_down || (bots[1].b_on_ground && enemy_edict->v.origin.x < -150);
+   keep_goal(bots[0], 5);
+   keep_goal(bots[1], 0);
+   return is_first_up && is_second_down;
+}
+
+static qboolean are_alive(void)
+{
+   have_swapped_floors();   // sets goals
+   return is_alive() && enemy_edict->v.deadflag == DEAD_NO;
+}
+
+// One bot goes up and the other down
+static int test_shared_ladder(void)
+{
+   static const char *const names[] = {
+      "shared ladder: bots arrive at the same time", "shared ladder: first one is climbing already", "shared ladder: bots meet on it"
+   };
+
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      for (int i = 0; i < 3; i++)
+      {
+         TEST(names[i]);
+         setup_ladder(seed);
+         start_bot(Vector(-250 - 10 * (seed % 10), 0, 37));
+         start_second_bot(Vector(200, 0, 197));
+         b_botdontshoot = TRUE;
+         ASSERT_TRUE(run_until(are_alive, 10));
+         if (i > 0)
+         {
+            bot_edict->v.origin = Vector(-21, 0, 45 + 2 * (seed % 10));
+            bots[0].curr_waypoint_index = 3;
+            bots[0].f_waypoint_time = gpGlobals->time;
+         }
+         if (i > 1)
+         {
+            enemy_edict->v.origin = Vector(-21, 0, 160);
+            bots[1].curr_waypoint_index = 2;
+            bots[1].f_waypoint_time = gpGlobals->time;
+         }
+         is_first_up = is_second_down = FALSE;
+         ASSERT_TRUE(run_until(have_swapped_floors, 15));
+         PASS();
+      }
+   }
+   return 0;
 }
 
 struct duct_t
@@ -993,6 +1074,24 @@ static int test_shaft(void)
             ASSERT_TRUE(is_at_goal());
             PASS();
          }
+      }
+
+      for (int rate : rates)
+      {
+         TEST("shaft: waypoint right in front of the ladder");
+         static const shaft_t shaft = { "", FLOOR_ACROSS, 38, 300, 40, 300, 0, 0, 0 };
+         setup_shaft(seed, shaft);
+         waypoints[5].origin = Vector(-35, 10, 636);
+         waypoints[6].origin.x = -350;
+         set_frame_rate(rate);
+         start_bot(Vector(-600, 0, 37));
+         ASSERT_TRUE(run_until(is_alive, 10));
+         bot_edict->v.origin = Vector(-21, 0, 500 + seed);
+         bot.curr_waypoint_index = 4;
+         bot.f_waypoint_time = gpGlobals->time;
+         keep_goal(bot, 6);
+         ASSERT_TRUE(run_until(is_at_goal, 5));
+         PASS();
       }
 
       for (int rate : rates)
@@ -1383,6 +1482,7 @@ int main(void)
    fail |= test_enemy_at_lift();
    fail |= test_ladder();
    fail |= test_shaft();
+   fail |= test_shared_ladder();
    fail |= test_duct();
    fail |= test_breakable();
    fail |= test_death_in_camp();

@@ -237,10 +237,10 @@ static void sim_trace_player(const edict_t *e, const Vector &v_from, const Vecto
    sim_trace(v_from, v_to, dont_ignore_monsters, sim_hull(e), (edict_t *)e, &tr);
 }
 
-static qboolean sim_has_room(const edict_t *e, const Vector &v_origin, int hull)
+static qboolean sim_has_room(const edict_t *e, const Vector &v_origin, int hull, int fNoMonsters = ignore_monsters)
 {
    TraceResult tr;
-   sim_trace(v_origin, v_origin + Vector(0, 0, 0.01f), ignore_monsters, hull, (edict_t *)e, &tr);
+   sim_trace(v_origin, v_origin + Vector(0, 0, 0.01f), fNoMonsters, hull, (edict_t *)e, &tr);
    return !tr.fStartSolid;
 }
 
@@ -674,19 +674,19 @@ static void sim_touch(edict_t *e)
 // Engine functions
 // ============================================================
 
-// Moving lift can leave player partly inside of floor or wall.
+// Moving lift can leave player partly inside of floor or wall, and rounding inside of other player.
 static void sim_unstick(edict_t *e)
 {
    int hull = (e->v.flags & FL_DUCKING) ? head_hull : human_hull;
 
-   if (sim_has_room(e, e->v.origin, hull))
+   if (sim_has_room(e, e->v.origin, hull, dont_ignore_monsters))
       return;
 
    for (int i = 1; i <= 18; i++)
       for (int x = -1; x <= 1; x++)
          for (int y = -1; y <= 1; y++)
             for (int z = 0; z <= 1; z++)
-               if (sim_has_room(e, e->v.origin + Vector(x, y, z) * i, hull))
+               if (sim_has_room(e, e->v.origin + Vector(x, y, z) * i, hull, dont_ignore_monsters))
                {
                   e->v.origin = e->v.origin + Vector(x, y, z) * i;
                   return;
@@ -753,7 +753,9 @@ static void sim_frame(void)
    sim_lift_think();
    if (pSoundEnt->m_nextthink <= gpGlobals->time)
       pSoundEnt->Think();
-   BotThink(bots[0]);
+   for (int i = 0; i < SIM_MAX_PLAYERS; i++)
+      if (bots[i].is_used)
+         BotThink(bots[i]);
 
    // hooks of dll.cpp
    for (int i = 1; i <= SIM_MAX_PLAYERS; i++)

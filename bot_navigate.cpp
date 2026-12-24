@@ -61,6 +61,20 @@ const int max_drop_height = 800;
 // sine of the angle to ladder normal that still allows sliding to the center of ladder at floor
 #define LADDER_ALIGN_MAX_TURN 0.3f
 
+// how far from the ladder bot waits for others to get off it, and for how long
+#define LADDER_WAIT_DISTANCE 100.0f
+#define LADDER_PATIENCE 8.0f
+#define LADDER_CLEAR_TIME 0.5f
+
+// bot nearer than this is in the way of others that get off the ladder
+#define LADDER_BLOCKING_DISTANCE 64.0f
+
+// bot that is giving way keeps going when the other one is this near
+#define LADDER_GIVE_WAY_DISTANCE 250.0f
+
+// bots have room to pass each other on ladder that is wider than this
+#define LADDER_NARROW_WIDTH 100.0f
+
 // diameter of circle that bot runs when turning at full speed
 #define TURN_CIRCLE_SIZE 150.0f
 
@@ -1780,6 +1794,14 @@ qboolean BotHeadTowardWaypoint( bot_t &pBot )
 }
 
 
+static qboolean BoxesTouch(const edict_t *pEntity, const Vector &v_min, const Vector &v_max)
+{
+   return pEntity->v.absmin.x <= v_max.x && pEntity->v.absmax.x >= v_min.x &&
+          pEntity->v.absmin.y <= v_max.y && pEntity->v.absmax.y >= v_min.y &&
+          pEntity->v.absmin.z <= v_max.z && pEntity->v.absmax.z >= v_min.z;
+}
+
+
 // Find ladder surface that bot is climbing, the same way as player movement code does.
 static edict_t *BotOnLadderGetSurface(bot_t &pBot, Vector &v_normal, Vector &v_center)
 {
@@ -1788,9 +1810,7 @@ static edict_t *BotOnLadderGetSurface(bot_t &pBot, Vector &v_normal, Vector &v_c
 
    while (!FNullEnt(pLadder = UTIL_FindEntityByClassname(pLadder, "func_ladder")))
    {
-      if (pLadder->v.absmin.x > pEdict->v.absmax.x || pLadder->v.absmax.x < pEdict->v.absmin.x ||
-          pLadder->v.absmin.y > pEdict->v.absmax.y || pLadder->v.absmax.y < pEdict->v.absmin.y ||
-          pLadder->v.absmin.z > pEdict->v.absmax.z || pLadder->v.absmax.z < pEdict->v.absmin.z)
+      if (!BoxesTouch(pLadder, pEdict->v.absmin, pEdict->v.absmax))
          continue;
 
       TraceResult tr;
@@ -1809,6 +1829,54 @@ static edict_t *BotOnLadderGetSurface(bot_t &pBot, Vector &v_normal, Vector &v_c
    }
 
    return NULL;
+}
+
+
+// Direction where player on ladder is trying to go.
+static int LadderPlayerDirection(const edict_t *pPlayer)
+{
+   int index = UTIL_GetBotIndex(pPlayer);
+
+   if (index != -1)
+      return bots[index].ladder_dir;
+
+   if (fabs(pPlayer->v.velocity.z) < 20.0f)
+      return LADDER_UNKNOWN;
+
+   return (pPlayer->v.velocity.z > 0.0f) ? LADDER_UP : LADDER_DOWN;
+}
+
+
+static qboolean LadderIsNarrow(const edict_t *pLadder)
+{
+   return pLadder == NULL || fmaxf(pLadder->v.absmax.x - pLadder->v.absmin.x, pLadder->v.absmax.y - pLadder->v.absmin.y) <= LADDER_NARROW_WIDTH;
+}
+
+
+// Is someone on the ladder coming towards bot that goes to this direction?
+static qboolean LadderHasOncoming(const bot_t &pBot, const edict_t *pLadder, int direction, float distance)
+{
+   if (FNullEnt(pLadder) || !LadderIsNarrow(pLadder))
+      return FALSE;
+
+   for (int i = 1; i <= gpGlobals->maxClients; i++)
+   {
+      edict_t *pPlayer = INDEXENT(i);
+
+      if (FNullEnt(pPlayer) || pPlayer->free || pPlayer == pBot.pEdict || !IsAlive(pPlayer) || pPlayer->v.movetype != MOVETYPE_FLY)
+         continue;
+
+      const float height = pPlayer->v.origin.z - pBot.pEdict->v.origin.z;
+
+      if (height * (direction == LADDER_UP ? 1.0f : -1.0f) <= 0.0f || fabs(height) > distance ||
+          LadderPlayerDirection(pPlayer) != (direction == LADDER_UP ? LADDER_DOWN : LADDER_UP))
+         continue;
+
+      if (BoxesTouch(pLadder, pPlayer->v.absmin, pPlayer->v.absmax))
+         return TRUE;
+   }
+
+   return FALSE;
 }
 
 
@@ -1877,6 +1945,15 @@ static qboolean BotOnLadderHasFloor(const bot_t &pBot, const Vector &v_origin, c
 }
 
 
+// Walking straight away from ladder only moves bot down along it.
+static qboolean BotOnLadderNeedsToJump(const Vector &v_dir, const Vector &v_normal)
+{
+   const float away = DotProduct(v_dir, v_normal);
+
+   return away > LADDER_JUMP_DISTANCE || away > 0.7f * v_dir.Length();
+}
+
+
 // Direction to step off the ladder, returns FALSE when there is no floor near the ladder on the way to target.
 // Bot can move freely along the ladder, but jump takes it straight away from it.
 static qboolean BotOnLadderFindStepDirection(const bot_t &pBot, edict_t *pLadder, const Vector &v_origin, const Vector &v_normal, const Vector &v_target, Vector &v_step)
@@ -1888,7 +1965,7 @@ static qboolean BotOnLadderFindStepDirection(const bot_t &pBot, edict_t *pLadder
    if (pLadder == NULL || v_dir.Length() < 1.0f)
       return FALSE;
 
-   if (DotProduct(v_dir, v_normal) <= LADDER_JUMP_DISTANCE && BotOnLadderHasFloor(pBot, v_origin, v_dir.Normalize(), fminf(v_dir.Length(), LADDER_STEP_DISTANCE)))
+   if (!BotOnLadderNeedsToJump(v_dir, v_normal) && BotOnLadderHasFloor(pBot, v_origin, v_dir.Normalize(), fminf(v_dir.Length(), LADDER_STEP_DISTANCE)))
       return TRUE;
 
    const Vector v_side(-v_normal.y, v_normal.x, 0);
@@ -1944,7 +2021,7 @@ static int BotOnLadderFindWayOff(const bot_t &pBot, edict_t *pLadder, const Vect
       return LADDER_WAY_BLOCKED;
 
    // floor might be behind a wide gap
-   const Vector v_move = (DotProduct(v_dir, v_normal) > LADDER_JUMP_DISTANCE) ? v_normal : v_dir.Normalize();
+   const Vector v_move = BotOnLadderNeedsToJump(v_dir, v_normal) ? v_normal : v_dir.Normalize();
    TraceResult tr;
 
    UTIL_TraceHull(v_origin, v_origin + v_move * LADDER_STEP_DISTANCE, ignore_monsters, BotOnLadderHull(pBot), pBot.pEdict->v.pContainingEntity, &tr);
@@ -2032,7 +2109,7 @@ static void BotOnLadderLeave(bot_t &pBot, edict_t *pLadder, const Vector &v_norm
    pEdict->v.idealpitch = 0;
    pEdict->v.v_angle.x = 0;
 
-   if (DotProduct(v_dir, v_normal) > LADDER_JUMP_DISTANCE)
+   if (BotOnLadderNeedsToJump(v_dir, v_normal))
       BotJumpOffLadder(pBot);
    // moving forward would still climb the ladder when facing it
    else if (pLadder != NULL && !pBot.b_on_ground && DotProduct(UTIL_AnglesToForward(Vector(0, pEdict->v.v_angle.y, 0)), v_dir.Normalize()) < 0.7f)
@@ -2066,9 +2143,44 @@ static void BotOnLadderAlign(bot_t &pBot, const Vector &v_normal, const Vector &
 }
 
 
-static void BotOnLadderMove(bot_t &pBot, float climb, const Vector &v_normal, const Vector &v_center, float moved_distance)
+// Bot cannot move. When others are in the way, the one coming down goes first.
+static void BotOnLadderBlocked(bot_t &pBot, const edict_t *pLadder)
 {
    edict_t *pEdict = pBot.pEdict;
+   const qboolean up = (pBot.ladder_dir == LADDER_UP);
+   TraceResult tr;
+
+   // at the foot of ladder, waiting for a way out
+   if (!up && LadderHasOncoming(pBot, pLadder, LADDER_UP, LADDER_GIVE_WAY_DISTANCE))
+      return;
+
+   UTIL_TraceHull(pEdict->v.origin, pEdict->v.origin + Vector(0, 0, up ? 16 : -16), dont_ignore_monsters, BotOnLadderHull(pBot), pEdict, &tr);
+
+   if (LadderIsNarrow(pLadder) && tr.flFraction < 1.0f && !FNullEnt(tr.pHit) && FBitSet(tr.pHit->v.flags, FL_CLIENT) && tr.pHit->v.movetype == MOVETYPE_FLY)
+   {
+      const int direction = LadderPlayerDirection(tr.pHit);
+
+      // going to the same direction, or giving way soon
+      if (direction == pBot.ladder_dir || (direction == LADDER_UP && !up))
+         return;
+   }
+
+   // go the other way for a while
+   BotTrace(pBot, "ladder: stuck, %s wpt=%d", up ? "up->down" : "down->up", pBot.curr_waypoint_index);
+
+   pBot.ladder_dir = up ? LADDER_DOWN : LADDER_UP;
+   pBot.f_ladder_blocked_time = gpGlobals->time + RANDOM_FLOAT2(0.5, 1.5);
+}
+
+
+static void BotOnLadderMove(bot_t &pBot, edict_t *pLadder, float climb, const Vector &v_normal, const Vector &v_center, float moved_distance)
+{
+   edict_t *pEdict = pBot.pEdict;
+
+   // stay out of the way until the other one is off the ladder
+   if (pBot.f_ladder_blocked_time > gpGlobals->time && pBot.ladder_dir == LADDER_DOWN &&
+       LadderHasOncoming(pBot, pLadder, LADDER_UP, LADDER_GIVE_WAY_DISTANCE))
+      pBot.f_ladder_blocked_time = fmaxf(pBot.f_ladder_blocked_time, gpGlobals->time + 0.3f);
 
    if (pBot.f_ladder_blocked_time <= gpGlobals->time && climb != 0.0f)
       pBot.ladder_dir = (climb > 0.0f) ? LADDER_UP : LADDER_DOWN;
@@ -2076,16 +2188,8 @@ static void BotOnLadderMove(bot_t &pBot, float climb, const Vector &v_normal, co
    // the bot hasn't picked a direction yet, try going up...
    if (pBot.ladder_dir == LADDER_UNKNOWN)
       pBot.ladder_dir = LADDER_UP;
-   // if the bot can't move (i.e. get's stuck with someone else on ladder),
-   // the bot will change directions and go the other way for a while.
    else if (BotOnLadderIsBlocked(pBot, moved_distance))
-   {
-      BotTrace(pBot, "ladder: stuck, %s wpt=%d", (pBot.ladder_dir == LADDER_UP) ? "up->down" : "down->up",
-         pBot.curr_waypoint_index);
-
-      pBot.ladder_dir = (pBot.ladder_dir == LADDER_UP) ? LADDER_DOWN : LADDER_UP;
-      pBot.f_ladder_blocked_time = gpGlobals->time + RANDOM_FLOAT2(0.5, 1.5);
-   }
+      BotOnLadderBlocked(pBot, pLadder);
 
    pEdict->v.v_angle.x = (pBot.ladder_dir == LADDER_UP) ? -60 : 60;
    pEdict->v.idealpitch = pEdict->v.v_angle.x;
@@ -2103,6 +2207,136 @@ static void BotOnLadderMove(bot_t &pBot, float climb, const Vector &v_normal, co
 
    // move forward (i.e. in the direction the bot is looking, up or down)
    pEdict->v.button |= IN_FORWARD;
+}
+
+
+// Which way the route goes from the ladder waypoint where bot is heading?
+static int BotLadderRouteDirection(const bot_t &pBot)
+{
+   int last = pBot.curr_waypoint_index;  // on the ladder, or next to it when there is only one on the ladder
+
+   for (int i = 0; i < 16 && pBot.waypoint_goal != -1 && last != pBot.waypoint_goal; i++)
+   {
+      const int next = WaypointRouteFromTo(last, pBot.waypoint_goal);
+
+      if (next == WAYPOINT_UNREACHABLE || (last != pBot.curr_waypoint_index && !(waypoints[next].flags & W_FL_LADDER)))
+         break;
+
+      last = next;
+
+      if (!(waypoints[last].flags & W_FL_LADDER))
+         break;
+   }
+
+   return (waypoints[last].origin.z > pBot.pEdict->v.origin.z) ? LADDER_UP : LADDER_DOWN;
+}
+
+
+// Back off from the end of the ladder, straight away or to a side. Returns FALSE when there is no room.
+static qboolean BotMakeRoomAtLadder(bot_t &pBot, const Vector &v_away)
+{
+   edict_t *pEdict = pBot.pEdict;
+   const Vector v_side(-v_away.y, v_away.x, 0);
+   const int hull = BotOnLadderHull(pBot);
+   const Vector dirs[5] = { v_away, (v_away + v_side).Normalize(), (v_away - v_side).Normalize(), v_side, -v_side };
+
+   for (int i = 0; i < 5; i++)
+   {
+      const Vector v_place = pEdict->v.origin + dirs[i] * 32.0f;
+      TraceResult tr;
+
+      UTIL_TraceHull(pEdict->v.origin, v_place, dont_ignore_monsters, hull, pEdict, &tr);
+      if (tr.fStartSolid || tr.flFraction < 1.0f)
+         continue;
+
+      UTIL_TraceHull(v_place, v_place - Vector(0, 0, 20), ignore_monsters, hull, pEdict, &tr);
+      if (tr.fStartSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z < 0.7f)
+         continue;
+
+      // walk there forwards or backwards, whichever needs less turning
+      const float facing = DotProduct(UTIL_AnglesToForward(Vector(0, pEdict->v.v_angle.y, 0)), dirs[i]);
+
+      pEdict->v.ideal_yaw = UTIL_VecToAngles((facing > 0.0f) ? dirs[i] : -dirs[i]).y;
+      BotFixIdealYaw(pEdict);
+
+      if (fabs(facing) >= 0.7f)
+         pBot.f_move_speed = (facing > 0.0f) ? pBot.f_max_speed : -pBot.f_max_speed;
+      pBot.b_not_maxspeed = FALSE;
+      return TRUE;
+   }
+
+   return FALSE;
+}
+
+
+// Let others off the ladder before getting on it, there is no room to pass.
+qboolean BotWaitForLadder(bot_t &pBot)
+{
+   edict_t *pEdict = pBot.pEdict;
+   const Vector &v_waypoint = waypoints[pBot.curr_waypoint_index].origin;
+   Vector v_away = pEdict->v.origin - v_waypoint;
+   edict_t *pLadder = NULL;
+   const Vector v_reach(24, 24, 36);
+
+   v_away.z = 0;
+
+   if (pBot.b_on_ladder || !pBot.b_on_ground || pBot.pBotEnemy != NULL || v_away.Length() > LADDER_WAIT_DISTANCE + 32.0f)
+      return FALSE;
+
+   while (!FNullEnt(pLadder = UTIL_FindEntityByClassname(pLadder, "func_ladder")))
+      if (BoxesTouch(pLadder, v_waypoint - v_reach, v_waypoint + v_reach))
+         break;
+
+   const int direction = BotLadderRouteDirection(pBot);
+
+   if (LadderHasOncoming(pBot, pLadder, direction, 9999.0f))
+   {
+      if (pBot.f_ladder_wait_time + 1.0f < gpGlobals->time)
+      {
+         BotTrace(pBot, "ladder: wait wpt=%d", pBot.curr_waypoint_index);
+         pBot.f_ladder_wait_start = gpGlobals->time;
+      }
+      pBot.f_ladder_wait_time = gpGlobals->time;
+   }
+   // the last one still needs room to step off
+   else if (pBot.f_ladder_wait_time + LADDER_CLEAR_TIME < gpGlobals->time)
+      return FALSE;
+
+   if (pBot.f_ladder_wait_start + LADDER_PATIENCE < gpGlobals->time)
+      return FALSE;
+
+   const float old_speed = pBot.f_move_speed;
+   const float distance = v_away.Length();
+
+   // waypoint can be in front of the ladder, with bot between them
+   if (!FNullEnt(pLadder))
+   {
+      Vector v_from_ladder = pEdict->v.origin;
+
+      v_from_ladder.x -= fminf(fmaxf(pEdict->v.origin.x, pLadder->v.absmin.x), pLadder->v.absmax.x);
+      v_from_ladder.y -= fminf(fmaxf(pEdict->v.origin.y, pLadder->v.absmin.y), pLadder->v.absmax.y);
+      v_from_ladder.z = 0;
+
+      if (v_from_ladder.Length() >= 1.0f)
+         v_away = v_from_ladder;
+   }
+
+   pBot.f_move_speed = 0;
+
+   // staying in the way of others does not help, and the one going down goes first anyway
+   if (distance < LADDER_WAIT_DISTANCE && v_away.Length() >= 1.0f && !BotMakeRoomAtLadder(pBot, v_away.Normalize()) &&
+       direction == LADDER_DOWN && distance < LADDER_BLOCKING_DISTANCE)
+   {
+      pBot.f_move_speed = old_speed;
+      return FALSE;
+   }
+
+   pBot.f_waypoint_time = gpGlobals->time;
+   pBot.prev_waypoint_distance = 0;
+   pBot.f_strafe_direction = 0;
+   pBot.f_strafe_time = gpGlobals->time + 0.2f;
+
+   return TRUE;
 }
 
 
@@ -2186,7 +2420,7 @@ void BotOnLadder( bot_t &pBot, float moved_distance )
       }
    }
 
-   BotOnLadderMove(pBot, climb, v_normal, v_center, moved_distance);
+   BotOnLadderMove(pBot, pLadder, climb, v_normal, v_center, moved_distance);
 }
 
 
@@ -2201,6 +2435,7 @@ void BotOffLadder( bot_t &pBot )
          pBot.pEdict->v.origin.x, pBot.pEdict->v.origin.y, pBot.pEdict->v.origin.z);
 
    pBot.ladder_dir = LADDER_UNKNOWN;
+   pBot.f_ladder_blocked_time = 0.0f;
 }
 
 
