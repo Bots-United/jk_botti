@@ -474,6 +474,19 @@ static int test_camp_leave_skill(void)
 
    // attacks from the place near weapon
    ASSERT_FALSE(BotCamp(bot, TRUE));
+   PASS();
+
+   TEST("BotCamp: weak bot does not camp");
+   for (int i = 0; i < 2; i++)
+   {
+      bot_t &weak = setup_camping(WPT_GOAL_CAMP, 2);
+      weak.bot_skill = 4;
+      weak.pEdict->v.health = 40;
+      BotCamp(weak, FALSE);
+      ASSERT_TRUE(BotCamp(weak, FALSE));
+      weak.b_low_health = (i == 1);
+      ASSERT_INT(BotCamp(weak, FALSE), i == 0);
+   }
 
    PASS();
    return 0;

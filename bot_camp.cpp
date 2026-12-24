@@ -301,10 +301,10 @@ static int BotFindCampSpot(bot_t &pBot)
 }
 
 
-// Skilled bot leaves early enough.
-static float BotCampLeaveHealth(const bot_t &pBot)
+// Skilled bot leaves early enough. Weak bot does not look for enemies, no use to stay.
+static qboolean BotIsTooWeakToCamp(const bot_t &pBot)
 {
-   return 60.0f - 10.0f * pBot.bot_skill;
+   return pBot.b_low_health || pBot.pEdict->v.health <= 60.0f - 10.0f * pBot.bot_skill;
 }
 
 
@@ -313,7 +313,7 @@ qboolean BotFindCampGoal(bot_t &pBot)
    const bot_skill_settings_t &skill = skill_settings[pBot.bot_skill];
 
    if (pBot.f_next_camp_time > gpGlobals->time || camp_next_waypoint < num_waypoints || pBot.curr_waypoint_index == -1 ||
-       pBot.b_in_water || pBot.pEdict->v.health <= BotCampLeaveHealth(pBot))
+       pBot.b_in_water || BotIsTooWeakToCamp(pBot))
       return FALSE;
 
    int type = WPT_GOAL_NONE;
@@ -385,7 +385,7 @@ static const char *BotReasonToStopCamping(bot_t &pBot, qboolean did_shoot)
    if (pBot.f_camp_end <= gpGlobals->time)
       return "time";
 
-   if (pEdict->v.health <= BotCampLeaveHealth(pBot))
+   if (BotIsTooWeakToCamp(pBot))
       return "health";
 
    if (sniping && BotFindSniperWeapon(pBot) == -1)
