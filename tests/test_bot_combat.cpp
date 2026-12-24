@@ -49,6 +49,9 @@ float mock_RANDOM_FLOAT2(float low, float high)
 // Test helpers
 // ============================================================
 
+static qboolean mock_is_leaving_water = FALSE;
+qboolean BotIsLeavingWater(const bot_t &) { return mock_is_leaving_water; }
+
 static void setup_skill_settings(void)
 {
    mock_random_long_ret = 0;
@@ -3364,6 +3367,182 @@ static int test_mode2_breakable_blocking_path(void)
    return 0;
 }
 
+static float g_breakable_direction;
+static qboolean g_breakable_in_view;
+
+static void trace_breakable_above(const float *v1, const float *v2,
+                                  int fNoMonsters, int hullNumber,
+                                  edict_t *pentToSkip, TraceResult *ptr)
+{
+   trace_hit_breakable_hull(v1, v2, fNoMonsters, hullNumber, pentToSkip, ptr);
+   if ((v1[0] != v2[0]) ? !g_breakable_in_view : (v2[2] - v1[2]) * g_breakable_direction <= 0)
+      ptr->pHit = NULL;  // wall
+}
+
+static int test_mode2_breakable_on_ladder(void)
+{
+   static const struct
+   {
+      const char *name;
+      qboolean on_ladder;
+      int ladder_dir;
+      float direction;
+      int shoot_breakables;
+      qboolean is_found, in_view;
+   } cases[] = {
+      { "mode 2: breakable above is found, view hits it too", TRUE, LADDER_UP, 1, 2, TRUE, TRUE },
+      { "mode 2: breakable below is found, view hits it too", TRUE, LADDER_DOWN, -1, 2, TRUE, TRUE },
+      { "mode 2: breakable above is found when climbing up", TRUE, LADDER_UP, 1, 2, TRUE },
+      { "mode 2: breakable below is found when climbing down", TRUE, LADDER_DOWN, -1, 2, TRUE },
+      { "mode 1: breakable above is found when climbing up", TRUE, LADDER_UP, 1, 1, TRUE },
+      { "mode 1: breakable below is found when climbing down", TRUE, LADDER_DOWN, -1, 1, TRUE },
+      { "mode 0: breakable above is not shot", TRUE, LADDER_UP, 1, 0, FALSE },
+      { "mode 2: breakable above does not matter when going down", TRUE, LADDER_DOWN, 1, 2, FALSE },
+      { "mode 2: breakable below does not matter when going up", TRUE, LADDER_UP, -1, 2, FALSE },
+      { "mode 2: direction on ladder is not known, breakable above", TRUE, LADDER_UNKNOWN, 1, 2, FALSE },
+      { "mode 2: direction on ladder is not known, breakable below", TRUE, LADDER_UNKNOWN, -1, 2, FALSE },
+      { "mode 2: breakable above does not matter on floor", FALSE, LADDER_UP, 1, 2, FALSE },
+   };
+
+   printf("BotFindEnemy mode 2 (on ladder):\n");
+
+   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+   {
+      mock_reset();
+      setup_skill_settings();
+
+      edict_t *pBotEdict = mock_alloc_edict();
+      bot_t testbot;
+      setup_bot_for_test(testbot, pBotEdict);
+      pBotEdict->v.v_angle = Vector((cases[i].ladder_dir == LADDER_DOWN) ? 60 : -60, 0, 0);
+      testbot.b_on_ladder = cases[i].on_ladder;
+      testbot.ladder_dir = cases[i].ladder_dir;
+
+      // center is behind the bot
+      edict_t *pBreakable = create_breakable(Vector(-60, 0, 20 * cases[i].direction), 50);
+      ASSERT_FALSE(FInViewCone(pBreakable->v.origin, pBotEdict));
+      mock_add_breakable(pBreakable, TRUE);
+
+      g_trace_hit_edict = pBreakable;
+      g_breakable_direction = cases[i].direction;
+      g_breakable_in_view = cases[i].in_view;
+      mock_trace_hull_fn = trace_breakable_above;
+      mock_trace_line_fn = trace_nohit;
+      bot_shoot_breakables = cases[i].shoot_breakables;
+
+      TEST(cases[i].name);
+      BotFindEnemy(testbot);
+      ASSERT_PTR_EQ(testbot.pBotEnemy, cases[i].is_found ? pBreakable : NULL);
+      PASS();
+   }
+
+   return 0;
+}
+
+static int test_shoots_breakable(void)
+{
+   printf("BotShootsBreakable:\n");
+   mock_reset();
+   setup_skill_settings();
+
+   edict_t *pBreakable = create_breakable(Vector(50, 0, 0), 50);
+   edict_t *pOther = create_breakable(Vector(50, 0, 0), 50);
+   mock_add_breakable(pBreakable, TRUE);
+
+   bot_t testbot;
+   setup_bot_for_test(testbot, mock_alloc_edict());
+   testbot.b_has_enough_ammo_for_good_weapon = TRUE;
+   testbot.pEdict->v.weapons = 1u << VALVE_WEAPON_CROWBAR;
+
+   TEST("only what bots shoot and can break");
+   for (int mode = 0; mode <= 2; mode++)
+   {
+      bot_shoot_breakables = mode;
+      ASSERT_INT(BotShootsBreakable(testbot, pBreakable), mode != 0);
+   }
+   ASSERT_FALSE(BotShootsBreakable(testbot, pOther));
+   ASSERT_FALSE(BotShootsBreakable(testbot, NULL));
+   for (int i = 0; i < 5; i++)
+   {
+      const entvars_t saved = pBreakable->v;
+      switch (i)
+      {
+      case 0: pBreakable->v.takedamage = DAMAGE_NO; break;
+      case 1: pBreakable->v.solid = SOLID_NOT; break;
+      case 2: pBreakable->v.deadflag = DEAD_DEAD; break;
+      case 3: pBreakable->v.health = 0; break;
+      case 4: pBreakable->v.health = 8001; break;
+      }
+      ASSERT_FALSE(BotShootsBreakable(testbot, pBreakable));
+      pBreakable->v = saved;
+   }
+   ASSERT_TRUE(BotShootsBreakable(testbot, pBreakable));
+   PASS();
+
+   TEST("only when bot shoots");
+   b_botdontshoot = TRUE;
+   ASSERT_FALSE(BotShootsBreakable(testbot, pBreakable));
+   b_botdontshoot = FALSE;
+   testbot.b_low_health = TRUE;
+   ASSERT_FALSE(BotShootsBreakable(testbot, pBreakable));
+   testbot.f_last_time_attacked = gpGlobals->time - 2.0f;
+   ASSERT_TRUE(BotShootsBreakable(testbot, pBreakable));
+   testbot.f_last_time_attacked = gpGlobals->time - 4.0f;
+   testbot.b_low_health = FALSE;
+   testbot.b_has_enough_ammo_for_good_weapon = FALSE;
+   ASSERT_FALSE(BotShootsBreakable(testbot, pBreakable));
+   testbot.b_has_enough_ammo_for_good_weapon = TRUE;
+   mock_is_leaving_water = TRUE;
+   ASSERT_FALSE(BotShootsBreakable(testbot, pBreakable));
+   mock_is_leaving_water = FALSE;
+   ASSERT_TRUE(BotShootsBreakable(testbot, pBreakable));
+   testbot.pEdict->v.weapons = 0;
+   ASSERT_FALSE(BotShootsBreakable(testbot, pBreakable));
+   PASS();
+
+   return 0;
+}
+
+static int test_mode2_breakable_behind(void)
+{
+   printf("BotFindEnemy mode 2 (center is behind):\n");
+   mock_reset();
+   setup_skill_settings();
+
+   edict_t *pBotEdict = mock_alloc_edict();
+   bot_t testbot;
+   setup_bot_for_test(testbot, pBotEdict);
+
+   edict_t *pBreakable = create_breakable(Vector(-50, 0, 0), 50);
+   mock_add_breakable(pBreakable, TRUE);
+
+   g_trace_hit_edict = pBreakable;
+   mock_trace_hull_fn = trace_hit_breakable_hull;
+   mock_trace_line_fn = trace_nohit;
+   bot_shoot_breakables = 2;
+
+   TEST("mode 2: center of breakable has to be in view");
+   BotFindEnemy(testbot);
+   ASSERT_PTR_NULL(testbot.pBotEnemy);
+   PASS();
+
+   TEST("mode 2: center of breakable is behind a wall");
+   pBotEdict->v.v_angle = Vector(0, 180, 0);
+   ASSERT_TRUE(FInViewCone(pBreakable->v.origin, pBotEdict));
+   mock_trace_line_fn = [](const float *, const float *, int, int, edict_t *, TraceResult *ptr) {
+      ptr->flFraction = 0.5f;
+      ptr->pHit = NULL;
+   };
+   BotFindEnemy(testbot);
+   ASSERT_PTR_NULL(testbot.pBotEnemy);
+   mock_trace_line_fn = trace_nohit;
+   BotFindEnemy(testbot);
+   ASSERT_PTR_EQ(testbot.pBotEnemy, pBreakable);
+   PASS();
+
+   return 0;
+}
+
 static int test_mode2_dead_breakable_blocking(void)
 {
    printf("BotFindEnemy mode 2 (dead breakable blocking):\n");
@@ -5397,6 +5576,9 @@ int main(void)
    printf("\n");
    rc |= test_mode2_breakable_blocking_path();
    printf("\n");
+   rc |= test_mode2_breakable_on_ladder();
+   rc |= test_shoots_breakable();
+   rc |= test_mode2_breakable_behind();
    rc |= test_mode2_dead_breakable_blocking();
    printf("\n");
 

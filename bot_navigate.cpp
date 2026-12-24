@@ -1167,6 +1167,10 @@ static qboolean BotHeadTowardWaypointCheckVisibility(bot_t &pBot)
    if (tr.flFraction >= 1.0f)
       return TRUE;
 
+   // ladder goes on behind a hatch that this bot shoots open
+   if (pBot.b_on_ladder && (waypoints[pBot.curr_waypoint_index].flags & W_FL_LADDER) && BotShootsBreakable(pBot, tr.pHit))
+      return TRUE;
+
    // did we just come off of a ladder or are we under water?
    if (((pBot.f_end_use_ladder_time + 2.0) > gpGlobals->time) || pBot.b_in_water)
    {

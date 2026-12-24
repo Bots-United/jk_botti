@@ -1035,6 +1035,109 @@ static qboolean is_at_goal_or_fallen(void)
    return is_at_goal() || (was_at_top && bot_edict->v.origin.z < 500);
 }
 
+static qboolean is_shooting_hatch(void)
+{
+   keep_goal(bot, 6);
+   return is_on_ladder() && (bot_edict->v.button & IN_ATTACK);
+}
+
+static qboolean is_through_hatch(void)
+{
+   keep_goal(bot, 6);   // shooting makes bot forget it
+   return bot_edict->v.origin.z > 636;
+}
+
+static qboolean is_below_hatch(void)
+{
+   keep_goal(bot, 0);
+   return bot_edict->v.origin.z < 500 && bot_edict->v.deadflag == DEAD_NO;
+}
+
+// Hatch closes the shaft, its center is not above the ladder
+static void setup_hatch(int seed)
+{
+   static const shaft_t shaft = { "", FLOOR_ACROSS, 62, 300, 16, 60, 0, 0, 0 };
+
+   setup_shaft(seed, shaft);
+   add_breakable(Vector(-62, -20, 592), Vector(-5, 60, 600), 50);
+   bot_shoot_breakables = 2;
+}
+
+static int test_hatch(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      for (int skill = 0; skill < 5; skill += 2)
+      {
+         TEST("hatch: at the top of ladder");
+         setup_hatch(seed);
+         start_bot(Vector(-600, 0, 37));
+         bot.bot_skill = skill;
+         ASSERT_TRUE(run_until(is_on_ladder, 20));
+         ASSERT_TRUE(run_until(is_shooting_hatch, 5));
+         ASSERT_TRUE(run_until(is_through_hatch, 8));
+         PASS();
+      }
+
+      TEST("hatch: on the way down");
+      setup_hatch(seed);
+      for (int i = 0; i < 6; i++)
+         add_path(i + 1, i);
+      start_bot(Vector(-400, -160, 637));
+      ASSERT_TRUE(run_until(is_below_hatch, 20));
+      ASSERT_FALSE(UTIL_LookupBreakable(box_edicts[num_boxes - 1]));
+      PASS();
+   }
+   return 0;
+}
+
+static qboolean is_on_way_up(void)
+{
+   keep_goal(bot, 6);
+   return is_on_ladder();
+}
+
+// Bot that does not look for things to shoot, unless it was hurt, does not stay below the hatch
+static int test_hatch_not_shot(void)
+{
+   static const char *names[] = {
+      "hatch: bots do not shoot", "hatch: bot is weak", "hatch: bot has only crowbar" };
+
+   for (int seed = 0; seed < 4; seed++)
+   {
+      for (int i = 0; i < 3; i++)
+      {
+         TEST(names[i]);
+         setup_hatch(seed);
+         if (i == 2)
+            sim_weapons = 1u << VALVE_WEAPON_CROWBAR;
+         start_bot(Vector(-600, 0, 37));
+         ASSERT_TRUE(run_until(is_on_way_up, 20));
+         b_botdontshoot = (i == 0);
+
+         float longest = 0.0f, start = gpGlobals->time;
+         for (float end = gpGlobals->time + 60; gpGlobals->time < end; )
+         {
+            if (i == 1)
+            {
+               bot_edict->v.health = 30;
+               bot_edict->v.armorvalue = 0;
+            }
+            sim_frame();
+            if (!is_on_ladder())
+               start = gpGlobals->time;
+            longest = fmaxf(longest, gpGlobals->time - start);
+         }
+         b_botdontshoot = FALSE;
+         ASSERT_TRUE(longest < 8.0f);
+         if (i == 0)
+            ASSERT_PTR_NOT_NULL(UTIL_LookupBreakable(box_edicts[num_boxes - 1]));
+         PASS();
+      }
+   }
+   return 0;
+}
+
 static int test_shaft(void)
 {
    static const shaft_t shafts[] = {
@@ -1482,6 +1585,8 @@ int main(void)
    fail |= test_enemy_at_lift();
    fail |= test_ladder();
    fail |= test_shaft();
+   fail |= test_hatch();
+   fail |= test_hatch_not_shot();
    fail |= test_shared_ladder();
    fail |= test_duct();
    fail |= test_breakable();

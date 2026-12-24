@@ -802,6 +802,9 @@ static qboolean BotFindEnemyCheckDontShoot(bot_t &pBot)
 // how long bot stays on ladder to shoot the same breakable
 #define LADDER_BREAKABLE_TIME 10.0f
 
+// how far up or down along the ladder bot notices a breakable
+#define LADDER_BREAKABLE_DISTANCE 40.0f
+
 static qboolean BotFindEnemyMaintainCurrent_CheckValidity(bot_t &pBot)
 {
    edict_t *pEdict = pBot.pEdict;
@@ -948,22 +951,28 @@ static qboolean BotFindEnemyMaintainCurrent(bot_t &pBot)
 }
 
 
+static qboolean CanBreakableBeShot(const edict_t *pBreakable)
+{
+   return (int)pBreakable->v.takedamage != DAMAGE_NO && pBreakable->v.solid != SOLID_NOT && pBreakable->v.deadflag != DEAD_DEAD &&
+          pBreakable->v.health > 0 && pBreakable->v.health <= 8000;  // skip breakables with large health
+}
+
+static qboolean IsBreakableTarget(edict_t *pEntity)
+{
+   return !FNullEnt(pEntity) && UTIL_LookupBreakable(pEntity) != NULL && CanBreakableBeShot(pEntity);
+}
+
+// Does bot shoot this breakable when it blocks the path?
+qboolean BotShootsBreakable(bot_t &pBot, edict_t *pEntity)
+{
+   return bot_shoot_breakables != 0 && !b_botdontshoot && IsBreakableTarget(pEntity) &&
+          !BotIsLeavingWater(pBot) && BotLooksForEnemies(pBot) && BotWeaponCanAttack(pBot, FALSE);
+}
+
 static qboolean BotFindEnemySearchBreakables_IsValidCandidate(bot_t &pBot, breakable_list_t *pBreakable, float nearestdistance, float &distance, Vector &v_origin)
 {
-   // removed? null?
-   if(FNullEnt (pBreakable->pEdict))
+   if (FNullEnt(pBreakable->pEdict) || !pBreakable->material_breakable || !CanBreakableBeShot(pBreakable->pEdict))
       return FALSE;
-
-   // cannot take damage
-   if((int)pBreakable->pEdict->v.takedamage == DAMAGE_NO ||
-      pBreakable->pEdict->v.solid == SOLID_NOT ||
-      pBreakable->pEdict->v.deadflag == DEAD_DEAD ||
-      !pBreakable->material_breakable ||
-      pBreakable->pEdict->v.health <= 0)
-      return FALSE;
-
-   if (pBreakable->pEdict->v.health > 8000)
-      return FALSE; // skip breakables with large health
 
    v_origin = UTIL_GetOriginWithExtent(pBot, pBreakable->pEdict);
 
@@ -1179,45 +1188,49 @@ static void BotFindEnemySearchPlayers(bot_t &pBot, edict_t *&pNewEnemy, Vector &
 }
 
 
-// Mode 2: trace forward 100 units for path-blocking breakable
+static qboolean BotTracePathBreakable(bot_t &pBot, const Vector &v_move, qboolean check_view_cone, edict_t *&pNewEnemy, Vector &v_newenemy)
+{
+   edict_t *pEdict = pBot.pEdict;
+   TraceResult tr;
+
+   UTIL_TraceHull(pEdict->v.origin, pEdict->v.origin + v_move, dont_ignore_monsters, head_hull, pEdict, &tr);
+
+   if (!IsBreakableTarget(tr.pHit))
+      return FALSE;
+
+   const Vector v_origin = UTIL_GetOriginWithExtent(pBot, tr.pHit);
+
+   if (v_origin.is_zero_vector() ||
+       (check_view_cone && !FInViewCone( v_origin, pEdict )) ||
+       !FVisible( v_origin, pEdict, tr.pHit ))
+      return FALSE;
+
+   pNewEnemy = tr.pHit;
+   v_newenemy = v_origin;
+
+#if DEBUG_ENEMY_SELECT
+   g_debug_enemy_type = "breakable-path";
+#endif
+
+   return TRUE;
+}
+
+
+// Find breakable that blocks the path ahead, or the way up or down the ladder
 static void BotFindEnemySearchPathBreakable(bot_t &pBot, edict_t *&pNewEnemy, Vector &v_newenemy)
 {
    if (!BotShootsOnlyPathBreakables(pBot) || pNewEnemy != NULL)
       return;
 
-   edict_t *pEdict = pBot.pEdict;
+   if (BotTracePathBreakable(pBot, UTIL_AnglesToForward(pBot.pEdict->v.v_angle) * 100, TRUE, pNewEnemy, v_newenemy))
+      return;
 
-   TraceResult tr;
-   Vector v_src = pEdict->v.origin;
-   Vector v_dest = v_src + UTIL_AnglesToForward(pEdict->v.v_angle) * 100;
-
-   UTIL_TraceHull(v_src, v_dest, dont_ignore_monsters, head_hull, pEdict, &tr);
-
-   if (tr.pHit && !FNullEnt(tr.pHit))
+   // view is towards the ladder or away from it, not to where bot is going
+   if (pBot.b_on_ladder && pBot.ladder_dir != LADDER_UNKNOWN)
    {
-      breakable_list_t *pBreakable = UTIL_LookupBreakable(tr.pHit);
+      const float distance = (pBot.ladder_dir == LADDER_UP) ? LADDER_BREAKABLE_DISTANCE : -LADDER_BREAKABLE_DISTANCE;
 
-      if (pBreakable != NULL &&
-          (int)pBreakable->pEdict->v.takedamage != DAMAGE_NO &&
-          pBreakable->pEdict->v.solid != SOLID_NOT &&
-          pBreakable->pEdict->v.deadflag != DEAD_DEAD &&
-          pBreakable->pEdict->v.health > 0 &&
-          pBreakable->pEdict->v.health <= 8000)
-      {
-         Vector v_origin = UTIL_GetOriginWithExtent(pBot, pBreakable->pEdict);
-
-         if (!v_origin.is_zero_vector() &&
-             FInViewCone( v_origin, pEdict ) &&
-             FVisible( v_origin, pEdict, pBreakable->pEdict ))
-         {
-            pNewEnemy = pBreakable->pEdict;
-            v_newenemy = v_origin;
-
-#if DEBUG_ENEMY_SELECT
-            g_debug_enemy_type = "breakable-path";
-#endif
-         }
-      }
+      BotTracePathBreakable(pBot, Vector(0, 0, distance), FALSE, pNewEnemy, v_newenemy);
    }
 }
 

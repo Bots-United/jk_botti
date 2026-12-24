@@ -64,6 +64,8 @@ static int mock_WaypointFindPath_call = 0;
 
 static edict_t *mock_WaypointFindItem_result = NULL;
 static qboolean mock_BotIsIgnoringItem_result = FALSE;
+static edict_t *mock_breakable = NULL;
+qboolean BotShootsBreakable(bot_t &, edict_t *pEntity) { return pEntity != NULL && pEntity == mock_breakable; }
 qboolean BotIsIgnoringItem(const bot_t &pBot, const edict_t *pItem) { (void)pBot; (void)pItem; return mock_BotIsIgnoringItem_result; }
 static int mock_WaypointFindNearestGoal_result = -1;
 static int mock_WaypointFindRandomGoal_result = -1;
@@ -258,6 +260,7 @@ static void reset_navigate_mocks(void)
    mock_WaypointFindReachable_result = -1;
    mock_WaypointRouteFromTo_result = WAYPOINT_UNREACHABLE;
    mock_WaypointRouteFromTo_next = NULL;
+   mock_breakable = NULL;
    mock_WaypointDistanceFromTo_result = 99999.0f;
    mock_WaypointFindPath_count = 0;
    mock_WaypointFindPath_call = 0;
@@ -4847,6 +4850,49 @@ static int test_head_toward_visibility_after_ladder(void)
    return 0;
 }
 
+static int test_head_toward_visibility_hatch(void)
+{
+   static const char *names[] = {
+      "hatch: waypoint behind it is kept", "hatch: next waypoint is not on ladder",
+      "hatch: bot is not on ladder", "hatch: bot does not shoot it" };
+   static edict_t *pHatch;
+
+   for (int i = 0; i < 4; i++)
+   {
+      TEST(names[i]);
+      mock_reset();
+      reset_navigate_mocks();
+
+      edict_t *pEdict = mock_alloc_edict();
+      bot_t bot;
+      setup_bot_for_test(bot, pEdict);
+
+      pHatch = mock_alloc_edict();
+
+      setup_waypoint(0, Vector(0, 0, 100), (i == 1) ? 0 : W_FL_LADDER);
+      setup_waypoint(1, Vector(0, 0, -100), W_FL_LADDER);
+      bot.curr_waypoint_index = 0;
+      bot.f_waypoint_time = gpGlobals->time;
+      bot.f_exit_water_time = 0;
+      bot.f_end_use_ladder_time = gpGlobals->time;
+      bot.b_on_ladder = (i != 2);
+      mock_breakable = (i != 3) ? pHatch : NULL;
+      mock_trace_hull_fn = [](const float *v1, const float *v2,
+                              int fNoMonsters, int hullNumber,
+                              edict_t *pentToSkip, TraceResult *ptr) {
+         (void)v1; (void)v2; (void)fNoMonsters; (void)hullNumber; (void)pentToSkip;
+         ptr->flFraction = 0.5f;
+         ptr->pHit = pHatch;
+      };
+      mock_WaypointFindNearest_result = 1;
+
+      ASSERT_TRUE(BotHeadTowardWaypointCheckVisibility(bot));
+      ASSERT_INT(bot.curr_waypoint_index, (i == 0) ? 0 : 1);
+      PASS();
+   }
+   return 0;
+}
+
 static int test_set_waypoint(void)
 {
    TEST("BotSetWaypoint: time and direction of old waypoint are not used");
@@ -7446,6 +7492,7 @@ int main(void)
    printf("=== Additional BotHeadTowardWaypoint tests ===\n");
    failures += test_head_toward_longjump_to_waypoint();
    failures += test_head_toward_visibility_recheck();
+   failures += test_head_toward_visibility_hatch();
    failures += test_head_toward_visibility_recheck_fails();
    failures += test_head_toward_crouch_min_distance();
    failures += test_head_toward_lift_start_min_distance();
