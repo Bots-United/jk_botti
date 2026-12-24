@@ -39,7 +39,7 @@ HPB_bot. I used to run Severian's server on 400Mhz Celeron (later updated
 like datacore/stalkyard with three bots I have see 15% cpu usage).
 
 Trick(s) used to lower CPU usage:
- * bot_think_fps settings for limiting number of thinks per second 
+ * botthinkfps settings for limiting number of thinks per second 
    (default: 30fps)
 
 Aiming system on jk_botti does not use currently available and latest player
