@@ -40,6 +40,18 @@ const int max_drop_height = 800;
 #define PASS_GOAL_DISTANCE 50.0f
 #define PASS_HEIGHT 72.0f
 
+// how far from the ladder to look for floor
+#define LADDER_STEP_DISTANCE 40.0f
+
+// how much above the floor bot steps off the ladder
+#define LADDER_STEP_HEIGHT 12.0f
+
+// climbing at full speed
+#define LADDER_CLIMB_SPEED 273.0f
+
+// bot has to jump when target is farther away from the ladder surface
+#define LADDER_JUMP_DISTANCE 16.0f
+
 // diameter of circle that bot runs when turning at full speed
 #define TURN_CIRCLE_SIZE 150.0f
 
@@ -1165,6 +1177,13 @@ static qboolean BotIsSwimmingToLadder(const bot_t &pBot)
 }
 
 
+static qboolean BotIsGettingOffLadder(const bot_t &pBot)
+{
+   return pBot.f_end_use_ladder_time + 1.0f > gpGlobals->time && !pBot.b_on_ground && !pBot.b_in_water &&
+          !(waypoints[pBot.curr_waypoint_index].flags & W_FL_LADDER);
+}
+
+
 static qboolean BotHeadTowardWaypointCalcTouching(bot_t &pBot)
 {
    edict_t *pEdict = pBot.pEdict;
@@ -1178,6 +1197,10 @@ static qboolean BotHeadTowardWaypointCalcTouching(bot_t &pBot)
       pBot.prev_distance_waypoint = pBot.curr_waypoint_index;
       pBot.prev_waypoint_distance = 0.0f;
    }
+
+   // floor beside ladder is reached when bot stands on it, not when it is still above a shaft
+   if (BotIsGettingOffLadder(pBot))
+      return FALSE;
 
    // find the distance to the target waypoint
    float waypoint_distance = (pEdict->v.origin - waypoints[pBot.curr_waypoint_index].origin).Length();
@@ -1721,7 +1744,7 @@ qboolean BotHeadTowardWaypoint( bot_t &pBot )
 
 
 // Find ladder surface that bot is climbing, the same way as player movement code does.
-static qboolean BotOnLadderGetSurface(bot_t &pBot, Vector &v_normal, Vector &v_center)
+static edict_t *BotOnLadderGetSurface(bot_t &pBot, Vector &v_normal, Vector &v_center)
 {
    edict_t *pEdict = pBot.pEdict;
    edict_t *pLadder = NULL;
@@ -1744,11 +1767,11 @@ static qboolean BotOnLadderGetSurface(bot_t &pBot, Vector &v_normal, Vector &v_c
       if (tr.flFraction < 1.0f && v_normal.Length() > 0.5f)
       {
          v_normal = v_normal.Normalize();
-         return TRUE;
+         return pLadder;
       }
    }
 
-   return FALSE;
+   return NULL;
 }
 
 
@@ -1778,36 +1801,182 @@ static qboolean BotOnLadderGetTarget(bot_t &pBot, Vector &v_target, qboolean &on
 }
 
 
-// Step off the ladder when target is beside it.
-static qboolean BotOnLadderLeave(bot_t &pBot, const Vector &v_normal, float moved_distance)
+// Is there floor for bot that moves this way from the ladder?
+static qboolean BotOnLadderHasFloor(const bot_t &pBot, const Vector &v_origin, const Vector &v_dir, float distance)
 {
    edict_t *pEdict = pBot.pEdict;
-   Vector v_target;
-   qboolean on_ladder;
+   Vector v_dest = v_origin + v_dir * distance;
+   TraceResult tr;
 
-   if (!BotOnLadderGetTarget(pBot, v_target, on_ladder) || on_ladder ||
-       pBot.f_ladder_blocked_time > gpGlobals->time || BotOnLadderIsBlocked(pBot, moved_distance))
+   UTIL_TraceHull(v_origin, v_dest, ignore_monsters, human_hull, pEdict->v.pContainingEntity, &tr);
+   if (tr.fStartSolid || tr.flFraction < 1.0f)
       return FALSE;
 
-   Vector v_dir = v_target - pEdict->v.origin;
+   UTIL_TraceHull(v_dest, v_dest - Vector(0, 0, 48), ignore_monsters, human_hull, pEdict->v.pContainingEntity, &tr);
+   return !tr.fStartSolid && tr.flFraction < 1.0f && tr.vecPlaneNormal.z >= 0.7f;
+}
+
+
+// Direction to step off the ladder, returns FALSE when there is no floor near the ladder on the way to target.
+// Bot can move freely along the ladder, but jump takes it straight away from it.
+static qboolean BotOnLadderFindStepDirection(const bot_t &pBot, edict_t *pLadder, const Vector &v_origin, const Vector &v_normal, const Vector &v_target, Vector &v_step)
+{
+   Vector v_dir = v_target - v_origin;
+   v_dir.z = 0;
+   v_step = v_dir;
+
+   if (pLadder == NULL || v_dir.Length() < 1.0f)
+      return FALSE;
+
+   if (DotProduct(v_dir, v_normal) <= LADDER_JUMP_DISTANCE && BotOnLadderHasFloor(pBot, v_origin, v_dir.Normalize(), fminf(v_dir.Length(), LADDER_STEP_DISTANCE)))
+      return TRUE;
+
+   const Vector v_side(-v_normal.y, v_normal.x, 0);
+   const Vector dirs[4] = { v_side, -v_side, v_normal, -v_normal };
+   const Vector v_size = pLadder->v.absmax - pLadder->v.absmin;
+   const float half_width = (fabs(v_side.x) * v_size.x + fabs(v_side.y) * v_size.y) / 2.0f;
+   float best = 0.0f;
+
+   // floor on the opposite side from target does not help
+   for (int i = 0; i < 4; i++)
+   {
+      float score = DotProduct(dirs[i], v_dir);
+
+      if (score <= best)
+         continue;
+
+      qboolean has_floor = BotOnLadderHasFloor(pBot, v_origin, dirs[i], LADDER_STEP_DISTANCE);
+
+      // beside a wide ladder
+      if (!has_floor && i < 2)
+      {
+         float to_edge = half_width - DotProduct(v_origin - VecBModelOrigin(pLadder), dirs[i]);
+
+         has_floor = to_edge > 0.0f && BotOnLadderHasFloor(pBot, v_origin, dirs[i], to_edge + LADDER_STEP_DISTANCE);
+      }
+
+      if (has_floor)
+      {
+         best = score;
+         v_step = dirs[i] * LADDER_STEP_DISTANCE;
+      }
+   }
+
+   return best > 0.0f;
+}
+
+
+enum { LADDER_WAY_BLOCKED, LADDER_WAY_OVER_GAP, LADDER_WAY_TO_FLOOR };
+
+// What bot finds when it leaves the ladder at this height, and direction to go there.
+static int BotOnLadderFindWayOff(const bot_t &pBot, edict_t *pLadder, const Vector &v_origin, const Vector &v_normal, const Vector &v_floor, Vector &v_dir)
+{
+   // over the end of the ladder?
+   if (v_origin.z - 36.0f > pLadder->v.absmax.z)
+      return LADDER_WAY_BLOCKED;
+
+   if (BotOnLadderFindStepDirection(pBot, pLadder, v_origin, v_normal, v_floor, v_dir))
+      return LADDER_WAY_TO_FLOOR;
+
+   if (v_dir.Length() < 1.0f)
+      return LADDER_WAY_BLOCKED;
+
+   // floor might be behind a wide gap
+   const Vector v_move = (DotProduct(v_dir, v_normal) > LADDER_JUMP_DISTANCE) ? v_normal : v_dir.Normalize();
+   TraceResult tr;
+
+   UTIL_TraceHull(v_origin, v_origin + v_move * LADDER_STEP_DISTANCE, ignore_monsters, human_hull, pBot.pEdict->v.pContainingEntity, &tr);
+   return (!tr.fStartSolid && tr.flFraction >= 1.0f) ? LADDER_WAY_OVER_GAP : LADDER_WAY_BLOCKED;
+}
+
+
+struct ladder_exit_t
+{
+   float climb;    // how much to climb up first (or down when negative), zero when bot can leave the ladder here
+   Vector v_dir;   // where to go from the ladder
+};
+
+// How bot gets from the ladder to the floor.
+static ladder_exit_t BotOnLadderFindExit(const bot_t &pBot, edict_t *pLadder, const Vector &v_normal, const Vector &v_floor)
+{
+   const Vector &v_origin = pBot.pEdict->v.origin;
+   const float height = v_floor.z - v_origin.z;
+   ladder_exit_t way_off;
+
+   way_off.climb = height;
+   way_off.v_dir = v_floor - v_origin;
+   way_off.v_dir.z = 0;
 
    // bot cannot step up from the ladder, but in water it can swim down
-   if (v_dir.z > 4.0f || (v_dir.z < -32.0f && !pBot.b_in_water))
-      return FALSE;
+   if (height > 8.0f || (height < -32.0f && !pBot.b_in_water))
+      return way_off;
 
-   v_dir.z = 0;
+   way_off.climb = (height > 4.0f) ? height : 0.0f;
+
+   if (pLadder == NULL || pBot.b_on_ground || pBot.b_in_water)
+      return way_off;
+
+   BotOnLadderFindStepDirection(pBot, pLadder, v_origin, v_normal, v_floor, way_off.v_dir);
+
+   // how much bot climbs before it can decide again
+   const float step = LADDER_CLIMB_SPEED * pBot.f_frame_time;
+   int best = LADDER_WAY_BLOCKED;
+
+   // Bot falls before it is over the edge, so leave as much above the floor as ladder and ceiling of the way off allow.
+   for (float above = LADDER_STEP_HEIGHT; above >= 0.0f && best != LADDER_WAY_TO_FLOOR; above -= 4.0f)
+   {
+      const Vector v_exit(v_origin.x, v_origin.y, v_floor.z + above);
+      const float climb = v_exit.z - v_origin.z;
+      Vector v_dir;
+      int way = BotOnLadderFindWayOff(pBot, pLadder, v_exit, v_normal, v_floor, v_dir);
+
+      if (way <= best)
+         continue;
+
+      best = way;
+      way_off.climb = climb;
+      way_off.v_dir = v_dir;
+
+      // leave here when bot is high enough, or would climb past the way off
+      if ((climb <= 2.0f || (height <= 0.0f && climb < step && BotOnLadderFindWayOff(pBot, pLadder, v_origin + Vector(0, 0, step), v_normal, v_floor, v_dir) != way)) &&
+          BotOnLadderFindWayOff(pBot, pLadder, v_origin, v_normal, v_floor, v_dir) == way)
+      {
+         way_off.climb = 0.0f;
+         way_off.v_dir = v_dir;
+      }
+   }
+
+   return way_off;
+}
+
+
+void BotJumpOffLadder(bot_t &pBot)
+{
+   pBot.pEdict->v.button |= IN_JUMP;
+   pBot.f_ladder_jump_time = gpGlobals->time;
+}
+
+
+static void BotOnLadderLeave(bot_t &pBot, edict_t *pLadder, const Vector &v_normal, Vector v_dir)
+{
+   edict_t *pEdict = pBot.pEdict;
+
+   // target is right above or below the bot, any way out of there will do
+   if (v_dir.Length() < 1.0f)
+      v_dir = v_normal * LADDER_STEP_DISTANCE;
 
    pEdict->v.ideal_yaw = UTIL_VecToAngles(v_dir).y;
    BotFixIdealYaw(pEdict);
    pEdict->v.idealpitch = 0;
    pEdict->v.v_angle.x = 0;
 
-   if (DotProduct(v_dir, v_normal) > 16.0f)
-      pEdict->v.button |= IN_JUMP;
+   if (DotProduct(v_dir, v_normal) > LADDER_JUMP_DISTANCE)
+      BotJumpOffLadder(pBot);
+   // moving forward would still climb the ladder when facing it
+   else if (pLadder != NULL && !pBot.b_on_ground && DotProduct(UTIL_AnglesToForward(Vector(0, pEdict->v.v_angle.y, 0)), v_dir.Normalize()) < 0.7f)
+      return;
    else
       pEdict->v.button |= IN_FORWARD;
-
-   return TRUE;
 }
 
 
@@ -1830,21 +1999,12 @@ static void BotOnLadderAlign(bot_t &pBot, const Vector &v_normal, const Vector &
 }
 
 
-static void BotOnLadderMove(bot_t &pBot, const Vector &v_normal, const Vector &v_center, float moved_distance)
+static void BotOnLadderMove(bot_t &pBot, float climb, const Vector &v_normal, const Vector &v_center, float moved_distance)
 {
    edict_t *pEdict = pBot.pEdict;
-   Vector v_target;
-   qboolean on_ladder;
 
-   if (pBot.f_ladder_blocked_time <= gpGlobals->time && BotOnLadderGetTarget(pBot, v_target, on_ladder))
-   {
-      float height = v_target.z - pEdict->v.origin.z;
-
-      if (height > 8.0f)
-         pBot.ladder_dir = LADDER_UP;
-      else if (height < -8.0f)
-         pBot.ladder_dir = LADDER_DOWN;
-   }
+   if (pBot.f_ladder_blocked_time <= gpGlobals->time && climb != 0.0f)
+      pBot.ladder_dir = (climb > 0.0f) ? LADDER_UP : LADDER_DOWN;
 
    // the bot hasn't picked a direction yet, try going up...
    if (pBot.ladder_dir == LADDER_UNKNOWN)
@@ -1920,15 +2080,43 @@ void BotOnLadder( bot_t &pBot, float moved_distance )
       pBot.pBotPickupItem = NULL;
       pBot.curr_waypoint_index = -1;
       pBot.waypoint_goal = -1;
-      pEdict->v.button |= IN_JUMP;
+      BotJumpOffLadder(pBot);
       return;
    }
 
-   if (!BotOnLadderGetSurface(pBot, v_normal, v_center))
+   edict_t *pLadder = BotOnLadderGetSurface(pBot, v_normal, v_center);
+   if (pLadder == NULL)
       v_normal = Vector(0, 0, 0);
 
-   if (!BotOnLadderLeave(pBot, v_normal, moved_distance))
-      BotOnLadderMove(pBot, v_normal, v_center, moved_distance);
+   Vector v_target;
+   qboolean on_ladder;
+   float climb = 0.0f;
+
+   if (BotOnLadderGetTarget(pBot, v_target, on_ladder))
+   {
+      if (on_ladder)
+      {
+         climb = v_target.z - pEdict->v.origin.z;
+
+         // keep direction near the waypoint
+         if (fabs(climb) <= 8.0f)
+            climb = 0.0f;
+      }
+      else
+      {
+         const ladder_exit_t way_off = BotOnLadderFindExit(pBot, pLadder, v_normal, v_target);
+
+         climb = way_off.climb;
+
+         if (climb == 0.0f && pBot.f_ladder_blocked_time <= gpGlobals->time && !BotOnLadderIsBlocked(pBot, moved_distance))
+         {
+            BotOnLadderLeave(pBot, pLadder, v_normal, way_off.v_dir);
+            return;
+         }
+      }
+   }
+
+   BotOnLadderMove(pBot, climb, v_normal, v_center, moved_distance);
 }
 
 

@@ -254,6 +254,7 @@ typedef struct
    float f_ladder_progress_time;  // when bot was last seen getting up or down
    float f_ladder_progress_height;
    float f_end_use_ladder_time;
+   float f_ladder_jump_time;
    qboolean  waypoint_top_of_ladder;
 
    float f_wall_check_time;

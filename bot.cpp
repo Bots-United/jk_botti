@@ -256,6 +256,7 @@ static void BotSpawnInit_BehaviorAndInventory( bot_t &pBot )
    pBot.f_ladder_progress_time = 0.0;
    pBot.f_ladder_progress_height = 0.0;
    pBot.f_end_use_ladder_time = 0.0;
+   pBot.f_ladder_jump_time = -1.0;
    pBot.waypoint_top_of_ladder = FALSE;
 
    pBot.f_wall_check_time = 0.0;
@@ -2436,12 +2437,12 @@ static void BotDoStrafe(bot_t &pBot)
    {
       BotDoStrafeCombat(pBot);
    }
-   // ladder movement is controlled with buttons, speed only tells that bot is not paused
+   // ladder movement is controlled with buttons, speed only tells whether bot tries to move
    else if (pBot.b_on_ladder)
    {
       pBot.f_strafe_direction = 0.0;
       pBot.f_move_direction = 1.0;
-      pBot.f_move_speed = 150.0f;
+      pBot.f_move_speed = (pEdict->v.button & (IN_FORWARD | IN_JUMP)) ? 150.0f : 0.0f;
       pBot.b_not_maxspeed = TRUE;
    }
    // normal strafe - time to strafe yet?
@@ -2776,8 +2777,6 @@ static void BotThinkHandleEnemy_RunawayLogic(bot_t &pBot, edict_t *pAvoidEnemy)
 
 static qboolean BotThinkHandleEnemy(bot_t &pBot)
 {
-   edict_t *pEdict = pBot.pEdict;
-
    // Only need to check ammo, since ammo check for weapons includes weapons ;)
    pBot.b_has_enough_ammo_for_good_weapon = !BotAllWeaponsRunningOutOfAmmo(pBot, TRUE);
    pBot.b_only_has_weak_weapons = BotHasOnlyWeakWeapons(pBot);
@@ -2808,7 +2807,7 @@ static qboolean BotThinkHandleEnemy(bot_t &pBot)
          if (pBot.b_on_ladder)
          {
             // bot is stuck on a ladder... jump off ladder
-            pEdict->v.button |= IN_JUMP;
+            BotJumpOffLadder(pBot);
          }
       }
       else
@@ -2947,10 +2946,29 @@ static void BotThinkAdjustSpeedForWaypoint(bot_t &pBot)
 }
 
 
+// Bot is still facing the ladder right after jumping off, moving towards it would stop the jump.
+static qboolean BotIsStoppingLadderJump(const bot_t &pBot)
+{
+   const edict_t *pEdict = pBot.pEdict;
+
+   if (pBot.b_on_ladder || pBot.f_ladder_jump_time + 1.0f <= gpGlobals->time)
+      return FALSE;
+
+   return DotProduct(pEdict->v.velocity, UTIL_AnglesToForward(Vector(0, pEdict->v.v_angle.y, 0))) * pBot.f_move_speed < 0.0f;
+}
+
+
 static void BotThinkFinalizeMovement(bot_t &pBot)
 {
    edict_t *pEdict = pBot.pEdict;
    float f_strafe_speed;
+
+   // jump is over
+   if (!pBot.b_on_ladder && (pBot.b_on_ground || pBot.b_in_water))
+      pBot.f_ladder_jump_time = -1.0f;
+
+   if (BotIsStoppingLadderJump(pBot))
+      pBot.f_move_speed = 0.0f;
 
    // save the previous speed (for checking if stuck)
    pBot.f_prev_speed = pBot.f_move_speed;

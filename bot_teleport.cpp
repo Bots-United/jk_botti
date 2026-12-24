@@ -231,6 +231,7 @@ void BotCheckTeleport(bot_t &pBot)
 
    // everything that was going on at the old place
    BotInterruptJump(pBot);
+   pBot.f_ladder_jump_time = -1.0f;
    if (pBot.f_tripmine_deploy_end > 0)
       pBot.f_tripmine_deploy_end = gpGlobals->time;
    pBot.pLiftControl = NULL;

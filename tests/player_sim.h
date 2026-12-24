@@ -11,7 +11,6 @@
 
 #include "box_world.h"
 
-#define SIM_FRAME          0.02f
 #define SIM_GRAVITY        800.0f
 #define SIM_MAX_PLAYERS    2       // entities 1 and 2
 #define SIM_BOT            1
@@ -49,6 +48,7 @@ static sim_player_t sim_players[SIM_MAX_PLAYERS + 1];
 static sim_lift_t sim_lift;
 static unsigned int sim_weapons;   // given on spawn
 static qboolean sim_longjump;      // given on spawn
+static float sim_frame_time = 0.02f;
 
 static string_t sim_string(const char *text) { return (string_t)(long)text; }
 static sim_player_t &sim_player(const edict_t *e) { return sim_players[e - &mock_edicts[0]]; }
@@ -612,7 +612,7 @@ static void sim_lift_think(void)
       return;
    }
 
-   float height = fmaxf(0, fminf(sim_lift.travel, e->v.origin.z + e->v.velocity.z * SIM_FRAME));
+   float height = fmaxf(0, fminf(sim_lift.travel, e->v.origin.z + e->v.velocity.z * sim_frame_time));
    Vector v_move(0, 0, height - e->v.origin.z);
 
    for (int i = 1; i <= SIM_MAX_PLAYERS; i++)
@@ -741,8 +741,8 @@ static const char *sim_cvar_get_string(const char *name) { (void)name; return ""
 
 static void sim_frame(void)
 {
-   gpGlobals->time += SIM_FRAME;
-   gpGlobals->frametime = SIM_FRAME;
+   gpGlobals->time += sim_frame_time;
+   gpGlobals->frametime = sim_frame_time;
 
    sim_lift_think();
    if (pSoundEnt->m_nextthink <= gpGlobals->time)
@@ -779,6 +779,7 @@ static void sim_reset(void)
    memset(&sim_lift, 0, sizeof(sim_lift));
    sim_weapons = (1u << VALVE_WEAPON_CROWBAR) | (1u << VALVE_WEAPON_MP5);
    sim_longjump = FALSE;
+   sim_frame_time = 0.02f;
 
    for (int i = 1; i <= SIM_MAX_PLAYERS; i++)
    {
