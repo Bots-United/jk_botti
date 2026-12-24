@@ -52,6 +52,9 @@ const int max_drop_height = 800;
 // bot has to jump when target is farther away from the ladder surface
 #define LADDER_JUMP_DISTANCE 16.0f
 
+// how near duct bot has to be before ducking on ladder
+#define LADDER_DUCK_DISTANCE 48.0f
+
 // diameter of circle that bot runs when turning at full speed
 #define TURN_CIRCLE_SIZE 150.0f
 
@@ -1781,10 +1784,17 @@ static qboolean BotOnLadderIsBlocked(bot_t &pBot, float moved_distance)
 }
 
 
+static qboolean BotOnLadderIsLeavingToDuct(const bot_t &pBot)
+{
+   return pBot.curr_waypoint_index != -1 && (waypoints[pBot.curr_waypoint_index].flags & (W_FL_CROUCH | W_FL_LADDER)) == W_FL_CROUCH;
+}
+
+
 // Where bot is heading, returns FALSE when bot does not have any target.
 static qboolean BotOnLadderGetTarget(bot_t &pBot, Vector &v_target, qboolean &on_ladder)
 {
-   if (!FNullEnt(pBot.pBotPickupItem) && !(pBot.pBotPickupItem->v.effects & EF_NODRAW))
+   // item in duct can be reached only after getting there ducked
+   if (!BotOnLadderIsLeavingToDuct(pBot) && !FNullEnt(pBot.pBotPickupItem) && !(pBot.pBotPickupItem->v.effects & EF_NODRAW))
    {
       // item is on the floor, use origin of bot standing next to it
       v_target = UTIL_GetOrigin(pBot.pBotPickupItem) + Vector(0, 0, 36);
@@ -1801,18 +1811,34 @@ static qboolean BotOnLadderGetTarget(bot_t &pBot, Vector &v_target, qboolean &on
 }
 
 
+// Duct at the end of ladder has room only for ducked bot. Climbing ducked is slow, so duck only near the duct.
+static qboolean BotOnLadderNeedsToDuck(const bot_t &pBot, const Vector &v_target)
+{
+   return BotOnLadderIsLeavingToDuct(pBot) && fabs(v_target.z - pBot.pEdict->v.origin.z) < LADDER_DUCK_DISTANCE;
+}
+
+
+static int BotOnLadderHull(const bot_t &pBot)
+{
+   const edict_t *pEdict = pBot.pEdict;
+
+   return (FBitSet(pEdict->v.flags, FL_DUCKING) || FBitSet(pEdict->v.button, IN_DUCK)) ? head_hull : human_hull;
+}
+
+
 // Is there floor for bot that moves this way from the ladder?
 static qboolean BotOnLadderHasFloor(const bot_t &pBot, const Vector &v_origin, const Vector &v_dir, float distance)
 {
    edict_t *pEdict = pBot.pEdict;
    Vector v_dest = v_origin + v_dir * distance;
+   const int hull = BotOnLadderHull(pBot);
    TraceResult tr;
 
-   UTIL_TraceHull(v_origin, v_dest, ignore_monsters, human_hull, pEdict->v.pContainingEntity, &tr);
+   UTIL_TraceHull(v_origin, v_dest, ignore_monsters, hull, pEdict->v.pContainingEntity, &tr);
    if (tr.fStartSolid || tr.flFraction < 1.0f)
       return FALSE;
 
-   UTIL_TraceHull(v_dest, v_dest - Vector(0, 0, 48), ignore_monsters, human_hull, pEdict->v.pContainingEntity, &tr);
+   UTIL_TraceHull(v_dest, v_dest - Vector(0, 0, 48), ignore_monsters, hull, pEdict->v.pContainingEntity, &tr);
    return !tr.fStartSolid && tr.flFraction < 1.0f && tr.vecPlaneNormal.z >= 0.7f;
 }
 
@@ -1872,7 +1898,9 @@ enum { LADDER_WAY_BLOCKED, LADDER_WAY_OVER_GAP, LADDER_WAY_TO_FLOOR };
 static int BotOnLadderFindWayOff(const bot_t &pBot, edict_t *pLadder, const Vector &v_origin, const Vector &v_normal, const Vector &v_floor, Vector &v_dir)
 {
    // over the end of the ladder?
-   if (v_origin.z - 36.0f > pLadder->v.absmax.z)
+   const float half_height = (BotOnLadderHull(pBot) == head_hull) ? 18.0f : 36.0f;
+
+   if (v_origin.z - half_height > pLadder->v.absmax.z)
       return LADDER_WAY_BLOCKED;
 
    if (BotOnLadderFindStepDirection(pBot, pLadder, v_origin, v_normal, v_floor, v_dir))
@@ -1885,7 +1913,7 @@ static int BotOnLadderFindWayOff(const bot_t &pBot, edict_t *pLadder, const Vect
    const Vector v_move = (DotProduct(v_dir, v_normal) > LADDER_JUMP_DISTANCE) ? v_normal : v_dir.Normalize();
    TraceResult tr;
 
-   UTIL_TraceHull(v_origin, v_origin + v_move * LADDER_STEP_DISTANCE, ignore_monsters, human_hull, pBot.pEdict->v.pContainingEntity, &tr);
+   UTIL_TraceHull(v_origin, v_origin + v_move * LADDER_STEP_DISTANCE, ignore_monsters, BotOnLadderHull(pBot), pBot.pEdict->v.pContainingEntity, &tr);
    return (!tr.fStartSolid && tr.flFraction >= 1.0f) ? LADDER_WAY_OVER_GAP : LADDER_WAY_BLOCKED;
 }
 
@@ -2104,6 +2132,9 @@ void BotOnLadder( bot_t &pBot, float moved_distance )
       }
       else
       {
+         if (BotOnLadderNeedsToDuck(pBot, v_target))
+            pEdict->v.button |= IN_DUCK;
+
          const ladder_exit_t way_off = BotOnLadderFindExit(pBot, pLadder, v_normal, v_target);
 
          climb = way_off.climb;

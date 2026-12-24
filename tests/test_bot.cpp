@@ -131,7 +131,13 @@ void BotUpdateHearingSensitivity(bot_t &pBot) { (void)pBot; }
 static int mock_BotFindEnemy_count = 0;
 void BotFindEnemy(bot_t &pBot) { (void)pBot; mock_BotFindEnemy_count++; }
 static int mock_BotShootAtEnemy_count = 0;
-void BotShootAtEnemy(bot_t &pBot) { (void)pBot; mock_BotShootAtEnemy_count++; }
+static qboolean mock_shooting_forgets_enemy = FALSE;
+void BotShootAtEnemy(bot_t &pBot)
+{
+   mock_BotShootAtEnemy_count++;
+   if (mock_shooting_forgets_enemy)
+      pBot.pBotEnemy = NULL;
+}
 static qboolean mock_BotShootTripmine_ret_early = FALSE;
 qboolean BotShootTripmine(bot_t &pBot) { (void)pBot; return mock_BotShootTripmine_ret_early; }
 qboolean BotDetonateSatchel(bot_t &pBot) { (void)pBot; return FALSE; }
@@ -5458,6 +5464,21 @@ static int test_crouch_waypoint_in_water(void)
    ASSERT_TRUE(e->v.button & IN_DUCK);
    PASS();
 
+   TEST("BotThinkAdjustSpeedForWaypoint: crouch waypoint below -> duck, but not on ladder");
+   waypoints[0].origin.z = e->v.origin.z - 50;
+   bot.b_in_water = FALSE;
+   for (int i = 0; i < 2; i++)
+   {
+      e->v.button = 0;
+      bot.b_on_ladder = i;
+      BotThinkAdjustSpeedForWaypoint(bot);
+      ASSERT_INT(e->v.button & IN_DUCK, i ? 0 : IN_DUCK);
+   }
+   bot.b_on_ladder = FALSE;
+   bot.b_in_water = TRUE;
+   waypoints[0].origin.z = e->v.origin.z + 50;
+   PASS();
+
    TEST("BotThinkAdjustSpeedForWaypoint: jumping from water to crouch waypoint -> no duck");
    e->v.button = 0;
    BotThinkAdjustSpeedForWaypoint(bot);
@@ -5651,6 +5672,43 @@ static int test_BotThink_enemy_on_ladder_jumps(void)
    ASSERT_TRUE((e->v.button & IN_JUMP) != 0);
    ASSERT_FLOAT(bot.f_ladder_jump_time, gpGlobals->time);
 
+   PASS();
+   return 0;
+}
+
+static int test_BotThink_breakable_enemy_on_ladder(void)
+{
+   TEST("BotThink: breakable as enemy on ladder -> stays there, as ducked if it was");
+   // standing, ducked, enemy is forgotten when shooting
+   for (int i = 0; i < 3; i++)
+   {
+      setup_engine_funcs();
+      setup_weapon_defs_for_weak_weapon_tests();
+
+      edict_t *e = mock_alloc_edict();
+      edict_t *grate = mock_alloc_edict();
+      mock_set_classname(grate, "func_breakable");
+      grate->v.takedamage = DAMAGE_YES;
+      grate->v.health = 40;
+      mock_add_breakable(grate, TRUE);
+
+      bot_t bot;
+      setup_spawn_weapons_bot(bot, e);
+      bot.pBotEnemy = grate;
+      e->v.movetype = MOVETYPE_FLY;
+      if (i == 1)
+         e->v.flags |= FL_DUCKING;
+
+      mock_shooting_forgets_enemy = (i == 2);
+      BotThink(bot);
+      mock_shooting_forgets_enemy = FALSE;
+
+      ASSERT_INT(mock_BotShootAtEnemy_count, 1);
+      ASSERT_INT(e->v.button & (IN_JUMP | IN_DUCK), (i == 1) ? IN_DUCK : 0);
+      // hanging there does not look like being stuck
+      if (i < 2)
+         ASSERT_FLOAT(bot.f_prev_speed, 0.0f);
+   }
    PASS();
    return 0;
 }
@@ -6049,6 +6107,7 @@ int main(void)
    fail |= test_BotThink_weak_weapon_seeks();
    fail |= test_BotThink_weak_weapon_shoots_enemy();
    fail |= test_BotThink_enemy_on_ladder_jumps();
+   fail |= test_BotThink_breakable_enemy_on_ladder();
    fail |= test_BotThink_weak_weapon_low_health();
    fail |= test_BotThink_no_gun_ammo_no_seek();
    fail |= test_BotThink_strong_weapon_seeks();

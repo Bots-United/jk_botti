@@ -6487,6 +6487,65 @@ static int test_ladder_step_off(void)
    }
    PASS();
 
+   TEST("ladder: duck only near the duct");
+   for (int i = 0; i < 5; i++)
+   {
+      // near, far below, item in the duct, floor waypoint, ladder waypoint
+      static const int flags[5] = { W_FL_CROUCH, W_FL_CROUCH, W_FL_CROUCH, 0, W_FL_CROUCH | W_FL_LADDER };
+
+      pEdict = setup_climbing_bot(bot, LADDER_UP);
+      setup_waypoint(0, Vector(0, 80, -18), flags[i]);
+      pEdict->v.origin.z = (i == 1) ? -68 : -64;     // 50 or 46 units below
+      if (i == 2)
+      {
+         bot.pBotPickupItem = mock_alloc_edict();
+         bot.pBotPickupItem->v.origin = Vector(0, 80, -54);
+      }
+      BotOnLadder(bot, 10.0f);
+      ASSERT_INT((pEdict->v.button & IN_DUCK) != 0, i == 0 || i == 2);
+   }
+   PASS();
+
+   TEST("ladder: step off to duct at height where ducked bot fits");
+   for (int i = 0; i < 6; i++)
+   {
+      static const float heights[3] = { -20, -9, 5 };
+      static const float angles[3] = { -60, 0, 60 };
+
+      pEdict = setup_climbing_bot(bot, LADDER_UP);
+      setup_shaft_floor(-300, 20, 300, 300);
+      add_box(-300, 20, 11, 300, 300, 500);
+      setup_waypoint(0, Vector(0, 80, -18), W_FL_CROUCH);
+      pEdict->v.origin.z = heights[i % 3];
+      if (i >= 3)
+         pEdict->v.flags |= FL_DUCKING;
+      BotOnLadder(bot, 10.0f);
+      ASSERT_TRUE(FBitSet(pEdict->v.button, IN_DUCK));
+      ASSERT_FLOAT_NEAR(pEdict->v.v_angle.x, angles[i % 3], 0.01f);
+   }
+   PASS();
+
+   TEST("ladder: ducked bot fits under a beam over the shaft");
+   pEdict = setup_climbing_bot(bot, LADDER_UP);
+   setup_shaft_floor(-300, -300, -80, 300);
+   add_box(-50, -300, 13, -40, 300, 500);
+   setup_waypoint(0, Vector(-120, 0, -18), W_FL_CROUCH);
+   pEdict->v.origin.z = -20;
+   BotOnLadder(bot, 10.0f);
+   ASSERT_FLOAT_NEAR(pEdict->v.v_angle.x, -60.0f, 0.01f);
+   PASS();
+
+   TEST("ladder: ducked bot does not climb over the end of the ladder");
+   pEdict = setup_climbing_bot(bot, LADDER_UP);
+   setup_shaft_floor(-300, 20, 300, 300);
+   setup_waypoint(0, Vector(0, 80, -18), W_FL_CROUCH);
+   climbed_ladder->v.absmax.z = -34;
+   climbed_ladder->v.size.z = -34 - climbed_ladder->v.absmin.z;
+   pEdict->v.origin.z = -18;
+   BotOnLadder(bot, 10.0f);
+   ASSERT_FLOAT_NEAR(pEdict->v.v_angle.x, 0.0f, 0.01f);
+   PASS();
+
    TEST("ladder: climb over the edge also when floor is behind a wide gap");
    pEdict = setup_climbing_bot(bot, LADDER_UP);
    setup_shaft_floor(-300, -300, -80, 300);

@@ -545,6 +545,7 @@ __attribute__((weak)) qboolean LiftIsControl(edict_t *pent) { (void)pent; return
 __attribute__((weak)) qboolean LiftCanRideDown(edict_t *pent) { (void)pent; return TRUE; }
 __attribute__((weak)) qboolean BotIsAvoidingLift(const bot_t &pBot, int lift_end) { (void)pBot; (void)lift_end; return FALSE; }
 __attribute__((weak)) qboolean BotIsUsingLift(const bot_t &pBot) { (void)pBot; return FALSE; }
+__attribute__((weak)) void BotJumpOffLadder(bot_t &pBot) { pBot.pEdict->v.button |= IN_JUMP; }
 __attribute__((weak)) qboolean BotIsOnLiftAtWaypoint(const bot_t &pBot) { (void)pBot; return FALSE; }
 __attribute__((weak)) qboolean BotUseLiftRoute(bot_t &pBot, qboolean did_shoot) { (void)pBot; (void)did_shoot; return FALSE; }
 

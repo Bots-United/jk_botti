@@ -134,6 +134,7 @@ static void BotSpawnInit_TimersAndPhysics( bot_t &pBot )
    pBot.pBotPickupItem = NULL;
    pBot.pIgnoredItem = NULL;
    pBot.f_ignore_item_time = 0.0;
+   pBot.f_enemy_found_time = 0.0;
 
    pBot.pTrackSoundEdict = NULL;
    pBot.f_track_sound_time = 0.0;
@@ -2432,18 +2433,18 @@ static void BotDoStrafe(bot_t &pBot)
 {
    edict_t *pEdict = pBot.pEdict;
 
-   // combat strafe
-   if(pBot.pBotEnemy != NULL && FInViewCone(UTIL_GetOriginWithExtent(pBot, pBot.pBotEnemy), pEdict) && FVisibleEnemy( UTIL_GetOriginWithExtent(pBot, pBot.pBotEnemy), pEdict, pBot.pBotEnemy ))
-   {
-      BotDoStrafeCombat(pBot);
-   }
    // ladder movement is controlled with buttons, speed only tells whether bot tries to move
-   else if (pBot.b_on_ladder)
+   if (pBot.b_on_ladder)
    {
       pBot.f_strafe_direction = 0.0;
       pBot.f_move_direction = 1.0;
       pBot.f_move_speed = (pEdict->v.button & (IN_FORWARD | IN_JUMP)) ? 150.0f : 0.0f;
       pBot.b_not_maxspeed = TRUE;
+   }
+   // combat strafe
+   else if(pBot.pBotEnemy != NULL && FInViewCone(UTIL_GetOriginWithExtent(pBot, pBot.pBotEnemy), pEdict) && FVisibleEnemy( UTIL_GetOriginWithExtent(pBot, pBot.pBotEnemy), pEdict, pBot.pBotEnemy ))
+   {
+      BotDoStrafeCombat(pBot);
    }
    // normal strafe - time to strafe yet?
    else if (pBot.f_strafe_time < gpGlobals->time)
@@ -2777,6 +2778,8 @@ static void BotThinkHandleEnemy_RunawayLogic(bot_t &pBot, edict_t *pAvoidEnemy)
 
 static qboolean BotThinkHandleEnemy(bot_t &pBot)
 {
+   edict_t *pEdict = pBot.pEdict;
+
    // Only need to check ammo, since ammo check for weapons includes weapons ;)
    pBot.b_has_enough_ammo_for_good_weapon = !BotAllWeaponsRunningOutOfAmmo(pBot, TRUE);
    pBot.b_only_has_weak_weapons = BotHasOnlyWeakWeapons(pBot);
@@ -2798,17 +2801,23 @@ static qboolean BotThinkHandleEnemy(bot_t &pBot)
       }
       else if(BotWeaponCanAttack(pBot, FALSE) && (!pBot.b_low_health || pBot.f_last_time_attacked > gpGlobals->time - 3.0f))
       {
+         // enemy might be forgotten when shooting
+         const qboolean is_breakable = (UTIL_LookupBreakable(pBot.pBotEnemy) != NULL);
+
          BotShootAtEnemy( pBot );  // shoot at the enemy
          DidShootAtEnemy = (pBot.pBotEnemy != NULL);
 
          pBot.f_pause_time = 0;  // dont't pause if enemy exists
 
-         // check if bot is on a ladder
-         if (pBot.b_on_ladder)
+         // check if bot is on a ladder (stay there to shoot what blocks the way off)
+         if (pBot.b_on_ladder && !is_breakable)
          {
             // bot is stuck on a ladder... jump off ladder
             BotJumpOffLadder(pBot);
          }
+         // standing up in front of a duct would take it out of reach of crowbar
+         else if (pBot.b_on_ladder && FBitSet(pEdict->v.flags, FL_DUCKING))
+            pEdict->v.button |= IN_DUCK;
       }
       else
       {
@@ -2928,7 +2937,7 @@ static void BotThinkAdjustSpeedForWaypoint(bot_t &pBot)
       }
 
       // check if the next waypoint is a crouch waypoint...
-      if (waypoints[pBot.curr_waypoint_index].flags & W_FL_CROUCH)
+      if ((waypoints[pBot.curr_waypoint_index].flags & W_FL_CROUCH) && !pBot.b_on_ladder)
       {
          // this might be duck-jump waypoint.. check if waypoint is at lower height than current bot origin
          // (ducked player is not lifted from water over the edge)

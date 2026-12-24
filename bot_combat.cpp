@@ -799,6 +799,9 @@ static qboolean BotFindEnemyCheckDontShoot(bot_t &pBot)
 }
 
 
+// how long bot stays on ladder to shoot the same breakable
+#define LADDER_BREAKABLE_TIME 10.0f
+
 static qboolean BotFindEnemyMaintainCurrent_CheckValidity(bot_t &pBot)
 {
    edict_t *pEdict = pBot.pEdict;
@@ -809,8 +812,8 @@ static qboolean BotFindEnemyMaintainCurrent_CheckValidity(bot_t &pBot)
    qboolean chatprot = FALSE;
    if (!IsAlive(pBot.pBotEnemy) || TRUE == (chatprot = IsPlayerChatProtected(pBot.pBotEnemy)))
    {
-      // the enemy is dead, jump for joy about 10% of the time
-      if (!chatprot && RANDOM_LONG2(1, 100) <= 10)
+      // the enemy is dead, jump for joy about 10% of the time (jump would throw bot off the ladder)
+      if (!chatprot && RANDOM_LONG2(1, 100) <= 10 && !pBot.b_on_ladder)
          pEdict->v.button |= IN_JUMP;
 
       // don't have an enemy anymore so null out the pointer...
@@ -825,17 +828,32 @@ static qboolean BotFindEnemyMaintainCurrent_CheckValidity(bot_t &pBot)
    return TRUE;
 }
 
+// Bot stays on ladder to shoot a breakable, so do that only when it blocks the path.
+static qboolean BotShootsOnlyPathBreakables(const bot_t &pBot)
+{
+   return bot_shoot_breakables == 2 || (bot_shoot_breakables == 1 && pBot.b_on_ladder);
+}
+
 static int BotFindEnemyMaintainCurrent_StickyBreakable(bot_t &pBot)
 {
    // mode 2: sticky breakable targeting — keep targeting a path-blocking
    // breakable as long as bot hasn't moved too far away from it
-   if (bot_shoot_breakables == 2 && UTIL_LookupBreakable(pBot.pBotEnemy))
+   if (BotShootsOnlyPathBreakables(pBot) && UTIL_LookupBreakable(pBot.pBotEnemy))
    {
       edict_t *pEdict = pBot.pEdict;
       Vector v_origin = UTIL_GetOriginWithExtent(pBot, pBot.pBotEnemy);
       float dist = (pEdict->v.origin - v_origin).Length();
 
-      if (dist < 500 && !v_origin.is_zero_vector() &&
+      // does it break at all?
+      if (pBot.b_on_ladder && pBot.f_enemy_found_time + LADDER_BREAKABLE_TIME < gpGlobals->time)
+      {
+         BotRemoveEnemy(pBot, FALSE, "breakable_slow");
+         BotJumpOffLadder(pBot);
+
+         return 1; // do not find it again before bot is off the ladder
+      }
+
+      if (dist < (pBot.b_on_ladder ? 150 : 500) && !v_origin.is_zero_vector() &&
           FVisible( v_origin, pEdict, pBot.pBotEnemy ))
       {
          // face the breakable
@@ -910,7 +928,7 @@ static qboolean BotFindEnemyMaintainCurrent_TrackVisibility(bot_t &pBot)
 }
 
 // Validate existing enemy (dead/chat-protected, sticky breakable mode, visibility tracking).
-// Returns TRUE if enemy still valid (caller returns)
+// Returns TRUE if enemy still valid, or new one is not wanted yet (caller returns)
 static qboolean BotFindEnemyMaintainCurrent(bot_t &pBot)
 {
    if (pBot.pBotEnemy == NULL)
@@ -992,7 +1010,7 @@ static void BotFindEnemySearchBreakables_CheckAndUpdate(bot_t &pBot, breakable_l
 // Mode 1: iterate func_breakables, update pNewEnemy/v_newenemy/nearestdistance
 static void BotFindEnemySearchBreakables(bot_t &pBot, edict_t *&pNewEnemy, Vector &v_newenemy, float &nearestdistance)
 {
-   if (bot_shoot_breakables != 1)
+   if (bot_shoot_breakables != 1 || BotShootsOnlyPathBreakables(pBot))
       return;
 
    // search func_breakables that we collected at map start (We need to collect in order to get the material value)
@@ -1164,7 +1182,7 @@ static void BotFindEnemySearchPlayers(bot_t &pBot, edict_t *&pNewEnemy, Vector &
 // Mode 2: trace forward 100 units for path-blocking breakable
 static void BotFindEnemySearchPathBreakable(bot_t &pBot, edict_t *&pNewEnemy, Vector &v_newenemy)
 {
-   if (bot_shoot_breakables != 2 || pNewEnemy != NULL)
+   if (!BotShootsOnlyPathBreakables(pBot) || pNewEnemy != NULL)
       return;
 
    edict_t *pEdict = pBot.pEdict;
@@ -1269,6 +1287,8 @@ void BotFindEnemy( bot_t &pBot )
       // keep track of when we last saw an enemy
       pBot.f_bot_see_enemy_time = gpGlobals->time;
       pBot.v_bot_see_enemy_origin = UTIL_GetOrigin(pNewEnemy);
+
+      pBot.f_enemy_found_time = gpGlobals->time;
 
       BotResetReactionTime(pBot, is_sound_enemy);
 
