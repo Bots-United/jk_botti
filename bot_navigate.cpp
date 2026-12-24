@@ -959,8 +959,14 @@ static void BotClimbOutOfWater(bot_t &pBot)
       return;
 
    UTIL_TraceMove(v_src, v_src + v_forward.Normalize() * 32.0f, ignore_monsters, pEdict->v.pContainingEntity, &tr);
-   if (tr.flFraction < 1.0f)
-      pEdict->v.button |= pBot.b_in_water ? IN_JUMP : IN_DUCK;
+   if (tr.flFraction >= 1.0f)
+      return;
+
+   // game throws standing player over the edge from water, ducked player only over lower edges
+   if (pBot.b_in_water)
+      pEdict->v.button |= IN_JUMP;
+   else if (pEdict->v.waterlevel == 0)
+      pEdict->v.button |= IN_DUCK;
 }
 
 

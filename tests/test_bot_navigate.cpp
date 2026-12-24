@@ -5791,7 +5791,7 @@ static int test_climb_out_of_water(void)
    bot_t bot;
    edict_t *pEdict;
 
-   TEST("climb: jump from water at edge, then duck in the air");
+   TEST("climb: jump from water at edge, duck only when feet are out of water");
    pEdict = setup_swimming_bot(bot);
    set_leaving_water(bot, 1);
    mock_trace_hull_fn = trace_wall_at_x20;
@@ -5799,6 +5799,10 @@ static int test_climb_out_of_water(void)
    ASSERT_INT(pEdict->v.button & (IN_JUMP | IN_DUCK), IN_JUMP);
    pEdict->v.button = 0;
    bot.b_in_water = FALSE;
+   pEdict->v.waterlevel = 1;
+   BotClimbOutOfWater(bot);
+   ASSERT_INT(pEdict->v.button & (IN_JUMP | IN_DUCK), 0);
+   pEdict->v.waterlevel = 0;
    BotClimbOutOfWater(bot);
    ASSERT_INT(pEdict->v.button & (IN_JUMP | IN_DUCK), IN_DUCK);
    PASS();

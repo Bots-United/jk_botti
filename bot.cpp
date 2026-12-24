@@ -2926,7 +2926,8 @@ static void BotThinkAdjustSpeedForWaypoint(bot_t &pBot)
       if (waypoints[pBot.curr_waypoint_index].flags & W_FL_CROUCH)
       {
          // this might be duck-jump waypoint.. check if waypoint is at lower height than current bot origin
-         if(pBot.b_in_water || waypoints[pBot.curr_waypoint_index].origin.z < pEdict->v.origin.z)
+         // (ducked player is not lifted from water over the edge)
+         if((pBot.b_in_water && !(BotIsLeavingWater(pBot) && (pEdict->v.button & IN_JUMP))) || waypoints[pBot.curr_waypoint_index].origin.z < pEdict->v.origin.z)
             pEdict->v.button |= IN_DUCK;  // duck down while moving forward
       }
 
