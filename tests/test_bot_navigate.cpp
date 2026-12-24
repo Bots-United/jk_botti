@@ -2869,10 +2869,13 @@ static int test_slow_down_in_turn(void)
    skill_settings[bot.bot_skill].turn_slowness = 1.0f;
    PASS();
 
-   TEST("BotHeadTowardWaypoint: slow turn only to the goal");
-   for (int goal = 0; goal < 2; goal++)
+   TEST("BotHeadTowardWaypoint: slow turn only to the goal and ladder");
+   for (int i = 0; i < 3; i++)
    {
+      int goal = (i == 0) ? 0 : 1;
+
       setup_waypoint(goal, Vector(0, 100, 0));
+      setup_waypoint(0, Vector(0, 100, 0), (i == 2) ? W_FL_LADDER : 0);
       mock_trace_hull_fn = trace_all_clear;
       bot.b_on_ground = TRUE;
       bot.f_move_speed = bot.f_max_speed;
@@ -2882,8 +2885,29 @@ static int test_slow_down_in_turn(void)
       bot.waypoint_goal = goal;
       BotHeadTowardWaypoint(bot);
       ASSERT_INT(bot.curr_waypoint_index, 0);
-      ASSERT_INT(bot.f_move_speed < bot.f_max_speed, goal == 0);
+      ASSERT_INT(bot.f_move_speed < bot.f_max_speed, i != 1);
    }
+   PASS();
+
+   TEST("BotHeadTowardWaypoint: slow turn after leaving ladder also when waypoint is far");
+   for (int i = 0; i < 4; i++)
+   {
+      float distance = (i & 1) ? 400 : 90;
+      qboolean is_ahead = (i & 2) != 0;
+
+      setup_waypoint(0, Vector(is_ahead ? distance : -distance, 0, 0));
+      mock_trace_hull_fn = trace_all_clear;
+      bot.b_on_ground = TRUE;
+      bot.f_move_speed = bot.f_max_speed;
+      bot.f_end_use_ladder_time = gpGlobals->time - 0.5f;
+      bot.curr_waypoint_index = 0;
+      bot.prev_waypoint_distance = 0;
+      bot.f_waypoint_time = bot.f_waypoint_heading_time = gpGlobals->time;
+      bot.waypoint_goal = 0;
+      BotHeadTowardWaypoint(bot);
+      ASSERT_INT(bot.f_move_speed < bot.f_max_speed, !is_ahead);
+   }
+   bot.f_end_use_ladder_time = 0;
    PASS();
    return 0;
 }
@@ -6273,6 +6297,25 @@ static int test_ladder_surface(void)
    ASSERT_INT(pEdict->v.button, IN_FORWARD | IN_MOVELEFT);
    PASS();
 
+   TEST("ladder: at floor no sliding before bot has turned to the ladder, or its back to it");
+   for (int i = 0; i < 20; i++)
+   {
+      // yaw, button at floor, button above floor
+      static const int cases[5][3] = {
+         { 0, IN_MOVERIGHT, IN_MOVERIGHT }, { -45, 0, IN_MOVERIGHT }, { 45, 0, IN_MOVERIGHT },
+         { 15, IN_MOVERIGHT, IN_MOVERIGHT }, { 180, IN_MOVELEFT, IN_MOVELEFT } };
+      const int *c = cases[i % 5];
+      qboolean is_down = i >= 10;
+
+      pEdict = setup_climbing_bot(bot, is_down ? LADDER_DOWN : LADDER_UP);
+      pEdict->v.origin.y = 14;
+      pEdict->v.v_angle.y = c[0];
+      bot.b_on_ground = (i / 5) % 2 == 0;
+      BotOnLadderAlign(bot, Vector(-1, 0, 0), Vector(0, 0, 0));
+      ASSERT_INT(pEdict->v.button, bot.b_on_ground ? c[1] : c[2]);
+   }
+   PASS();
+
    return 0;
 }
 
@@ -6752,6 +6795,24 @@ static int test_ladder_leave(void)
       setup_waypoint(0, Vector(0, 80, 0), i ? W_FL_LADDER : 0);
       bot.prev_waypoint_distance = 78.0f;
       ASSERT_INT(BotHeadTowardWaypointCalcTouching(bot), i);
+   }
+   PASS();
+
+   TEST("ladder: turning slowly at the foot and after getting off");
+   for (int i = 0; i < 6; i++)
+   {
+      // waypoint, flags, bot on ladder, height of waypoint, time from ladder, is at foot, has left
+      static const float cases[6][7] = {
+         { 0, W_FL_LADDER, 0, -17, 9, 1, 0 }, { 0, W_FL_LADDER, 0, -19, 0.5, 0, 0 }, { 0, W_FL_LADDER, 1, 0, 0.5, 0, 0 },
+         { 0, 0, 0, 0, 0.5, 0, 1 }, { 0, 0, 0, 0, 1.5, 0, 0 }, { -1, W_FL_LADDER, 0, 0, 0.5, 0, 0 } };
+
+      pEdict = setup_climbing_bot(bot, LADDER_UP);
+      setup_waypoint(0, pEdict->v.origin + Vector(0, 0, cases[i][3]), (int)cases[i][1]);
+      bot.curr_waypoint_index = (int)cases[i][0];
+      bot.b_on_ladder = (cases[i][2] != 0);
+      bot.f_end_use_ladder_time = gpGlobals->time - cases[i][4];
+      ASSERT_INT(BotIsAtLadderFoot(bot), cases[i][5] != 0);
+      ASSERT_INT(BotIsLeavingLadder(bot), cases[i][6] != 0);
    }
    PASS();
 

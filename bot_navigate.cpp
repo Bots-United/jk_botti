@@ -55,6 +55,12 @@ const int max_drop_height = 800;
 // how near duct bot has to be before ducking on ladder
 #define LADDER_DUCK_DISTANCE 48.0f
 
+// ladder waypoint this much below bot is not at the foot of ladder anymore
+#define LADDER_FOOT_DEPTH 18.0f
+
+// sine of the angle to ladder normal that still allows sliding to the center of ladder at floor
+#define LADDER_ALIGN_MAX_TURN 0.3f
+
 // diameter of circle that bot runs when turning at full speed
 #define TURN_CIRCLE_SIZE 150.0f
 
@@ -1180,10 +1186,27 @@ static qboolean BotIsSwimmingToLadder(const bot_t &pBot)
 }
 
 
+static qboolean BotIsAtLadderFoot(const bot_t &pBot)
+{
+   if (pBot.curr_waypoint_index == -1 || pBot.b_on_ladder)
+      return FALSE;
+
+   const WAYPOINT &wpt = waypoints[pBot.curr_waypoint_index];
+
+   return (wpt.flags & W_FL_LADDER) && wpt.origin.z > pBot.pEdict->v.origin.z - LADDER_FOOT_DEPTH;
+}
+
+
+static qboolean BotIsLeavingLadder(const bot_t &pBot)
+{
+   return pBot.curr_waypoint_index != -1 && pBot.f_end_use_ladder_time + 1.0f > gpGlobals->time &&
+          !(waypoints[pBot.curr_waypoint_index].flags & W_FL_LADDER);
+}
+
+
 static qboolean BotIsGettingOffLadder(const bot_t &pBot)
 {
-   return pBot.f_end_use_ladder_time + 1.0f > gpGlobals->time && !pBot.b_on_ground && !pBot.b_in_water &&
-          !(waypoints[pBot.curr_waypoint_index].flags & W_FL_LADDER);
+   return BotIsLeavingLadder(pBot) && !pBot.b_on_ground && !pBot.b_in_water;
 }
 
 
@@ -1739,7 +1762,18 @@ qboolean BotHeadTowardWaypoint( bot_t &pBot )
    // goal was just reached, get the item before going to the next waypoint
    if (pBot.pBotPickupItem != NULL && !pBot.b_in_water)
       BotTurnToItem(pBot);
-   else if (pBot.curr_waypoint_index == pBot.waypoint_goal)
+   // there might be no room for wider turn before falling back
+   else if (BotIsLeavingLadder(pBot))
+   {
+      const Vector &v_origin = pBot.pEdict->v.origin;
+      Vector v_offset = waypoints[pBot.curr_waypoint_index].origin - v_origin;
+
+      v_offset.z = 0;
+      if (v_offset.Length() > LADDER_STEP_DISTANCE)
+         v_offset = v_offset.Normalize() * LADDER_STEP_DISTANCE;
+      BotSlowDownInTurn(pBot, v_origin + v_offset);
+   }
+   else if (pBot.curr_waypoint_index == pBot.waypoint_goal || BotIsAtLadderFoot(pBot))
       BotSlowDownInTurn(pBot, waypoints[pBot.curr_waypoint_index].origin);
 
    return TRUE;
@@ -2013,6 +2047,11 @@ static void BotOnLadderAlign(bot_t &pBot, const Vector &v_normal, const Vector &
 {
    edict_t *pEdict = pBot.pEdict;
    Vector v_right = UTIL_AnglesToRight(Vector(0, pEdict->v.v_angle.y, 0));
+
+   // at floor, sliding before facing the ladder (or having back to it) can move bot off the ladder.
+   if (pBot.b_on_ground && fabs(DotProduct(v_right, v_normal)) > LADDER_ALIGN_MAX_TURN)
+      return;
+
    Vector v_side = v_center - pEdict->v.origin;
 
    v_side.z = 0;

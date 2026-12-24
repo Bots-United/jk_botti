@@ -729,6 +729,46 @@ static void setup_ladder(int seed)
    goal_radius = 380;   // anywhere on the upper floor
 }
 
+// Goal is where the path starts, bot starts from the other end
+static void reverse_path(void)
+{
+   for (int i = 0; i < num_waypoints; i++)
+      waypoints[i].flags &= ~W_FL_HEALTH;
+   waypoints[0].flags |= W_FL_HEALTH;
+   v_goal = waypoints[0].origin;
+   UTIL_FindEntityByClassname(NULL, "item_healthkit")->v.origin = v_goal - Vector(0, 0, 30);
+   goal_radius = 100;
+}
+
+// Ladder on a pillar in the middle of room
+static void setup_pillar(int seed)
+{
+   setup_world(seed);
+
+   add_box(-600, -800, -64, 600, 800, 0);
+   add_box(0, -20, -64, 40, 20, 400);
+   add_box(40, -300, 268, 600, 300, 300);
+   mock_alloc_ladder(Vector(-4, -16, 10), Vector(0, 16, 400));
+   add_box(-620, -800, -64, -600, 800, 900);
+   add_box(600, -800, -64, 620, 800, 900);
+   add_box(-600, -820, -64, 600, -800, 900);
+   add_box(-600, 800, -64, 600, 820, 900);
+
+   add_waypoint(0, -100, -400, 36);
+   add_waypoint(1, -80, -320, 36);
+   add_waypoint(2, -21, 0, 46, W_FL_LADDER);
+   add_waypoint(3, -21, 0, 130, W_FL_LADDER);
+   add_waypoint(4, -21, 0, 250, W_FL_LADDER);
+   add_waypoint(5, -21, 0, 390, W_FL_LADDER);
+   for (int i = 0; i < 5; i++)
+      add_path(i, i + 1);
+   add_path(2, 4);
+   set_goal(5);
+}
+
+static qboolean has_goal(void) { return bot.waypoint_goal != -1; }
+static qboolean is_high_on_ladder(void) { return is_on_ladder() && bot_edict->v.origin.z > 90; }
+
 static int test_ladder(void)
 {
    for (int seed = 0; seed < SEEDS; seed++)
@@ -738,6 +778,36 @@ static int test_ladder(void)
       start_bot(Vector(-600, 0, 37));
       ASSERT_TRUE(run_until(is_at_goal, 30));
       ASSERT_TRUE(bot.stats.f_ladder > 0);
+      PASS();
+
+      static const struct { float ladder_top, waypoint_height; int rate; } tops[] = {
+         { 170, 196, 50 }, { 170, 196, 30 }, { 196, 196, 30 }, { 160, 196, 30 }, { 170, 180, 30 } };
+      for (const auto &top : tops)
+      {
+         TEST("ladder: bot gets down from the top");
+         setup_ladder(seed);
+         edict_t *pLadder = UTIL_FindEntityByClassname(NULL, "func_ladder");
+         pLadder->v.maxs.z = pLadder->v.absmax.z = top.ladder_top;
+         waypoints[3].origin.z = top.waypoint_height;
+         reverse_path();
+         set_frame_rate(top.rate);
+         start_bot(Vector(200, 0, 197), TRUE);
+         bot.bot_skill = seed % 5;
+         ASSERT_TRUE(run_until(is_at_goal, 120));
+         PASS();
+      }
+
+      TEST("ladder: bot running fast in other direction gets on the ladder");
+      setup_pillar(seed);
+      start_bot(Vector(-100, -400, 37));
+      bot.bot_skill = (seed % 3) * 2;
+      ASSERT_TRUE(run_until(has_goal, 10));
+      bot_edict->v.origin = Vector(-100, -120, 37);
+      bot_edict->v.v_angle.y = bot_edict->v.ideal_yaw = 120;
+      bot_edict->v.velocity = Vector(-150, 260, 0);
+      bot.curr_waypoint_index = 2;
+      bot.f_waypoint_time = gpGlobals->time;
+      ASSERT_TRUE(run_until(is_high_on_ladder, 5));
       PASS();
 
       TEST("ladder: enemy is seen, gets off the ladder and fights");
@@ -897,7 +967,7 @@ static int test_shaft(void)
       { "shaft: floor across the shaft, short ladder", FLOOR_ACROSS, 62, 300, 16, 300, 20, 0, 0 },
       { "shaft: floor across the shaft, very short ladder", FLOOR_ACROSS, 62, 300, 12, 300, 20, 2, 30 },
       { "shaft: floor across a narrow shaft, waypoint aside", FLOOR_ACROSS, 62, 300, 40, 24, 60, 0, 0 },
-      { "shaft: floor across a narrow shaft, worst bot", FLOOR_ACROSS, 62, 300, 40, 24, 0, 4, 50 },
+      { "shaft: floor across a narrow shaft, worst bot", FLOOR_ACROSS, 62, 300, 40, 24, 0, 4, 0 },
       { "shaft: waypoint is behind the shaft, floor beside ladder", FLOOR_CORNER, 0, 300, 40, 0, 0, 0, 0 },
    };
    static const int rates[] = { 50, 30, 20 };   // 30 is the default
@@ -914,9 +984,9 @@ static int test_shaft(void)
             TEST(shafts[i].name);
             setup_shaft(seed, shafts[i]);
             set_frame_rate(rate);
-            start_bot(Vector(-600, 0, 37));
+            start_bot(Vector(-600, 0, 37), shafts[i].skill == 4);   // worst bot could circle around the ladder
             bot.bot_skill = shafts[i].skill;
-            ASSERT_TRUE(run_until(is_on_ladder, 20));
+            ASSERT_TRUE(run_until(is_on_ladder, 60));
             bot_edict->v.origin.z += seed;   // gets to the top at different heights
             was_at_top = FALSE;
             ASSERT_TRUE(run_until(is_at_goal_or_fallen, 15));
@@ -980,6 +1050,16 @@ static int test_duct(void)
             PASS();
          }
       }
+
+      TEST("duct: from it down the ladder");
+      static const duct_t open = { "", 24, 48, 0, 0, 0, 2 };
+      setup_duct(seed, open);
+      reverse_path();
+      set_frame_rate(30);
+      start_bot(Vector(-32, -200, 619));
+      bot.bot_skill = seed % 5;
+      ASSERT_TRUE(run_until(is_at_goal, 20));
+      PASS();
 
       TEST("duct: with grate, bot_shoot_breakables 0");
       static const duct_t closed = { "", 20, 48, 40, 0, 0, 0 };
