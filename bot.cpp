@@ -274,6 +274,8 @@ static void BotSpawnInit_BehaviorAndInventory( bot_t &pBot )
    pBot.f_exit_water_time = 0.0;
    pBot.f_enter_water_time = 0.0;
    pBot.f_last_water_time = 0.0;
+   pBot.f_leave_water_time = 0.0;
+   pBot.f_leave_water_retry_time = 0.0;
 
    pBot.b_spray_logo = FALSE;
 

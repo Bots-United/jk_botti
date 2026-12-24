@@ -766,10 +766,75 @@ qboolean BotIsLeavingWater(const bot_t &pBot)
 }
 
 
-// Keep track of time spent in water and head to land after swimming too long.
+// Has bot been swimming too long, or would it have to fight without ranged weapon that works in water?
+static qboolean BotNeedsToLeaveWater(bot_t &pBot)
+{
+   if (pBot.f_enter_water_time + BOT_MAX_WATER_TIME <= gpGlobals->time)
+      return TRUE;
+
+   return pBot.b_in_water && !FNullEnt(pBot.pBotEnemy) && IsAlive(pBot.pBotEnemy) && !BotWeaponCanAttack(pBot, TRUE);
+}
+
+
+static void BotStopLeavingWater(bot_t &pBot)
+{
+   if (!BotIsLeavingWater(pBot))
+      return;
+
+   pBot.waypoint_goal = -1;
+   pBot.wpt_goal_type = WPT_GOAL_NONE;
+   pBot.f_waypoint_goal_time = 0.0f;
+}
+
+
+// Way out was not found or did not work, behave normally before next try.
+static void BotDelayLeavingWater(bot_t &pBot, float delay)
+{
+   pBot.f_leave_water_time = 0.0f;
+   pBot.f_leave_water_retry_time = gpGlobals->time + delay;
+   BotStopLeavingWater(pBot);
+}
+
+
+static qboolean IsInLiquid(const Vector &v_origin)
+{
+   int contents = POINT_CONTENTS(v_origin);
+
+   return contents == CONTENTS_WATER || contents == CONTENTS_SLIME || contents == CONTENTS_LAVA;
+}
+
+
+// Is waypoint on land too high to climb to from the water, such as one on a bridge that bot fell from?
+static qboolean BotIsLandTooHigh(const bot_t &pBot, int index)
+{
+   Vector v_surface = pBot.pEdict->v.origin;
+
+   for (int i = 0; i < 128 && IsInLiquid(v_surface); i++)
+      v_surface.z += 8.0f;
+
+   // under ceiling, surface is somewhere else
+   if (POINT_CONTENTS(v_surface) != CONTENTS_EMPTY)
+      return FALSE;
+
+   return waypoints[index].origin.z > v_surface.z + MAX_CLIMB_FROM_WATER;
+}
+
+
+static int BotFindLandFrom(const bot_t &pBot, int src)
+{
+   int index = (src != -1) ? WaypointFindNearestLand(src) : -1;
+
+   return (index != -1 && index == src && BotIsLandTooHigh(pBot, index)) ? -1 : index;
+}
+
+
+// Keep track of time spent in water and head to land when bot should not stay there.
 void BotCheckWaterTime(bot_t &pBot)
 {
-   if (pBot.b_in_water)
+   // IsAlive is FALSE also for players with spawn protection
+   qboolean is_alive = pBot.pEdict->v.health >= 1 && pBot.pEdict->v.deadflag == DEAD_NO;
+
+   if (pBot.b_in_water && is_alive)
    {
       if (pBot.f_enter_water_time <= 0.0f)
          pBot.f_enter_water_time = gpGlobals->time;
@@ -777,50 +842,55 @@ void BotCheckWaterTime(bot_t &pBot)
       pBot.f_last_water_time = gpGlobals->time;
    }
    // bobbing at the surface or climbing ladder does not end the swim yet
-   else if (pBot.b_on_ground || (!pBot.b_on_ladder && pBot.f_last_water_time + 2.0f < gpGlobals->time))
+   else if (!is_alive || pBot.b_on_ground || (!pBot.b_on_ladder && pBot.f_last_water_time + 2.0f < gpGlobals->time))
       pBot.f_enter_water_time = 0.0f;
 
-   float swim_time = (pBot.f_enter_water_time > 0.0f) ? gpGlobals->time - pBot.f_enter_water_time : 0.0f;
-
-   if (swim_time >= BOT_MAX_WATER_TIME + BOT_LEAVE_WATER_TIME)
+   if (pBot.f_enter_water_time <= 0.0f)
+      pBot.f_leave_water_time = pBot.f_leave_water_retry_time = 0.0f;
+   else if (pBot.f_leave_water_time > 0.0f && pBot.f_leave_water_time + BOT_LEAVE_WATER_TIME <= gpGlobals->time)
+      BotDelayLeavingWater(pBot, BOT_MAX_WATER_TIME);
+   else if (pBot.f_leave_water_retry_time <= gpGlobals->time && !BotIsLeavingWater(pBot))
    {
-      // route did not work, behave normally for a while before next try
-      pBot.f_enter_water_time = gpGlobals->time;
-      swim_time = 0.0f;
+      if (!BotNeedsToLeaveWater(pBot))
+         pBot.f_leave_water_time = 0.0f;
+      else if (pBot.f_leave_water_time <= 0.0f)
+         pBot.f_leave_water_time = gpGlobals->time;
    }
 
-   if (swim_time < BOT_MAX_WATER_TIME)
+   if (pBot.f_leave_water_time <= 0.0f)
    {
-      if (BotIsLeavingWater(pBot))
-      {
-         pBot.waypoint_goal = -1;
-         pBot.wpt_goal_type = WPT_GOAL_NONE;
-         pBot.f_waypoint_goal_time = 0.0f;
-      }
+      BotStopLeavingWater(pBot);
       return;
    }
 
    if (BotIsLeavingWater(pBot) || num_waypoints < 1)
       return;
 
-   int src = pBot.curr_waypoint_index;
-   if (src == -1)
-      src = WaypointFindNearest(pBot.pEdict, REACHABLE_RANGE);
-
-   int index = (src != -1) ? WaypointFindNearestLand(src) : -1;
+   // current waypoint can be far away after moving in fight
+   int src = (pBot.pBotEnemy == NULL) ? pBot.curr_waypoint_index : -1;
+   int index = BotFindLandFrom(pBot, src);
    if (index == -1)
    {
-      // searching is slow, try again after a second
-      pBot.f_enter_water_time += 1.0f;
+      int nearest = WaypointFindNearest(pBot.pEdict, REACHABLE_RANGE);
+      index = (nearest != src) ? BotFindLandFrom(pBot, nearest) : -1;
+      src = nearest;
+   }
+   if (index == -1)
+   {
+      // searching is slow
+      BotDelayLeavingWater(pBot, 1.0f);
       return;
    }
 
    if (pBot.pBotEnemy != NULL)
       BotRemoveEnemy(pBot, FALSE, "leave_water");
 
+   // route to land was searched from this one
+   BotSetWaypoint(pBot, src);
    pBot.waypoint_goal = index;
    pBot.wpt_goal_type = WPT_GOAL_LEAVE_WATER;
    pBot.f_waypoint_goal_time = gpGlobals->time + 120.0f;
+   pBot.f_waypoint_time = gpGlobals->time;
    pBot.f_exit_water_time = 0.0f;
    pBot.pBotPickupItem = NULL;
    pBot.pTrackSoundEdict = NULL;
@@ -937,7 +1007,7 @@ static qboolean BotIsClimbingToLand(const bot_t &pBot)
    const WAYPOINT &waypoint = waypoints[pBot.curr_waypoint_index];
 
    return !(waypoint.flags & W_FL_LADDER) && waypoint.origin.z > pBot.pEdict->v.origin.z &&
-          POINT_CONTENTS(waypoint.origin) != CONTENTS_WATER;
+          !IsInLiquid(waypoint.origin);
 }
 
 
@@ -1191,6 +1261,10 @@ static void BotHeadTowardWaypointHandleGoalReached(bot_t &pBot)
    if (pBot.curr_waypoint_index != pBot.waypoint_goal)
       return;
 
+   // waypoint on land can be reached before bot is out of water
+   if (BotIsLeavingWater(pBot))
+      return;
+
    // if this waypoint has an item, make sure we get it
    if (waypoints[pBot.waypoint_goal].flags & (W_FL_LONGJUMP| W_FL_HEALTH | W_FL_ARMOR | W_FL_AMMO | W_FL_WEAPON))
    {
@@ -1308,6 +1382,9 @@ static qboolean BotHeadTowardWaypointFindNextRoute(bot_t &pBot, qboolean waypoin
 
       if (i != WAYPOINT_UNREACHABLE && (BotIsAvoidingLift(pBot, i) || BotIsAvoidingTeleport(pBot, i)))
       {
+         if (BotIsLeavingWater(pBot))
+            BotDelayLeavingWater(pBot, BOT_MAX_WATER_TIME);
+
          pBot.waypoint_goal = -1;
          i = WAYPOINT_UNREACHABLE;
       }
@@ -1316,13 +1393,17 @@ static qboolean BotHeadTowardWaypointFindNextRoute(bot_t &pBot, qboolean waypoin
       {
          waypoint_found = TRUE;
 
-         // save current waypoint origin before switching (for narrow path steering)
-         if (pBot.curr_waypoint_index >= 0)
-            pBot.v_prev_waypoint_origin = waypoints[pBot.curr_waypoint_index].origin;
+         // bot that stays at the goal, trying to climb out of water, does not get more time
+         if (i != pBot.curr_waypoint_index)
+         {
+            // save current waypoint origin before switching (for narrow path steering)
+            if (pBot.curr_waypoint_index >= 0)
+               pBot.v_prev_waypoint_origin = waypoints[pBot.curr_waypoint_index].origin;
 
-         pBot.curr_waypoint_index = i;
+            pBot.curr_waypoint_index = i;
 
-         pBot.f_waypoint_time = gpGlobals->time;
+            pBot.f_waypoint_time = gpGlobals->time;
+         }
       }
    }
 
@@ -1388,6 +1469,9 @@ static void BotHeadTowardWaypoint_CheckTimeout( bot_t &pBot )
       }
 
       BotGiveUpTeleport(pBot);
+
+      if (BotIsLeavingWater(pBot))
+         BotDelayLeavingWater(pBot, BOT_MAX_WATER_TIME);
 
       pBot.curr_waypoint_index = -1;  // forget about this waypoint
       pBot.waypoint_goal = -1;  // also forget about a goal
