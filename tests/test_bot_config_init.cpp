@@ -30,13 +30,13 @@
 static char tmp_logo_path[256] = "";
 static char tmp_name_path[256] = "";
 
-static void create_temp_file(const char *content, char *path_out, size_t path_size)
+static void create_temp_file(const char *content, char *path_out, size_t path_size, size_t content_size = 0)
 {
    snprintf(path_out, path_size, "/tmp/jkbotti_test_XXXXXX");
    int fd = mkstemp(path_out);
    if (fd >= 0) {
       if (content) {
-         size_t len = strlen(content);
+         size_t len = content_size ? content_size : strlen(content);
          ssize_t wr = write(fd, content, len);
          (void)wr;
       }
@@ -296,14 +296,14 @@ static int test_name_all_invalid_becomes_empty_skipped(void)
 
 static int test_name_truncation(void)
 {
-   TEST("BotNameInit: long name truncated to BOT_NAME_LEN");
+   TEST("BotNameInit: long name truncated to what bot can use");
    reset_config_state();
    create_temp_file("ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890EXTRA\n",
                     tmp_name_path, sizeof(tmp_name_path));
 
    BotNameInit();
    ASSERT_INT(number_names, 1);
-   ASSERT_INT((int)strlen(bot_names[0]), BOT_NAME_LEN);
+   ASSERT_INT((int)strlen(bot_names[0]), BOT_NAME_LEN - 1);
 
    PASS();
    return 0;
@@ -343,6 +343,49 @@ static int test_name_high_ascii_removed(void)
    return 0;
 }
 
+static int test_line_starting_with_nul(void)
+{
+   static const char content[] = "first\n\0hidden\nsecond\n";
+
+   TEST("BotLogoInit/BotNameInit: line starting with NUL is skipped");
+   reset_config_state();
+   create_temp_file(content, tmp_logo_path, sizeof(tmp_logo_path), sizeof(content) - 1);
+   BotLogoInit();
+   ASSERT_INT(num_logos, 2);
+   ASSERT_STR(bot_logos[1], "second");
+
+   create_temp_file(content, tmp_name_path, sizeof(tmp_name_path), sizeof(content) - 1);
+   BotNameInit();
+   ASSERT_INT(number_names, 2);
+   ASSERT_STR(bot_names[1], "second");
+
+   PASS();
+   return 0;
+}
+
+static int test_name_duplicates_skipped(void)
+{
+   TEST("BotNameInit: duplicate names skipped (case-insensitive and post-truncation)");
+   reset_config_state();
+   create_temp_file(
+      "Alice\n"
+      "alice\n"
+      "Bob\n"
+      "Alice\n"
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZ12345A\n"
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZ12345B\n",
+      tmp_name_path, sizeof(tmp_name_path));
+
+   BotNameInit();
+   ASSERT_INT(number_names, 3);
+   ASSERT_STR(bot_names[0], "Alice");
+   ASSERT_STR(bot_names[1], "Bob");
+   ASSERT_STR(bot_names[2], "ABCDEFGHIJKLMNOPQRSTUVWXYZ12345");
+
+   PASS();
+   return 0;
+}
+
 // ============================================================
 // main
 // ============================================================
@@ -372,6 +415,8 @@ int main(void)
    fail |= test_name_truncation();
    fail |= test_name_max_limit();
    fail |= test_name_high_ascii_removed();
+   fail |= test_name_duplicates_skipped();
+   fail |= test_line_starting_with_nul();
 
    cleanup_temp_files();
 

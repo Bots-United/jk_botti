@@ -112,7 +112,7 @@ void LoadBotChat(void)
 
       length = strlen(buffer);
 
-      if (buffer[length-1] == '\n')
+      if (length > 0 && buffer[length-1] == '\n')
       {
          buffer[length-1] = 0;  // remove '\n'
          length--;
@@ -640,10 +640,10 @@ void BotChatTalk(bot_t &pBot)
 
    if ((bot_chat_count > 0) && (pBot.f_bot_chat_time < gpGlobals->time))
    {
+      pBot.f_bot_chat_time = gpGlobals->time + 30.0;
+
       if (RANDOM_LONG2(1,100) <= pBot.chat_percent)
       {
-         pBot.f_bot_chat_time = gpGlobals->time + 30.0;
-
          int chat_index = BotChatPickRandom(bot_chat_count, recent_bot_chat);
 
          BotChatGetText(&bot_chat[chat_index], chat_text, sizeof(chat_text));

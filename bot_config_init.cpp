@@ -23,7 +23,7 @@
 #include "bot_name_sanitize.h"
 
 int number_names = 0;
-char bot_names[MAX_BOT_NAMES][BOT_NAME_LEN+1];
+char bot_names[MAX_BOT_NAMES][BOT_NAME_LEN];
 
 int num_logos = 0;
 char bot_logos[MAX_BOT_LOGOS][16];
@@ -48,7 +48,7 @@ void BotLogoInit(void)
       {
          length = strlen(logo_buffer);
 
-         if (logo_buffer[length-1] == '\n')
+         if (length > 0 && logo_buffer[length-1] == '\n')
          {
             logo_buffer[length-1] = 0;  // remove '\n'
             length--;
@@ -64,6 +64,18 @@ void BotLogoInit(void)
 
       fclose(bot_logo_fp);
    }
+}
+
+
+static qboolean BotNameAlreadyLoaded(const char *name)
+{
+   for (int i = 0; i < number_names; i++)
+   {
+      if (stricmp(bot_names[i], name) == 0)
+         return TRUE;
+   }
+
+   return FALSE;
 }
 
 
@@ -87,7 +99,7 @@ void BotNameInit( void )
       {
          length = strlen(name_buffer);
 
-         if (name_buffer[length-1] == '\n')
+         if (length > 0 && name_buffer[length-1] == '\n')
          {
             name_buffer[length-1] = 0;  // remove '\n'
             length--;
@@ -97,9 +109,15 @@ void BotNameInit( void )
 
          if (name_buffer[0] != 0)
          {
-            safe_strcopy(bot_names[number_names], sizeof(bot_names[number_names]), name_buffer);
+            char name[BOT_NAME_LEN];
+            safe_strcopy(name, sizeof(name), name_buffer);
 
-            number_names++;
+            if (!BotNameAlreadyLoaded(name))
+            {
+               safe_strcopy(bot_names[number_names], sizeof(bot_names[number_names]), name);
+
+               number_names++;
+            }
          }
       }
 

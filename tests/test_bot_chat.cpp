@@ -115,7 +115,7 @@ static void init_temp_dir(void)
    }
 }
 
-static int create_chat_file(const char *content)
+static int create_chat_file(const char *content, size_t content_size = 0)
 {
    init_temp_dir();
 
@@ -125,7 +125,7 @@ static int create_chat_file(const char *content)
 
    FILE *fp = fopen(path, "w");
    if (!fp) return -1;
-   fputs(content, fp);
+   fwrite(content, 1, content_size ? content_size : strlen(content), fp);
    fclose(fp);
 
    return chdir(test_tmpdir);
@@ -773,6 +773,18 @@ static int test_LoadBotChat(void)
    remove_chat_file();
    PASS();
 
+   TEST("line starting with NUL is skipped");
+   reset_chat_state();
+   {
+      static const char content[] = "[bot_chat]\n\0hidden\nhello\n";
+      create_chat_file(content, sizeof(content) - 1);
+   }
+   LoadBotChat();
+   ASSERT_INT(bot_chat_count, 1);
+   ASSERT_STR(bot_chat[0].text, "hello");
+   remove_chat_file();
+   PASS();
+
    TEST("lines before first section are ignored");
    reset_chat_state();
    create_chat_file(
@@ -1200,7 +1212,7 @@ static int test_BotChatTalk(void)
    ASSERT_INT(bot.b_bot_say, FALSE);
    PASS();
 
-   TEST("skip: percent=0 -> no chat and no cooldown");
+   TEST("skip: percent=0 -> no chat and still sets 30s cooldown");
    reset_chat_state();
    bot_edict = &mock_edicts[1];
    setup_bot_for_chat_test(bot, bot_edict);
@@ -1211,8 +1223,11 @@ static int test_BotChatTalk(void)
    bot_chat[0].can_modify = FALSE;
    BotChatTalk(bot);
    ASSERT_INT(bot.b_bot_say, FALSE);
-   // Cooldown should NOT be set when percent check suppresses chat
-   ASSERT_FLOAT_NEAR(bot.f_bot_chat_time, 0.0, 0.01);
+   ASSERT_FLOAT_NEAR(bot.f_bot_chat_time, gpGlobals->time + 30.0, 0.01);
+   bot.chat_percent = 100;
+   gpGlobals->time += 1.0;
+   BotChatTalk(bot);
+   ASSERT_INT(bot.b_bot_say, FALSE);
    PASS();
 
    TEST("success: sets message and 30s cooldown");
