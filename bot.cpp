@@ -2442,7 +2442,8 @@ static void BotDoStrafe(bot_t &pBot)
    {
       pBot.f_strafe_direction = 0.0;
       pBot.f_move_direction = 1.0;
-      pBot.f_move_speed = (pEdict->v.button & (IN_FORWARD | IN_JUMP)) ? 150.0f : 0.0f;
+      // speed towards the ladder would slow down jump off from it
+      pBot.f_move_speed = ((pEdict->v.button & (IN_FORWARD | IN_JUMP)) == IN_FORWARD) ? 150.0f : 0.0f;
       pBot.b_not_maxspeed = TRUE;
    }
    // combat strafe
@@ -2925,9 +2926,12 @@ static void BotThinkAdjustSpeedForWaypoint(bot_t &pBot)
 
                pBot.ladder_dir = LADDER_DOWN;
             }
-            else  // bot must be in mid-air, go BACKWARDS to touch ladder...
+            else  // bot must be in mid-air, go back to touch ladder without turning first...
             {
-               pBot.f_move_speed = -pBot.f_max_speed;
+               Vector v_offset = waypoints[pBot.curr_waypoint_index].origin - pEdict->v.origin;
+
+               if (DotProduct(v_offset, UTIL_AnglesToForward(Vector(0, pEdict->v.v_angle.y, 0))) <= 0.0f || !BotIsAboveLadder(pBot))
+                  pBot.f_move_speed = -pBot.f_max_speed;
             }
          }
          else

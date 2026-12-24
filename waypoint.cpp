@@ -2019,7 +2019,7 @@ void WaypointAddLift(edict_t * pent, const Vector &start, const Vector &end)
 }
 
 
-static int WaypointFindNearestWithout(int skip_flags, const Vector &v_origin, const Vector &v_offset, edict_t *pEntity, float range, qboolean b_traceline)
+static int WaypointFindNearestWithout(int skip_flags, float max_height, const Vector &v_origin, const Vector &v_offset, edict_t *pEntity, float range, qboolean b_traceline)
 {
    int index, min_index;
    float distance;
@@ -2036,7 +2036,7 @@ static int WaypointFindNearestWithout(int skip_flags, const Vector &v_origin, co
 
    for (index=0; index < num_waypoints; index++)
    {
-      if (waypoints[index].flags & skip_flags)
+      if ((waypoints[index].flags & skip_flags) || waypoints[index].origin.z - v_origin.z > max_height)
          continue;
 
       distance = (waypoints[index].origin - v_origin).Length();
@@ -2064,7 +2064,14 @@ static int WaypointFindNearestWithout(int skip_flags, const Vector &v_origin, co
 // find the nearest waypoint to the source postition and return the index, bot cannot stay at teleport
 int WaypointFindNearest(const Vector &v_origin, const Vector &v_offset, edict_t *pEntity, float range, qboolean b_traceline)
 {
-   return WaypointFindNearestWithout(W_FL_DELETED | W_FL_AIMING | W_FL_TELEPORT, v_origin, v_offset, pEntity, range, b_traceline);
+   return WaypointFindNearestWithout(W_FL_DELETED | W_FL_AIMING | W_FL_TELEPORT, range, v_origin, v_offset, pEntity, range, b_traceline);
+}
+
+
+// Nearest visible waypoint that bot gets to without climbing a ladder
+int WaypointFindNearestOffLadder(edict_t *pEntity, float range)
+{
+   return WaypointFindNearestWithout(W_FL_DELETED | W_FL_AIMING | W_FL_TELEPORT | W_FL_LADDER, SAME_FLOOR_HEIGHT, pEntity->v.origin, pEntity->v.view_ofs, pEntity, range, FALSE);
 }
 
 
@@ -3615,7 +3622,7 @@ void WaypointPrintInfo(edict_t *pEntity)
    int flags;
 
    // find the nearest waypoint...
-   index = WaypointFindNearestWithout(W_FL_DELETED | W_FL_AIMING, pEntity->v.origin, pEntity->v.view_ofs, pEntity, 50.0f, FALSE);
+   index = WaypointFindNearestWithout(W_FL_DELETED | W_FL_AIMING, 50.0f, pEntity->v.origin, pEntity->v.view_ofs, pEntity, 50.0f, FALSE);
 
    if (index == -1)
       return;

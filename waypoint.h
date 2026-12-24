@@ -75,6 +75,9 @@ typedef struct {
 #define WAYPOINT_UNREACHABLE  (USHRT_MAX)
 #define WAYPOINT_MAX_DISTANCE (USHRT_MAX-1)
 
+// waypoint at most this much higher or lower is on the same floor
+#define SAME_FLOOR_HEIGHT 48.0f
+
 #define MAX_PATH_INDEX (MAX_WAYPOINTS)
 
 // define the structure for waypoint paths (paths are connections between
@@ -92,6 +95,7 @@ typedef struct path {
 void WaypointInit(void);
 int  WaypointFindPath(int &path_index, int waypoint_index);
 int  WaypointFindNearest(const Vector &v_origin, const Vector &v_offset, edict_t *pEntity, float range, qboolean b_traceline);
+int  WaypointFindNearestOffLadder(edict_t *pEntity, float range);
 int  WaypointFindNearestGoal(edict_t *pEntity, int src, int flags, int itemflags, int exclude[], float range, const Vector *pv_src);
 int  WaypointFindRandomGoal(int *out_indexes, int max_indexes, edict_t *pEntity, int flags, int itemflags, int exclude[]);
 void WaypointAddLift(edict_t * pent, const Vector &start, const Vector &end);

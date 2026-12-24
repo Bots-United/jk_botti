@@ -176,6 +176,8 @@ void BotOnLadder(bot_t &pBot, float moved_distance) { (void)pBot; (void)moved_di
 void BotOffLadder(bot_t &pBot) { (void)pBot; mock_BotOffLadder_count++; }
 void BotJumpOffLadder(bot_t &pBot) { pBot.pEdict->v.button |= IN_JUMP; pBot.f_ladder_jump_time = gpGlobals->time; }
 static int mock_BotWaitForLadder_ret = FALSE;
+static qboolean mock_BotIsAboveLadder_ret = FALSE;
+qboolean BotIsAboveLadder(const bot_t &pBot) { (void)pBot; return mock_BotIsAboveLadder_ret; }
 qboolean BotWaitForLadder(bot_t &pBot) { (void)pBot; return mock_BotWaitForLadder_ret; }
 static int mock_underwater_buttons = 0;
 void BotUnderWater(bot_t &pBot) { pBot.pEdict->v.button |= mock_underwater_buttons; }
@@ -2133,6 +2135,27 @@ static int test_BotFindItem_keeps_turning(void)
    }
    PASS();
 
+   TEST("BotThinkAdjustSpeedForWaypoint: ladder below bot in air");
+   bot.pBotPickupItem = NULL;
+   bot.b_on_ground = FALSE;
+   for (int i = 0; i < 4; i++)
+   {
+      const qboolean forward = (i == 1);
+
+      mock_BotIsAboveLadder_ret = i & 1;
+      waypoints[0].origin = e->v.origin + Vector(20, 0, 0);
+      e->v.v_angle = Vector(0, (i & 2) ? 180 : 0, 0);
+      bot.waypoint_top_of_ladder = TRUE;
+      bot.f_move_speed = bot.f_max_speed;
+      BotThinkAdjustSpeedForWaypoint(bot);
+      ASSERT_FLOAT(bot.f_move_speed, forward ? bot.f_max_speed : -bot.f_max_speed);
+   }
+   mock_BotIsAboveLadder_ret = FALSE;
+   e->v.v_angle = Vector(0, 0, 0);
+   waypoints[0].origin = e->v.origin;
+   bot.b_on_ground = TRUE;
+   PASS();
+
    TEST("BotThinkAdjustSpeedForWaypoint: bot waiting at ladder keeps its speed");
    bot.pBotPickupItem = NULL;
    bot.f_move_speed = 0;
@@ -2634,6 +2657,11 @@ static int test_BotDoStrafe_ladder_no_waypoint(void)
    ASSERT_FLOAT(bot.f_strafe_direction, 0.0f);
    ASSERT_FLOAT(bot.f_move_direction, 1.0f);
    ASSERT_FLOAT(bot.f_move_speed, 150.0f);
+
+   // jumping off, bot can be facing the ladder
+   e->v.button = IN_FORWARD | IN_JUMP;
+   BotDoStrafe(bot);
+   ASSERT_FLOAT(bot.f_move_speed, 0.0f);
 
    PASS();
    return 0;

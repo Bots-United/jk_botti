@@ -962,10 +962,16 @@ static qboolean IsBreakableTarget(edict_t *pEntity)
    return !FNullEnt(pEntity) && UTIL_LookupBreakable(pEntity) != NULL && CanBreakableBeShot(pEntity);
 }
 
+// Can bots break this to get through? Does not change when bot reloads or looks elsewhere.
+qboolean BotCanShootBreakable(edict_t *pEntity)
+{
+   return bot_shoot_breakables != 0 && !b_botdontshoot && IsBreakableTarget(pEntity);
+}
+
 // Does bot shoot this breakable when it blocks the path?
 qboolean BotShootsBreakable(bot_t &pBot, edict_t *pEntity)
 {
-   return bot_shoot_breakables != 0 && !b_botdontshoot && IsBreakableTarget(pEntity) &&
+   return BotCanShootBreakable(pEntity) &&
           !BotIsLeavingWater(pBot) && BotLooksForEnemies(pBot) && BotWeaponCanAttack(pBot, FALSE);
 }
 

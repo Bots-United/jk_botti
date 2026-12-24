@@ -65,6 +65,7 @@ static int mock_WaypointFindPath_call = 0;
 static edict_t *mock_WaypointFindItem_result = NULL;
 static qboolean mock_BotIsIgnoringItem_result = FALSE;
 static edict_t *mock_breakable = NULL;
+qboolean BotCanShootBreakable(edict_t *pEntity) { return pEntity != NULL && pEntity == mock_breakable; }
 qboolean BotShootsBreakable(bot_t &, edict_t *pEntity) { return pEntity != NULL && pEntity == mock_breakable; }
 qboolean BotIsIgnoringItem(const bot_t &pBot, const edict_t *pItem) { (void)pBot; (void)pItem; return mock_BotIsIgnoringItem_result; }
 static int mock_WaypointFindNearestGoal_result = -1;
@@ -77,6 +78,13 @@ int WaypointFindNearest(const Vector &v_origin, const Vector &v_offset,
 {
    (void)v_origin; (void)v_offset; (void)pEntity; (void)range; (void)b_traceline;
    return mock_WaypointFindNearest_result;
+}
+
+static int mock_WaypointFindNearestOffLadder_result = -1;
+int WaypointFindNearestOffLadder(edict_t *pEntity, float range)
+{
+   (void)pEntity; (void)range;
+   return mock_WaypointFindNearestOffLadder_result;
 }
 
 int WaypointFindReachable(edict_t *pEntity, float range)
@@ -4885,6 +4893,7 @@ static int test_head_toward_visibility_after_ladder(void)
 
    // Recently came off a ladder
    bot.f_end_use_ladder_time = gpGlobals->time; // within +2.0 of current time
+   waypoints[0].flags = W_FL_LADDER;
 
    // Visibility trace blocks → triggers the ladder/water branch → WaypointFindNearest
    mock_trace_hull_fn = [](const float *v1, const float *v2,
@@ -4947,6 +4956,89 @@ static int test_head_toward_visibility_hatch(void)
       ASSERT_INT(bot.curr_waypoint_index, (i == 0) ? 0 : 1);
       PASS();
    }
+   return 0;
+}
+
+static int test_head_toward_visibility_ladder(void)
+{
+   enum { WALL, SHOT_BREAKABLE };
+   static const struct { const char *name; qboolean on_ladder, on_ground, in_water; int hit, flags, off_ladder, expect; float height; } cases[] = {
+      { "hidden: kept on ladder", TRUE, FALSE, FALSE, WALL, 0, 2, 0 },
+      { "hidden: kept on ladder when it is higher", TRUE, FALSE, FALSE, WALL, 0, 2, 0, 200 },
+      { "hidden: kept at the foot of ladder", TRUE, TRUE, FALSE, WALL, 0, 2, 0 },
+      { "hidden: kept in air after getting off ladder", FALSE, FALSE, FALSE, WALL, 0, 2, 0 },
+      { "hidden: kept in air when it is lower", FALSE, FALSE, FALSE, WALL, 0, 2, 0, -200 },
+      { "hidden: bot in air fell off below it", FALSE, FALSE, FALSE, WALL, 0, 2, 1, 49 },
+      { "hidden: next one is not on ladder that bot got off", FALSE, TRUE, FALSE, WALL, 0, 2, 2 },
+      { "hidden: bot fell off above the floor where it is going", FALSE, TRUE, FALSE, WALL, 0, 2, 1, -49 },
+      { "hidden: bot fell off below the floor where it is going", FALSE, TRUE, FALSE, WALL, 0, 2, 1, 49 },
+      { "hidden: waypoint is a bit lower", FALSE, TRUE, FALSE, WALL, 0, 2, 2, -47 },
+      { "hidden: only waypoints of ladder are near", FALSE, TRUE, FALSE, WALL, 0, -1, 1 },
+      { "hidden: bot goes back to ladder", FALSE, TRUE, FALSE, WALL, W_FL_LADDER, 2, 1 },
+      { "hidden: ladder in water", FALSE, FALSE, TRUE, WALL, 0, 2, 1 },
+      { "hidden: ladder waypoint is not kept", TRUE, FALSE, FALSE, WALL, W_FL_LADDER, 2, 1 },
+      { "hidden: behind breakable that bots shoot", TRUE, FALSE, FALSE, SHOT_BREAKABLE, 0, 2, 1 },
+   };
+   static edict_t *pHit;
+
+   for (const auto &c : cases)
+   {
+      TEST(c.name);
+      mock_reset();
+      reset_navigate_mocks();
+
+      edict_t *pEdict = mock_alloc_edict();
+      bot_t bot;
+      setup_bot_for_test(bot, pEdict);
+
+      pHit = mock_alloc_edict();
+      mock_breakable = (c.hit == SHOT_BREAKABLE) ? pHit : NULL;
+
+      setup_waypoint(0, Vector(100, 0, c.height), c.flags);
+      setup_waypoint(1, Vector(0, 0, 0), W_FL_LADDER);
+      setup_waypoint(2, Vector(0, 100, 0));
+      bot.curr_waypoint_index = 0;
+      bot.f_waypoint_time = gpGlobals->time;
+      bot.f_exit_water_time = 0;
+      bot.f_end_use_ladder_time = gpGlobals->time - 0.1f;
+      bot.b_on_ladder = c.on_ladder;
+      bot.b_on_ground = c.on_ground;
+      bot.b_in_water = c.in_water;
+      mock_trace_hull_fn = [](const float *v1, const float *v2,
+                              int fNoMonsters, int hullNumber,
+                              edict_t *pentToSkip, TraceResult *ptr) {
+         (void)v1; (void)v2; (void)fNoMonsters; (void)hullNumber; (void)pentToSkip;
+         ptr->flFraction = 0.5f;
+         ptr->pHit = pHit;
+      };
+      mock_WaypointFindNearest_result = 1;
+      mock_WaypointFindNearestOffLadder_result = c.off_ladder;
+
+      ASSERT_TRUE(BotHeadTowardWaypointCheckVisibility(bot));
+      ASSERT_INT(bot.curr_waypoint_index, c.expect);
+      mock_WaypointFindNearestOffLadder_result = -1;
+      PASS();
+   }
+
+   TEST("ladder: turning after getting off does not pass waypoint");
+   for (int i = 0; i < 2; i++)
+   {
+      mock_reset();
+      reset_navigate_mocks();
+
+      edict_t *pEdict = mock_alloc_edict();
+      bot_t bot;
+      setup_bot_for_test(bot, pEdict);
+      setup_waypoint(0, Vector(80, 0, 0));
+      bot.curr_waypoint_index = bot.prev_distance_waypoint = 0;
+      bot.waypoint_goal = 1;
+      bot.prev_waypoint_distance = 79;
+      bot.b_on_ground = TRUE;
+      bot.f_exit_water_time = 0;
+      bot.f_end_use_ladder_time = gpGlobals->time - (i ? 1.5f : 0.5f);
+      ASSERT_INT(BotHeadTowardWaypointCalcTouching(bot), i);
+   }
+   PASS();
    return 0;
 }
 
@@ -6372,6 +6464,86 @@ static int test_ladder_surface(void)
    ASSERT_INT(pEdict->v.button, IN_FORWARD);
    PASS();
 
+   TEST("ladder: bot on the upper floor climbs over the end of ladder");
+   static const struct { float top, ceiling, wall; qboolean floor, floor_beyond, over, ducking; } tops[] = {
+      { 0, 200, 0, TRUE, FALSE, TRUE },
+      { 10, 200, 0, TRUE, FALSE, TRUE },
+      { 11, 200, 0, TRUE, FALSE, FALSE },    // too high
+      { 0, 60, 0, TRUE, FALSE, FALSE },
+      { 0, 200, 22, TRUE, FALSE, FALSE },
+      { 0, 200, 0, FALSE, FALSE, FALSE },
+      { 0, 200, 0, TRUE, TRUE, FALSE },
+      { 20, 200, 0, TRUE, FALSE, TRUE, TRUE },
+   };
+   for (const auto &c : tops)
+   {
+      pEdict = setup_climbing_bot(bot, LADDER_DOWN);
+      box_world_reset();
+      mock_trace_hull_fn = box_world_trace;
+      climbed_ladder->v.absmax.z = climbed_ladder->v.maxs.z = c.top;
+      bot.b_on_ground = c.floor;
+      pEdict->v.flags = c.ducking ? FL_DUCKING : 0;
+      if (c.floor)
+         add_box(-500, -200, -100, 14, 200, -36);
+      if (c.floor_beyond)
+         add_box(14, -200, -100, 500, 200, -36);
+      if (c.wall > 0)
+         add_box(c.wall, -200, -500, c.wall + 4, 200, 500);
+      add_box(-500, -200, c.ceiling, 500, 200, 500);
+      BotOnLadder(bot, 10.0f);
+      ASSERT_FLOAT_NEAR(fabs(pEdict->v.ideal_yaw), c.over ? 0.0f : 180.0f, 0.01f);
+      ASSERT_FLOAT(pEdict->v.v_angle.x, c.over ? -60.0f : 60.0f);
+      ASSERT_INT(pEdict->v.button & IN_FORWARD, IN_FORWARD);
+   }
+   PASS();
+
+   TEST("ladder: way to target behind the wall starts from the foot");
+   static const struct { float height, target_x, front; int flags; qboolean on_ground, breakable; float climb, yaw, above; } arounds[] = {
+      { 30, 120, 0, 0, FALSE, FALSE, -30, 180 },   // going down
+      { 4, 120, 0, 0, FALSE, FALSE, 0, 180 },   // at the foot
+      { 0, 120, 0, 0, TRUE, FALSE, 0, 180 },   // standing
+      { 0, -120, 0, 0, TRUE, FALSE, 0, 180 },   // standing, target is not behind the wall
+      { 4, 120, 0, W_FL_CROUCH, FALSE, FALSE, 0, 0 },   // duct
+      { 4, 120, 0, 0, FALSE, TRUE, 0, 0 },   // breakable
+      { 4, 120, -40, 0, FALSE, FALSE, 0, 0 },   // no room in front
+      { 400, 120, 0, 0, FALSE, FALSE, 0, 0 },   // no floor
+      { 90, 120, 0, 0, FALSE, FALSE, 0, 0, 90 },   // target is not on the floor at the foot
+      { 30, 120, 0, 0, FALSE, FALSE, -30, 180, 10 },   // target is a bit higher than the floor
+   };
+   for (const auto &c : arounds)
+   {
+      pEdict = setup_climbing_bot(bot, LADDER_DOWN);
+      box_world_reset();
+      mock_trace_hull_fn = box_world_trace;
+      climbed_ladder->v.absmin.z = climbed_ladder->v.mins.z = -30 - ((c.height < 100) ? c.height : 0);
+      bot.b_on_ground = c.on_ground;
+      add_box(-500, -200, -100 - c.height, 500, 200, -36 - c.height);
+      add_box(18, -200, -500, 40, 200, 500);
+      if (c.breakable)
+         mock_breakable = box_edicts[num_boxes - 1] = mock_alloc_edict();
+      if (c.front < 0)
+         add_box(-500, -200, -500, c.front, 200, 500);
+      setup_waypoint(0, Vector(c.target_x, 0, (c.height < 100) ? c.above - c.height : 0), c.flags);
+
+      const ladder_exit_t way_off = BotOnLadderFindExit(bot, climbed_ladder, Vector(-1, 0, 0), waypoints[0].origin);
+      ASSERT_FLOAT_NEAR(way_off.climb, c.climb, 0.1f);
+      ASSERT_FLOAT_NEAR(fabs(UTIL_VecToAngles(way_off.v_dir).y), c.yaw, 0.1f);
+   }
+   PASS();
+
+   TEST("ladder: bot is above ladder of the waypoint");
+   pEdict = setup_climbing_bot(bot, LADDER_DOWN);
+   setup_waypoint(0, Vector(0, 0, 480), W_FL_LADDER);
+   pEdict->v.mins = Vector(-16, -16, -36);
+   pEdict->v.origin = Vector(0, 0, 537);
+   ASSERT_TRUE(BotIsAboveLadder(bot));
+   pEdict->v.origin.z = 535;
+   ASSERT_FALSE(BotIsAboveLadder(bot));
+   pEdict->v.origin.z = 537;
+   waypoints[0].origin.x = 100;
+   ASSERT_FALSE(BotIsAboveLadder(bot));
+   PASS();
+
    TEST("ladder: ladders that bot does not touch are ignored");
    {
       static const float offsets[6][3] = { {100,0,0}, {-100,0,0}, {0,100,0}, {0,-100,0}, {0,0,1100}, {0,0,-1100} };
@@ -7550,6 +7722,7 @@ int main(void)
    failures += test_head_toward_longjump_to_waypoint();
    failures += test_head_toward_visibility_recheck();
    failures += test_head_toward_visibility_hatch();
+   failures += test_head_toward_visibility_ladder();
    failures += test_head_toward_visibility_recheck_fails();
    failures += test_head_toward_crouch_min_distance();
    failures += test_head_toward_lift_start_min_distance();
