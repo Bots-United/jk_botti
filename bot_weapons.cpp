@@ -539,6 +539,10 @@ qboolean IsValidSecondaryAttack(bot_t &pBot, const bot_weapon_select_t &select, 
    qboolean secondary_valid = FALSE;
    qboolean secondary_in_range;
 
+   // no secondary attack, iAmmo2 is -1 for these too
+   if (select.secondary_skill_level == NOSKILL)
+      return(FALSE);
+
    // target is close enough
    secondary_in_range = (always_in_range) || (distance >= select.secondary_min_distance && distance <= select.secondary_max_distance);
 
