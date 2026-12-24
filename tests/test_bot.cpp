@@ -175,6 +175,8 @@ static int mock_BotOffLadder_count = 0;
 void BotOnLadder(bot_t &pBot, float moved_distance) { (void)pBot; (void)moved_distance; mock_BotOnLadder_count++; }
 void BotOffLadder(bot_t &pBot) { (void)pBot; mock_BotOffLadder_count++; }
 void BotJumpOffLadder(bot_t &pBot) { pBot.pEdict->v.button |= IN_JUMP; pBot.f_ladder_jump_time = gpGlobals->time; }
+static int mock_BotWaitForLadder_ret = FALSE;
+qboolean BotWaitForLadder(bot_t &pBot) { (void)pBot; return mock_BotWaitForLadder_ret; }
 static int mock_underwater_buttons = 0;
 void BotUnderWater(bot_t &pBot) { pBot.pEdict->v.button |= mock_underwater_buttons; }
 static qboolean mock_BotIsLeavingWater_ret = FALSE;
@@ -693,6 +695,8 @@ static int test_BotSpawnInit_resets_fields(void)
    ASSERT_INT(bot.stats.jumps, 7);
    ASSERT_PTR_NULL(bot.pLiftControl);
    ASSERT_FLOAT(bot.f_tripmine_deploy_end, 0.0f);
+   ASSERT_FLOAT(bot.f_ladder_wait_start, -1.0f);
+   ASSERT_FLOAT(bot.f_ladder_wait_time, -1.0f);         // no waiting right after map start
    ASSERT_FLOAT(bot.f_frame_accumulator, 1.0f / 30.0f);
    ASSERT_PTR_NULL(bot.pBotEnemy);
    ASSERT_FLOAT(bot.f_pause_time, 0.0f);
@@ -2127,6 +2131,15 @@ static int test_BotFindItem_keeps_turning(void)
       BotThinkAdjustSpeedForWaypoint(bot);
       ASSERT_FLOAT(bot.f_move_speed, i ? 200.0f : 20.0f);
    }
+   PASS();
+
+   TEST("BotThinkAdjustSpeedForWaypoint: bot waiting at ladder keeps its speed");
+   bot.pBotPickupItem = NULL;
+   bot.f_move_speed = 0;
+   mock_BotWaitForLadder_ret = TRUE;
+   BotThinkAdjustSpeedForWaypoint(bot);
+   mock_BotWaitForLadder_ret = FALSE;
+   ASSERT_FLOAT(bot.f_move_speed, 0);
    waypoints[0].flags = 0;
    PASS();
 

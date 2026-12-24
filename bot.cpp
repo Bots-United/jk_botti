@@ -254,6 +254,8 @@ static void BotSpawnInit_BehaviorAndInventory( bot_t &pBot )
 
    pBot.ladder_dir = LADDER_UNKNOWN;
    pBot.f_ladder_blocked_time = 0.0;
+   pBot.f_ladder_wait_start = -1.0;
+   pBot.f_ladder_wait_time = -1.0;
    pBot.f_ladder_progress_time = 0.0;
    pBot.f_ladder_progress_height = 0.0;
    pBot.f_end_use_ladder_time = 0.0;
@@ -2902,7 +2904,7 @@ static void BotThinkAdjustSpeedForWaypoint(bot_t &pBot)
       }
 
       // check if the next waypoint is a ladder waypoint... (item is taken first)
-      if ((waypoints[pBot.curr_waypoint_index].flags & W_FL_LADDER) && pBot.pBotPickupItem == NULL)
+      if ((waypoints[pBot.curr_waypoint_index].flags & W_FL_LADDER) && pBot.pBotPickupItem == NULL && !BotWaitForLadder(pBot))
       {
          // check if the waypoint is at the top of a ladder AND
          // the bot isn't currenly on a ladder...
