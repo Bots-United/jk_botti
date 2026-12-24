@@ -968,6 +968,7 @@ static int test_shared_ladder(void)
       {
          TEST(names[i]);
          setup_ladder(seed);
+         set_frame_rate(50);   // the best bot gets pushed back from the top of ladder at lower rates (issue #177)
          start_bot(Vector(-250 - 10 * (seed % 10), 0, 37));
          start_second_bot(Vector(200, 0, 197));
          b_botdontshoot = TRUE;
@@ -1363,8 +1364,7 @@ static int test_death_in_camp(void)
 }
 
 // ============================================================
-// Default settings, with random strafing, jumping and pauses. Ledge is not used, as part of its waypoints
-// have no floor and bot can select one of those as a random goal.
+// Default settings, with random strafing, jumping and pauses
 // ============================================================
 
 static int test_random_moves(void)
@@ -1374,22 +1374,31 @@ static int test_random_moves(void)
       const char *name;
       void (*setup)(int seed);
       Vector v_spawn;
+      float seconds;   // at least 1.5 times of what the slowest one needs
+      int jumps;
    } maps[] = {
-      { "random moves: gap", setup_gap, Vector(-500, 0, 40) },
-      { "random moves: teleport", setup_teleport_rooms, Vector(0, 0, 37) },
-      { "random moves: lift", setup_lift, Vector(700, 0, 37) },
-      { "random moves: ladder", setup_ladder, Vector(-600, 0, 37) },
+      { "random moves: gap", setup_gap, Vector(-500, 0, 40), 18, 1 },
+      { "random moves: ledge", setup_ledge, Vector(-500, 0, 37), 24, 1 },
+      { "random moves: teleport", setup_teleport_rooms, Vector(0, 0, 37), 24, 0 },
+      { "random moves: lift", setup_lift, Vector(700, 0, 37), 30, 0 },
+      { "random moves: ladder", setup_ladder, Vector(-600, 0, 37), 22, 0 },
    };
+   static const struct { int skill; float fps; } bots_like[] = { { 0, 30 }, { 2, 30 }, { 4, 30 }, { 0, 20 } };
 
    for (int seed = 0; seed < SEEDS; seed++)
-      for (unsigned int i = 0; i < sizeof(maps) / sizeof(maps[0]); i++)
-      {
-         TEST(maps[i].name);
-         maps[i].setup(seed);
-         start_bot(maps[i].v_spawn, TRUE);
-         ASSERT_TRUE(run_until(is_at_goal, 300));
-         PASS();
-      }
+      for (const auto &map : maps)
+         for (const auto &like : bots_like)
+         {
+            TEST(map.name);
+            map.setup(seed);
+            set_frame_rate(like.fps);
+            start_bot(map.v_spawn, TRUE);
+            bot.bot_skill = like.skill;
+            ASSERT_TRUE(run_until(is_at_goal, map.seconds));
+            ASSERT_INT(sim_player(bot_edict).spawns, 1);
+            ASSERT_INT(bot.stats.jumps, map.jumps);
+            PASS();
+         }
    return 0;
 }
 

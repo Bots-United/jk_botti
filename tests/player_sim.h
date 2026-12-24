@@ -49,7 +49,7 @@ static sim_player_t sim_players[SIM_MAX_PLAYERS + 1];
 static sim_lift_t sim_lift;
 static unsigned int sim_weapons;   // given on spawn
 static qboolean sim_longjump;      // given on spawn
-static float sim_frame_time = 0.02f;
+static float sim_frame_time = 1.0f / 30.0f;   // default of botthinkfps
 
 static string_t sim_string(const char *text) { return (string_t)(long)text; }
 static sim_player_t &sim_player(const edict_t *e) { return sim_players[e - &mock_edicts[0]]; }
@@ -801,7 +801,7 @@ static void sim_reset(void)
    memset(&sim_lift, 0, sizeof(sim_lift));
    sim_weapons = (1u << VALVE_WEAPON_CROWBAR) | (1u << VALVE_WEAPON_MP5);
    sim_longjump = FALSE;
-   sim_frame_time = 0.02f;
+   sim_frame_time = 1.0f / 30.0f;
 
    for (int i = 1; i <= SIM_MAX_PLAYERS; i++)
    {
