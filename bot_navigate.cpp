@@ -989,7 +989,7 @@ static void BotHeadTowardWaypointTryLongjump(bot_t &pBot)
    edict_t *pEdict = pBot.pEdict;
    TraceResult tr;
 
-   if(!pBot.b_longjump || !skill_settings[pBot.bot_skill].can_longjump)
+   if (BotIsGoingToJumpLaunch(pBot) || !BotWantsRouteLongjump(pBot))
       return;
 
    Vector vecToWpt = waypoints[pBot.curr_waypoint_index].origin - pEdict->v.origin;
@@ -1104,6 +1104,27 @@ static void BotSlowDownInTurn(bot_t &pBot, const Vector &v_target)
       return;
 
    pBot.f_move_speed = fminf(fmaxf(pBot.f_max_speed * distance / circle_size, 50.0f), pBot.f_max_speed);
+   pBot.b_not_maxspeed = TRUE;
+}
+
+
+// Way to lift is often narrower than the turning circle, turn there before running.
+static void BotSlowDownBeforeLift(bot_t &pBot)
+{
+   edict_t *pEdict = pBot.pEdict;
+
+   if (!pBot.b_on_ground || pBot.b_on_ladder || pBot.jump_state != JUMP_NONE)
+      return;
+
+   Vector v_offset = (waypoints[pBot.curr_waypoint_index].origin - pEdict->v.origin).Make2D();
+   float distance = v_offset.Length();
+   float ahead = DotProduct(v_offset, UTIL_AnglesToForward(Vector(0, pEdict->v.v_angle.y, 0)));
+
+   // facing it, within 14 degrees?
+   if (distance <= 40.0f || ahead >= 0.97f * distance)
+      return;
+
+   pBot.f_move_speed = fminf(pBot.f_move_speed, 80.0f);
    pBot.b_not_maxspeed = TRUE;
 }
 
@@ -1791,6 +1812,8 @@ qboolean BotHeadTowardWaypoint( bot_t &pBot )
          v_offset = v_offset.Normalize() * LADDER_STEP_DISTANCE;
       BotSlowDownInTurn(pBot, v_origin + v_offset);
    }
+   else if (waypoints[pBot.curr_waypoint_index].flags & W_FL_LIFT_START)
+      BotSlowDownBeforeLift(pBot);
    else if (pBot.curr_waypoint_index == pBot.waypoint_goal || BotIsAtLadderFoot(pBot))
       BotSlowDownInTurn(pBot, waypoints[pBot.curr_waypoint_index].origin);
 

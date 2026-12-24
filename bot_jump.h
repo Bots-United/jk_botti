@@ -29,12 +29,20 @@ float JumpFlightTime(float up_speed, float height);
 qboolean JumpFindLanding(const Vector &v_start, const Vector &v_velocity, edict_t *pSkip, Vector &v_land);
 qboolean JumpFlightIsClear(const Vector &v_start, const Vector &v_velocity, float time, IGNORE_MONSTERS igmon, edict_t *pSkip);
 
+qboolean BotWantsRouteLongjump(bot_t &pBot);
 int BotJumpSelectRoute(bot_t &pBot, int next_waypoint);
 qboolean BotFollowJumpLink(bot_t &pBot, qboolean did_shoot);
 void BotStopJump(bot_t &pBot);
 void BotInterruptJump(bot_t &pBot);
 
 qboolean BotCombatJump(bot_t &pBot);
+
+// Bot has to get there on the ground and be able to stop at the edge.
+inline qboolean BotIsGoingToJumpLaunch(const bot_t &pBot)
+{
+   return pBot.pBotEnemy == NULL && pBot.waypoint_goal == pBot.jump_goal &&
+          pBot.curr_waypoint_index != -1 && pBot.curr_waypoint_index == pBot.jump_launch_waypoint;
+}
 
 // Bot looks to the direction of the jump and not at enemy.
 inline qboolean BotIsTurningForCombatJump(const bot_t &pBot)

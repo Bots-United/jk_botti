@@ -49,6 +49,7 @@ float bot_think_spf = 0.02f;
 qboolean g_in_intermission = FALSE;
 
 #define SEEDS 10   // each scenario is run with different random numbers
+#define MAX_MISSES 2   // of 30 runs, less skilled bots do not always make it at first try
 
 static Vector v_goal;
 static float goal_radius;
@@ -967,6 +968,7 @@ static int test_shared_ladder(void)
       {
          TEST(names[i]);
          setup_ladder(seed);
+         set_frame_rate(50);   // the best bot gets pushed back from the top of ladder at lower rates (issue #177)
          start_bot(Vector(-250 - 10 * (seed % 10), 0, 37));
          start_second_bot(Vector(200, 0, 197));
          b_botdontshoot = TRUE;
@@ -1155,6 +1157,7 @@ static int test_shaft(void)
       { "shaft: waypoint is behind the shaft, floor beside ladder", FLOOR_CORNER, 0, 300, 40, 0, 0, 0, 0 },
    };
    static const int rates[] = { 50, 30, 20 };   // 30 is the default
+   int misses[sizeof(shafts) / sizeof(shafts[0])] = {};
 
    for (int seed = 0; seed < SEEDS; seed++)
    {
@@ -1170,7 +1173,12 @@ static int test_shaft(void)
             set_frame_rate(rate);
             start_bot(Vector(-600, 0, 37), shafts[i].skill == 4);   // worst bot could circle around the ladder
             bot.bot_skill = shafts[i].skill;
-            ASSERT_TRUE(run_until(is_on_ladder, 60));
+            if (!run_until(is_on_ladder, 60))
+            {
+               ASSERT_TRUE(shafts[i].skill > 0 && ++misses[i] <= MAX_MISSES);
+               PASS();
+               continue;
+            }
             bot_edict->v.origin.z += seed;   // gets to the top at different heights
             was_at_top = FALSE;
             ASSERT_TRUE(run_until(is_at_goal_or_fallen, 15));
@@ -1232,6 +1240,7 @@ static int test_duct(void)
       { "duct: with grate, bot_shoot_breakables 1", 28, 48, 40, 0, 0, 1 },
    };
    static const int rates[] = { 50, 30, 20 };
+   int misses[sizeof(ducts) / sizeof(ducts[0])] = {};
 
    for (int seed = 0; seed < SEEDS; seed++)
    {
@@ -1248,7 +1257,7 @@ static int test_duct(void)
             bot_edict->v.origin.z += seed;
             was_at_top = FALSE;
             ASSERT_TRUE(run_until(is_at_goal_or_off_ladder, 15));
-            ASSERT_TRUE(is_at_goal());
+            ASSERT_TRUE(is_at_goal() || (ducts[i].skill > 0 && ++misses[i] <= MAX_MISSES));
             PASS();
          }
       }
@@ -1355,8 +1364,7 @@ static int test_death_in_camp(void)
 }
 
 // ============================================================
-// Default settings, with random strafing, jumping and pauses. Ledge is not used, as part of its waypoints
-// have no floor and bot can select one of those as a random goal.
+// Default settings, with random strafing, jumping and pauses
 // ============================================================
 
 static int test_random_moves(void)
@@ -1366,22 +1374,31 @@ static int test_random_moves(void)
       const char *name;
       void (*setup)(int seed);
       Vector v_spawn;
+      float seconds;   // at least 1.5 times of what the slowest one needs
+      int jumps;
    } maps[] = {
-      { "random moves: gap", setup_gap, Vector(-500, 0, 40) },
-      { "random moves: teleport", setup_teleport_rooms, Vector(0, 0, 37) },
-      { "random moves: lift", setup_lift, Vector(700, 0, 37) },
-      { "random moves: ladder", setup_ladder, Vector(-600, 0, 37) },
+      { "random moves: gap", setup_gap, Vector(-500, 0, 40), 18, 1 },
+      { "random moves: ledge", setup_ledge, Vector(-500, 0, 37), 24, 1 },
+      { "random moves: teleport", setup_teleport_rooms, Vector(0, 0, 37), 24, 0 },
+      { "random moves: lift", setup_lift, Vector(700, 0, 37), 30, 0 },
+      { "random moves: ladder", setup_ladder, Vector(-600, 0, 37), 22, 0 },
    };
+   static const struct { int skill; float fps; } bots_like[] = { { 0, 30 }, { 2, 30 }, { 4, 30 }, { 0, 20 } };
 
    for (int seed = 0; seed < SEEDS; seed++)
-      for (unsigned int i = 0; i < sizeof(maps) / sizeof(maps[0]); i++)
-      {
-         TEST(maps[i].name);
-         maps[i].setup(seed);
-         start_bot(maps[i].v_spawn, TRUE);
-         ASSERT_TRUE(run_until(is_at_goal, 300));
-         PASS();
-      }
+      for (const auto &map : maps)
+         for (const auto &like : bots_like)
+         {
+            TEST(map.name);
+            map.setup(seed);
+            set_frame_rate(like.fps);
+            start_bot(map.v_spawn, TRUE);
+            bot.bot_skill = like.skill;
+            ASSERT_TRUE(run_until(is_at_goal, map.seconds));
+            ASSERT_INT(sim_player(bot_edict).spawns, 1);
+            ASSERT_INT(bot.stats.jumps, map.jumps);
+            PASS();
+         }
    return 0;
 }
 

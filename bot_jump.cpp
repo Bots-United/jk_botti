@@ -85,7 +85,7 @@ static int jump_links_first_of_src = 0;
 static float jump_links_gravity = 0;  // sv_gravity that links were made for
 
 static jump_hazard_t jump_hazards[MAX_JUMP_HAZARDS];
-static int num_jump_hazards = 0;
+static int num_jump_hazards = -1;    // -1 = not searched yet
 
 
 void JumpLinksReset(void)
@@ -96,6 +96,7 @@ void JumpLinksReset(void)
    jump_link_next_src = -1;
    jump_link_next_dst = 0;
    jump_links_first_of_src = 0;
+   num_jump_hazards = -1;
 }
 
 
@@ -138,6 +139,9 @@ static void JumpFindHazards(void)
 
 static qboolean JumpIsHazard(const Vector &v_origin)
 {
+   if (num_jump_hazards < 0)
+      JumpFindHazards();
+
    for (int i = 0; i < num_jump_hazards; i++)
    {
       const jump_hazard_t &h = jump_hazards[i];
@@ -533,10 +537,7 @@ qboolean JumpLinksThink(double end_time)
       return FALSE;
 
    if (jump_link_next_src < 0)
-   {
       jump_link_next_src = 0;
-      JumpFindHazards();
-   }
 
    while (jump_search_state != SEARCH_DONE && UTIL_GetSecs() < end_time)
    {
@@ -572,20 +573,35 @@ static qboolean BotCanGaussJump(bot_t &pBot, float charge)
 }
 
 
-// Can bot use jumps on the way to current goal? Decided once for each goal.
-static qboolean BotWantsJumpLinks(bot_t &pBot)
+// Does bot use jumps on the way to current goal? Decided once for each goal.
+static void BotDecideJumpsForGoal(bot_t &pBot)
 {
    const bot_skill_settings_t &skill = skill_settings[pBot.bot_skill];
 
+   if (pBot.jump_goal == pBot.waypoint_goal)
+      return;
+
+   pBot.jump_goal = pBot.waypoint_goal;
+   pBot.jump_launch_waypoint = -1;
+   pBot.b_jump_for_goal = pBot.waypoint_goal != -1 && RANDOM_LONG2(1, 100) <= skill.route_longjump_frequency;
+   pBot.b_gaussjump_for_goal = RANDOM_LONG2(1, 100) <= skill.route_taujump_frequency;
+}
+
+
+qboolean BotWantsRouteLongjump(bot_t &pBot)
+{
+   BotDecideJumpsForGoal(pBot);
+
+   return pBot.b_jump_for_goal && pBot.b_longjump && skill_settings[pBot.bot_skill].can_longjump;
+}
+
+
+static qboolean BotWantsJumpLinks(bot_t &pBot)
+{
    if (num_jump_links == 0 || pBot.pBotEnemy != NULL || pBot.b_in_water || pBot.b_on_ladder)
       return FALSE;
 
-   if (pBot.jump_goal != pBot.waypoint_goal)
-   {
-      pBot.jump_goal = pBot.waypoint_goal;
-      pBot.b_jump_for_goal = RANDOM_LONG2(1, 100) <= skill.route_longjump_frequency;
-      pBot.b_gaussjump_for_goal = RANDOM_LONG2(1, 100) <= skill.route_taujump_frequency;
-   }
+   BotDecideJumpsForGoal(pBot);
 
    return pBot.f_jump_retry_time <= gpGlobals->time;
 }
@@ -605,10 +621,12 @@ int BotJumpSelectRoute(bot_t &pBot, int next_waypoint)
    int goal = pBot.waypoint_goal;
    int best = -1;
 
+   pBot.jump_launch_waypoint = -1;
+
    if (!BotWantsJumpLinks(pBot))
       return next_waypoint;
 
-   qboolean use_longjump = pBot.b_jump_for_goal && pBot.b_longjump && skill_settings[pBot.bot_skill].can_longjump;
+   qboolean use_longjump = BotWantsRouteLongjump(pBot);
    qboolean use_gauss = pBot.b_gaussjump_for_goal && BotCanGaussJump(pBot, GAUSS_MIN_CHARGE);
 
    float best_distance = WaypointDistanceFromTo(src, goal) - JUMP_MIN_SAVING;
@@ -633,6 +651,8 @@ int BotJumpSelectRoute(bot_t &pBot, int next_waypoint)
 
    if (best == -1)
       return next_waypoint;
+
+   pBot.jump_launch_waypoint = jump_links[best].src;
 
    if (jump_links[best].src != src)
       return WaypointRouteFromTo(src, jump_links[best].src);
@@ -693,6 +713,7 @@ static void BotAbortJump(bot_t &pBot, const char *reason)
 
    pBot.stats.jumps_failed++;
    pBot.f_jump_retry_time = gpGlobals->time + 10.0f;
+   pBot.jump_launch_waypoint = -1;
    pBot.curr_waypoint_index = -1;
 }
 
@@ -1214,6 +1235,20 @@ static void BotJumpRunUp(bot_t &pBot)
 }
 
 
+// Last two steps are not checked.
+static qboolean BotCanWalkFromLanding(const bot_t &pBot, const Vector &v_waypoint)
+{
+   if (!pBot.b_on_ground || pBot.b_in_water)
+      return FALSE;
+
+   const Vector v_floor = pBot.pEdict->v.origin + Vector(0, 0, pBot.b_ducking ? 18 : 0);
+   const Vector v_way = (v_waypoint - v_floor).Make2D();
+   const float distance = v_way.Length();
+
+   return JumpWalkDistance(v_floor, v_way.Normalize(), distance) + 32.0f >= distance;
+}
+
+
 static void BotJumpCheckLanding(bot_t &pBot)
 {
    if (MAX(pBot.f_longjump_time, pBot.f_jump_state_time + JUMP_MAX_FLIGHT_TIME) + 1.0f < gpGlobals->time)
@@ -1235,7 +1270,9 @@ static void BotJumpCheckLanding(bot_t &pBot)
 
    Vector v_miss = pBot.pEdict->v.origin - pBot.jump_link.v_land;
 
-   if (v_miss.Make2D().Length() > 2.0f * JUMP_MAX_MISS || fabs(v_miss.z) > 60.0f)
+   // good enough when bot can walk the rest
+   if (fabs(v_miss.z) > 60.0f || (v_miss.Make2D().Length() > 2.0f * JUMP_MAX_MISS &&
+       !BotCanWalkFromLanding(pBot, waypoints[pBot.jump_link.dst].origin)))
    {
       BotAbortJump(pBot, "missed");
       return;

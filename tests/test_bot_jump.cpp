@@ -100,7 +100,6 @@ static bot_t &setup_platforms(float gap, float height)
    mock_reset();
    box_world_reset();
    JumpLinksReset();
-   num_jump_hazards = 0;
    matrix_ready = TRUE;
    mine_near = FALSE;
 
@@ -401,6 +400,22 @@ static int test_links_hazards(void)
    hurt->v.absmax = Vector(300, 300, -500);
    find_links();
    ASSERT_TRUE(has_link(0, 1));
+   PASS();
+
+   TEST("JumpFlightIsClear: knows hazards of new map before link search");
+   setup_platforms(300, 0);
+   const Vector v_start(-20, 0, 37), v_velocity(LONGJUMP_SPEED, 0, LONGJUMP_UP_SPEED);
+   ASSERT_TRUE(JumpFlightIsClear(v_start, v_velocity, 0.7f, ignore_monsters, NULL));
+   hurt = mock_alloc_edict();
+   mock_set_classname(hurt, "trigger_hurt");
+   hurt->v.solid = SOLID_TRIGGER;
+   hurt->v.absmin = Vector(100, -300, 0);
+   hurt->v.absmax = Vector(200, 300, 200);
+   JumpLinksReset();
+   ASSERT_FALSE(JumpFlightIsClear(v_start, v_velocity, 0.7f, ignore_monsters, NULL));
+   hurt->v.solid = SOLID_NOT;
+   JumpLinksReset();
+   ASSERT_TRUE(JumpFlightIsClear(v_start, v_velocity, 0.7f, ignore_monsters, NULL));
 
    PASS();
    return 0;
@@ -614,6 +629,80 @@ static int test_route_goes_to_link(void)
    bot.curr_waypoint_index = 3;
    ASSERT_INT(BotJumpSelectRoute(bot, 2), 0);
    ASSERT_INT(bot.jump_state, JUMP_NONE);
+   ASSERT_FALSE(BotIsGoingToJumpLaunch(bot));
+   bot.curr_waypoint_index = 0;
+   ASSERT_TRUE(BotIsGoingToJumpLaunch(bot));
+   bot.pBotEnemy = mock_alloc_edict();
+   ASSERT_FALSE(BotIsGoingToJumpLaunch(bot));
+   bot.pBotEnemy = NULL;
+   PASS();
+
+   TEST("BotIsGoingToJumpLaunch: forgotten when route has no jump");
+   bot.b_longjump = FALSE;
+   ASSERT_INT(BotJumpSelectRoute(bot, 3), 3);
+   ASSERT_FALSE(BotIsGoingToJumpLaunch(bot));
+   bot.curr_waypoint_index = -1;
+   ASSERT_FALSE(BotIsGoingToJumpLaunch(bot));
+   PASS();
+   return 0;
+}
+
+static int test_wants_route_longjump(void)
+{
+   TEST("BotWantsRouteLongjump: decided per goal, needs the module");
+   bot_t &bot = setup_platforms(300, 0);
+
+   ASSERT_TRUE(BotWantsRouteLongjump(bot));
+   bot.b_longjump = FALSE;
+   ASSERT_FALSE(BotWantsRouteLongjump(bot));
+   bot.b_longjump = TRUE;
+   skill_settings[0].can_longjump = FALSE;
+   ASSERT_FALSE(BotWantsRouteLongjump(bot));
+   skill_settings[0].can_longjump = TRUE;
+
+   skill_settings[0].route_longjump_frequency = 0;
+   ASSERT_TRUE(BotWantsRouteLongjump(bot));
+   bot.waypoint_goal = 1;
+   ASSERT_FALSE(BotWantsRouteLongjump(bot));
+
+   skill_settings[0].route_longjump_frequency = 100;
+   bot.waypoint_goal = -1;
+   ASSERT_FALSE(BotWantsRouteLongjump(bot));
+   bot.waypoint_goal = 1;
+   ASSERT_TRUE(BotWantsRouteLongjump(bot));
+
+   PASS();
+   return 0;
+}
+
+static int test_launch_place_is_forgotten(void)
+{
+   TEST("BotIsGoingToJumpLaunch: only on the way to the same goal");
+   for (int i = 0; i < 4; i++)
+   {
+      bot_t &bot = setup_platforms(300, 0);
+      find_links();
+      bot.curr_waypoint_index = 3;
+      ASSERT_INT(BotJumpSelectRoute(bot, 2), 0);
+      bot.curr_waypoint_index = 0;
+      ASSERT_TRUE(BotIsGoingToJumpLaunch(bot));
+
+      if (i == 0)
+         bot.waypoint_goal = -1;
+      else if (i == 1)
+         bot.waypoint_goal = 1;
+      else if (i == 2)
+      {
+         bot.waypoint_goal = 1;
+         BotWantsRouteLongjump(bot);
+      }
+      else
+      {
+         BotAbortJump(bot, "missed");
+         bot.curr_waypoint_index = 0;
+      }
+      ASSERT_FALSE(BotIsGoingToJumpLaunch(bot));
+   }
 
    PASS();
    return 0;
@@ -875,6 +964,84 @@ static int test_jump_missed(void)
    ASSERT_FLOAT(bot.f_longjump_time, 0);  // free to move
    ASSERT_INT(bot.curr_waypoint_index, -1);
    ASSERT_TRUE(bot.f_jump_retry_time > gpGlobals->time);
+
+   PASS();
+   return 0;
+}
+
+static int test_jump_landed_short(void)
+{
+   static const struct { float x, planned; qboolean wall, pit, landed; } cases[] = {
+      { 310, 400, FALSE, FALSE, TRUE },
+      { 310, 400, TRUE, FALSE, FALSE },
+      { 310, 400, FALSE, TRUE, FALSE },
+      { 310, 330, TRUE, FALSE, TRUE },
+      { 560, 400, FALSE, FALSE, TRUE },   // too long
+   };
+
+   TEST("BotFollowJumpLink: jump is good when bot can walk the rest");
+   for (const auto &c : cases)
+   {
+      bot_t &bot = setup_platforms(300, 0);
+      find_links();
+      BotJumpSelectRoute(bot, 3);
+      bot.jump_link.v_land = Vector(c.planned, 0, 36);
+
+      if (c.wall)
+         add_box(350, -300, 0, 352, 300, 100);
+      if (c.pit)
+      {
+         boxes[1].maxs[0] = 330;
+         add_box(380, -300, -64, 900, 300, 0);
+      }
+
+      bot.jump_state = JUMP_FLYING;
+      bot.f_jump_state_time = gpGlobals->time - 1;
+      bot.f_longjump_time = gpGlobals->time;
+      bot.pEdict->v.origin = Vector(c.x, 0, 36);
+      BotFollowJumpLink(bot, FALSE);
+      ASSERT_INT(bot.jump_state, JUMP_NONE);
+      ASSERT_INT(bot.stats.jumps, c.landed);
+      ASSERT_INT(bot.stats.jumps_failed, !c.landed);
+      ASSERT_INT(bot.curr_waypoint_index, c.landed ? 1 : -1);
+   }
+
+   PASS();
+   return 0;
+}
+
+static int test_jump_landed_ducked_or_wet(void)
+{
+   static const struct { float x; qboolean ducking, water, ground, landed; } cases[] = {
+      { 310, FALSE, FALSE, TRUE, TRUE },
+      { 310, TRUE, FALSE, TRUE, TRUE },
+      { 400, FALSE, FALSE, TRUE, TRUE },   // at the waypoint
+      { 390, FALSE, TRUE, FALSE, FALSE },
+      { 390, FALSE, TRUE, TRUE, FALSE },
+      { 390, FALSE, FALSE, FALSE, FALSE },   // on ladder
+   };
+
+   TEST("BotFollowJumpLink: walks the rest after landing ducked, not in water");
+   for (const auto &c : cases)
+   {
+      bot_t &bot = setup_platforms(300, 0);
+      find_links();
+      BotJumpSelectRoute(bot, 3);
+      bot.jump_link.v_land = Vector(500, 0, 36);
+      add_box(330, -300, 0, 900, 300, 10);   // low step
+
+      bot.jump_state = JUMP_FLYING;
+      bot.f_jump_state_time = gpGlobals->time - 1;
+      bot.f_longjump_time = gpGlobals->time;
+      bot.b_ducking = c.ducking;
+      bot.b_in_water = c.water;
+      bot.b_on_ground = c.ground;
+      bot.b_on_ladder = !c.ground && !c.water;
+      bot.pEdict->v.origin = Vector(c.x, 0, (c.x > 330 ? 46 : 36) - (c.ducking ? 18 : 0));
+      BotFollowJumpLink(bot, FALSE);
+      ASSERT_INT(bot.stats.jumps, c.landed);
+      ASSERT_INT(bot.stats.jumps_failed, !c.landed);
+   }
 
    PASS();
    return 0;
@@ -1613,6 +1780,8 @@ int main(void)
 
    fail |= test_route_uses_link();
    fail |= test_route_goes_to_link();
+   fail |= test_wants_route_longjump();
+   fail |= test_launch_place_is_forgotten();
    fail |= test_route_mine_at_launch();
    fail |= test_jump_waypoint_changed();
    fail |= test_jump_stuck_in_air();
@@ -1626,6 +1795,8 @@ int main(void)
    fail |= test_jump_too_far();
    fail |= test_jump_interrupted();
    fail |= test_jump_missed();
+   fail |= test_jump_landed_short();
+   fail |= test_jump_landed_ducked_or_wet();
    fail |= test_jump_fell_before();
 
    fail |= test_gauss_links();

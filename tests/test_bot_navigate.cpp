@@ -220,6 +220,7 @@ static void setup_bot_for_test(bot_t &pBot, edict_t *pEdict)
    pBot.bot_skill = 2;
    pBot.curr_waypoint_index = -1;
    pBot.waypoint_goal = -1;
+   pBot.jump_launch_waypoint = -1;
    pBot.current_weapon_index = -1;
    pBot.f_primary_charging = -1;
    pBot.f_secondary_charging = -1;
@@ -2894,6 +2895,43 @@ static int test_slow_down_in_turn(void)
    }
    PASS();
 
+   TEST("BotHeadTowardWaypoint: turns to lift before running");
+   static const struct { float x, y, z; int flags; qboolean on_ground, is_slow; } lifts[] = {
+      { 300, 0, 0, W_FL_LIFT_START, TRUE, FALSE },
+      { 300, 0, -100, W_FL_LIFT_START, TRUE, FALSE },
+      { 300, 60, 0, W_FL_LIFT_START, TRUE, FALSE },
+      { 300, 90, 0, W_FL_LIFT_START, TRUE, TRUE },
+      { 0, 300, 0, W_FL_LIFT_START, TRUE, TRUE },
+      { -300, 0, 0, W_FL_LIFT_START, TRUE, TRUE },
+      { 0, 300, 0, W_FL_LIFT_START, FALSE, FALSE },
+      { 0, 300, 0, 0, TRUE, FALSE },
+   };
+   for (const auto &c : lifts)
+   {
+      setup_waypoint(1, Vector(900, 900, 0));
+      setup_waypoint(0, Vector(c.x, c.y, c.z), c.flags);
+      mock_trace_hull_fn = trace_all_clear;
+      bot.b_on_ground = c.on_ground;
+      bot.f_move_speed = bot.f_max_speed;
+      bot.b_not_maxspeed = FALSE;
+      bot.f_waypoint_time = bot.f_waypoint_heading_time = gpGlobals->time;
+      bot.prev_waypoint_distance = 0;
+      bot.curr_waypoint_index = 0;
+      bot.waypoint_goal = 1;
+      pEdict->v.v_angle = Vector(0, 0, 0);
+      BotHeadTowardWaypoint(bot);
+      ASSERT_FLOAT(bot.f_move_speed, c.is_slow ? 80.0f : bot.f_max_speed);
+      ASSERT_INT(bot.b_not_maxspeed, c.is_slow);
+   }
+   setup_waypoint(0, Vector(0, 30, 0), W_FL_LIFT_START);   // at the lift
+   BotSlowDownBeforeLift(bot);
+   ASSERT_FLOAT(bot.f_move_speed, bot.f_max_speed);
+   setup_waypoint(0, Vector(0, 300, 0), W_FL_LIFT_START);
+   bot.f_move_speed = 50;
+   BotSlowDownBeforeLift(bot);
+   ASSERT_FLOAT(bot.f_move_speed, 50.0f);
+   PASS();
+
    TEST("BotHeadTowardWaypoint: slow turn after leaving ladder also when waypoint is far");
    for (int i = 0; i < 4; i++)
    {
@@ -3573,6 +3611,25 @@ static int test_head_toward_longjump_to_waypoint(void)
    ASSERT_TRUE(pEdict->v.button & IN_DUCK);
    ASSERT_INT(bot.b_longjump_do_jump, TRUE);
    ASSERT_TRUE(bot.f_longjump_time > gpGlobals->time);
+   PASS();
+
+   TEST("BotHeadTowardWaypoint: no longjump to launch place, or if not wanted");
+   for (int i = 0; i < 3; i++)
+   {
+      bot.b_longjump_do_jump = FALSE;
+      bot.f_longjump_time = 0;
+      bot.curr_waypoint_index = 0;
+      bot.f_waypoint_time = bot.f_waypoint_heading_time = gpGlobals->time;
+      bot.waypoint_goal = bot.jump_goal = 2;
+      bot.jump_launch_waypoint = (i == 1) ? 0 : -1;
+      bot.b_longjump = (i != 2);
+      pEdict->v.v_angle = Vector(0, 0, 0);
+      pEdict->v.button = 0;
+      lj_trace_call = 0;
+      BotHeadTowardWaypointTryLongjump(bot);
+      ASSERT_INT(bot.b_longjump_do_jump, i == 0);
+      ASSERT_INT(pEdict->v.button, (i == 0) ? IN_DUCK : 0);
+   }
    PASS();
    return 0;
 }

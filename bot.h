@@ -336,6 +336,7 @@ typedef struct
    float f_jump_retry_time;          // no jumps until this time, previous one failed
    int jump_goal;                    // waypoint goal for which b_jump_for_goal was decided
    qboolean b_jump_for_goal;         // use long jumps
+   int jump_launch_waypoint;         // route continues from this waypoint with a jump
    qboolean b_gaussjump_for_goal;
 
    float f_gauss_charge_start;       // 0 when not charging for a jump
