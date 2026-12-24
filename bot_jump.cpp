@@ -85,7 +85,7 @@ static int jump_links_first_of_src = 0;
 static float jump_links_gravity = 0;  // sv_gravity that links were made for
 
 static jump_hazard_t jump_hazards[MAX_JUMP_HAZARDS];
-static int num_jump_hazards = 0;
+static int num_jump_hazards = -1;    // -1 = not searched yet
 
 
 void JumpLinksReset(void)
@@ -96,6 +96,7 @@ void JumpLinksReset(void)
    jump_link_next_src = -1;
    jump_link_next_dst = 0;
    jump_links_first_of_src = 0;
+   num_jump_hazards = -1;
 }
 
 
@@ -138,6 +139,9 @@ static void JumpFindHazards(void)
 
 static qboolean JumpIsHazard(const Vector &v_origin)
 {
+   if (num_jump_hazards < 0)
+      JumpFindHazards();
+
    for (int i = 0; i < num_jump_hazards; i++)
    {
       const jump_hazard_t &h = jump_hazards[i];
@@ -533,10 +537,7 @@ qboolean JumpLinksThink(double end_time)
       return FALSE;
 
    if (jump_link_next_src < 0)
-   {
       jump_link_next_src = 0;
-      JumpFindHazards();
-   }
 
    while (jump_search_state != SEARCH_DONE && UTIL_GetSecs() < end_time)
    {

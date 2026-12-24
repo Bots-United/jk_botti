@@ -100,7 +100,6 @@ static bot_t &setup_platforms(float gap, float height)
    mock_reset();
    box_world_reset();
    JumpLinksReset();
-   num_jump_hazards = 0;
    matrix_ready = TRUE;
    mine_near = FALSE;
 
@@ -401,6 +400,22 @@ static int test_links_hazards(void)
    hurt->v.absmax = Vector(300, 300, -500);
    find_links();
    ASSERT_TRUE(has_link(0, 1));
+   PASS();
+
+   TEST("JumpFlightIsClear: knows hazards of new map before link search");
+   setup_platforms(300, 0);
+   const Vector v_start(-20, 0, 37), v_velocity(LONGJUMP_SPEED, 0, LONGJUMP_UP_SPEED);
+   ASSERT_TRUE(JumpFlightIsClear(v_start, v_velocity, 0.7f, ignore_monsters, NULL));
+   hurt = mock_alloc_edict();
+   mock_set_classname(hurt, "trigger_hurt");
+   hurt->v.solid = SOLID_TRIGGER;
+   hurt->v.absmin = Vector(100, -300, 0);
+   hurt->v.absmax = Vector(200, 300, 200);
+   JumpLinksReset();
+   ASSERT_FALSE(JumpFlightIsClear(v_start, v_velocity, 0.7f, ignore_monsters, NULL));
+   hurt->v.solid = SOLID_NOT;
+   JumpLinksReset();
+   ASSERT_TRUE(JumpFlightIsClear(v_start, v_velocity, 0.7f, ignore_monsters, NULL));
 
    PASS();
    return 0;
