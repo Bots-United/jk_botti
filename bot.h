@@ -249,6 +249,8 @@ typedef struct
    int ignored_item_serial;          // entity slots are reused
    float f_ignore_item_time;
 
+   float f_enemy_found_time;
+
    int ladder_dir;
    float f_ladder_blocked_time;  // keep ladder_dir until this time, way to the next waypoint is blocked
    float f_ladder_progress_time;  // when bot was last seen getting up or down

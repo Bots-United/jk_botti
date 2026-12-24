@@ -154,7 +154,7 @@ static void set_goal(int index)
 
    edict_t *e = mock_alloc_edict();
    mock_set_classname(e, "item_healthkit");
-   e->v.origin = v_goal - Vector(0, 0, 30);
+   e->v.origin = v_goal - Vector(0, 0, (waypoints[index].flags & W_FL_CROUCH) ? 12 : 30);
 }
 
 // Bot joins as dead and spawns by pressing fire
@@ -756,6 +756,21 @@ static int test_ladder(void)
    return 0;
 }
 
+static void add_breakable(const Vector &v_mins, const Vector &v_maxs, float health)
+{
+   edict_t *e = mock_alloc_edict();
+   mock_set_classname(e, "func_breakable");
+   e->v.solid = SOLID_BSP;
+   e->v.takedamage = DAMAGE_YES;
+   e->v.health = health;
+   e->v.mins = e->v.absmin = v_mins;
+   e->v.maxs = e->v.absmax = v_maxs;
+   e->v.size = e->v.maxs - e->v.mins;
+   box_edicts[num_boxes] = e;
+   add_box(v_mins.x, v_mins.y, v_mins.z, v_maxs.x, v_maxs.y, v_maxs.z);
+   mock_add_breakable(e, TRUE);
+}
+
 // Long ladder in a shaft, floor at the top is beside the ladder, across the shaft or on both of these sides
 enum { FLOOR_BESIDE, FLOOR_ACROSS, FLOOR_CORNER };
 
@@ -772,10 +787,8 @@ struct shaft_t
    int min_rate;        // frames per second
 };
 
-static void setup_shaft(int seed, const shaft_t &shaft)
+static void setup_shaft_with_ladder(int seed, float ladder_end)
 {
-   const int floor = shaft.floor;
-
    setup_world(seed);
 
    add_box(-800, -300, -64, 0, 300, 0);
@@ -783,7 +796,20 @@ static void setup_shaft(int seed, const shaft_t &shaft)
    add_box(-800, -320, -64, 0, -300, 900);
    add_box(-800, 300, -64, 0, 320, 900);
    add_box(-820, -300, -64, -800, 300, 900);
-   mock_alloc_ladder(Vector(-4, -16, 10), Vector(0, 16, 600 + shaft.ladder_end));
+   mock_alloc_ladder(Vector(-4, -16, 10), Vector(0, 16, 600 + ladder_end));
+
+   add_waypoint(0, -600, 0, 36);
+   add_waypoint(1, -200, 0, 36);
+   add_waypoint(2, -21, 0, 46, W_FL_LADDER);
+   add_waypoint(3, -21, 0, 340, W_FL_LADDER);
+   add_waypoint(4, -21, 0, 636, W_FL_LADDER);
+}
+
+static void setup_shaft(int seed, const shaft_t &shaft)
+{
+   const int floor = shaft.floor;
+
+   setup_shaft_with_ladder(seed, shaft.ladder_end);
 
    if (floor == FLOOR_ACROSS)
    {
@@ -800,12 +826,6 @@ static void setup_shaft(int seed, const shaft_t &shaft)
          add_box(-800, -300, 600 + shaft.opening, 0, -20, 900);
    }
 
-   add_waypoint(0, -600, 0, 36);
-   add_waypoint(1, -200, 0, 36);
-   add_waypoint(2, -21, 0, 46, W_FL_LADDER);
-   add_waypoint(3, -21, 0, 340, W_FL_LADDER);
-   add_waypoint(4, -21, 0, 636, W_FL_LADDER);
-
    if (floor == FLOOR_BESIDE)
       add_waypoint(5, -21, -60, 636);
    else if (floor == FLOOR_ACROSS)
@@ -818,6 +838,43 @@ static void setup_shaft(int seed, const shaft_t &shaft)
       add_path(i, i + 1);
    set_goal(6);
    goal_radius = 200;
+}
+
+struct duct_t
+{
+   const char *name;
+   float edge;       // from center of the ladder
+   float opening;
+   float grate;      // health of breakable that closes the duct
+   float item;       // how far in the duct is an extra item
+   int skill;
+   int shoot_breakables;
+};
+
+// The same shaft with a duct beside the ladder
+static void setup_duct(int seed, const duct_t &duct)
+{
+   setup_shaft_with_ladder(seed, 40);
+
+   add_box(-800, -300, 568, 0, -duct.edge, 600);
+   add_box(-800, -300, 600 + duct.opening, 0, -duct.edge, 900);
+   add_box(-800, -300, 600, -64, -duct.edge, 600 + duct.opening);
+   if (duct.grate > 0)
+      add_breakable(Vector(-64, -duct.edge - 8, 600), Vector(0, -duct.edge, 600 + duct.opening), duct.grate);
+   if (duct.item > 0)
+   {
+      edict_t *e = mock_alloc_edict();
+      mock_set_classname(e, "item_healthkit");
+      e->v.origin = Vector(-32, -duct.edge - duct.item, 606);
+   }
+
+   add_waypoint(5, -32, -60, 618, W_FL_CROUCH);
+   add_waypoint(6, -32, -240, 618, W_FL_CROUCH);
+   for (int i = 0; i < 6; i++)
+      add_path(i, i + 1);
+   set_goal(6);
+
+   bot_shoot_breakables = duct.shoot_breakables;
 }
 
 static qboolean was_at_top;
@@ -883,6 +940,67 @@ static int test_shaft(void)
    return 0;
 }
 
+static qboolean is_shooting_on_ladder(void) { return is_on_ladder() && (bot_edict->v.button & IN_ATTACK) && bot_edict->v.origin.z > 500; }
+static qboolean is_at_goal_or_off_ladder(void)
+{
+   return is_at_goal_or_fallen() || (is_on_ladder() && (bot_edict->v.button & IN_JUMP));
+}
+
+static int test_duct(void)
+{
+   static const duct_t ducts[] = {
+      { "duct: beside the ladder", 20, 48, 0, 0, 0, 2 },
+      { "duct: farther from the ladder", 24, 48, 0, 0, 0, 2 },
+      { "duct: far from the ladder", 32, 48, 0, 0, 0, 2 },
+      { "duct: higher", 20, 56, 0, 0, 0, 2 },
+      { "duct: item in it", 20, 48, 0, 40, 0, 2 },
+      { "duct: with grate", 20, 48, 40, 0, 0, 2 },
+      { "duct: with grate, average bot", 20, 48, 40, 0, 2, 2 },
+      { "duct: higher, with grate", 20, 56, 40, 0, 0, 2 },
+      { "duct: with grate, bot_shoot_breakables 1", 28, 48, 40, 0, 0, 1 },
+   };
+   static const int rates[] = { 50, 30, 20 };
+
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      for (size_t i = 0; i < sizeof(ducts) / sizeof(ducts[0]); i++)
+      {
+         for (int rate : rates)
+         {
+            TEST(ducts[i].name);
+            setup_duct(seed, ducts[i]);
+            set_frame_rate(rate);
+            start_bot(Vector(-600, 0, 37));
+            bot.bot_skill = ducts[i].skill;
+            ASSERT_TRUE(run_until(is_on_ladder, 20));
+            bot_edict->v.origin.z += seed;
+            was_at_top = FALSE;
+            ASSERT_TRUE(run_until(is_at_goal_or_off_ladder, 15));
+            ASSERT_TRUE(is_at_goal());
+            PASS();
+         }
+      }
+
+      TEST("duct: with grate, bot_shoot_breakables 0");
+      static const duct_t closed = { "", 20, 48, 40, 0, 0, 0 };
+      setup_duct(seed, closed);
+      start_bot(Vector(-600, 0, 37));
+      ASSERT_FALSE(run_until(is_at_goal, 20));
+      ASSERT_INT(sim_player(bot_edict).shots, 0);
+      PASS();
+
+      TEST("duct: grate does not break, bot does not stay there");
+      static const duct_t strong = { "", 20, 48, 7000, 0, 0, 2 };
+      setup_duct(seed, strong);
+      start_bot(Vector(-600, 0, 37));
+      ASSERT_TRUE(run_until(is_on_ladder, 20));
+      ASSERT_TRUE(run_until(is_shooting_on_ladder, 15));
+      ASSERT_TRUE(run_until(is_off_ladder, 20));
+      PASS();
+   }
+   return 0;
+}
+
 // ============================================================
 // Room with breakable wall in the middle
 // ============================================================
@@ -897,17 +1015,7 @@ static void setup_breakable(int seed)
    add_box(-820, -300, -64, -800, 300, 300);
    add_box(800, -300, -64, 820, 300, 300);
 
-   edict_t *e = mock_alloc_edict();
-   mock_set_classname(e, "func_breakable");
-   e->v.solid = SOLID_BSP;
-   e->v.takedamage = DAMAGE_YES;
-   e->v.health = 50;
-   e->v.mins = e->v.absmin = Vector(0, -300, 0);
-   e->v.maxs = e->v.absmax = Vector(8, 300, 300);
-   e->v.size = e->v.maxs - e->v.mins;
-   box_edicts[num_boxes] = e;
-   add_box(0, -300, 0, 8, 300, 300);
-   mock_add_breakable(e, TRUE);
+   add_breakable(Vector(0, -300, 0), Vector(8, 300, 300), 50);
 
    for (int i = 0; i < 4; i++)
       add_waypoint(i, -700 + i * 200, 0, 36);
@@ -1195,6 +1303,7 @@ int main(void)
    fail |= test_enemy_at_lift();
    fail |= test_ladder();
    fail |= test_shaft();
+   fail |= test_duct();
    fail |= test_breakable();
    fail |= test_death_in_camp();
    fail |= test_item_at_corner();

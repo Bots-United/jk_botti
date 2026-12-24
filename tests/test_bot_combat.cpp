@@ -1203,6 +1203,17 @@ static int test_bot_find_enemy_expanded(void)
    ASSERT_PTR_NULL(testbot.pBotEnemy);
    PASS();
 
+   TEST("enemy dead -> jump for joy, but not off the ladder");
+   for (int i = 0; i < 2; i++)
+   {
+      pBotEdict->v.button = 0;
+      testbot.b_on_ladder = i;
+      testbot.pBotEnemy = pEnemy;
+      BotFindEnemy(testbot);
+      ASSERT_INT((pBotEdict->v.button & IN_JUMP) != 0, i == 0);
+   }
+   PASS();
+
    mock_reset();
    setup_skill_settings();
    pBotEdict = mock_alloc_edict();
@@ -1262,6 +1273,86 @@ static int test_bot_find_enemy_expanded(void)
    BotFindEnemy(testbot);
    // Breakable should be kept as enemy (sticky targeting)
    ASSERT_PTR_EQ(testbot.pBotEnemy, pBreakable);
+   bot_shoot_breakables = 0;
+   PASS();
+
+   mock_reset();
+   setup_skill_settings();
+   pBotEdict = mock_alloc_edict();
+   setup_bot_for_test(testbot, pBotEdict);
+   mock_trace_line_fn = trace_nohit;
+   mock_trace_hull_fn = trace_nohit;
+
+   TEST("breakable that blocks the path is shot also from ladder, when near and not for long");
+   for (int i = 0; i < 6; i++)
+   {
+      // mode, on ladder, distance, time from finding it, is kept
+      static const float cases[6][5] = {
+         { 2, 1, 50, 5, 1 }, { 2, 1, 200, 5, 0 }, { 2, 0, 200, 5, 1 }, { 2, 1, 50, 11, 0 }, { 2, 0, 50, 11, 1 }, { 1, 1, 200, 5, 0 } };
+
+      mock_reset();
+      setup_skill_settings();
+      pBotEdict = mock_alloc_edict();
+      setup_bot_for_test(testbot, pBotEdict);
+      mock_trace_line_fn = trace_nohit;
+      mock_trace_hull_fn = trace_nohit;
+      gpGlobals->time = 100;
+      gpGlobals->maxClients = 1;
+      bot_shoot_breakables = (int)cases[i][0];
+      testbot.b_on_ladder = (cases[i][1] != 0);
+      testbot.pBotEnemy = create_breakable(Vector(cases[i][2], 0, 0), 50);
+      testbot.f_enemy_found_time = gpGlobals->time - cases[i][3];
+      mock_add_breakable(testbot.pBotEnemy, TRUE);
+      players[ENTINDEX(testbot.pBotEnemy) - 1].last_time_not_facing_wall = gpGlobals->time;
+      BotFindEnemy(testbot);
+      ASSERT_INT(testbot.pBotEnemy != NULL, cases[i][4] != 0);
+      ASSERT_INT((pBotEdict->v.button & IN_JUMP) != 0, i == 3);
+   }
+   PASS();
+
+   TEST("breakable that does not break is not found again before leaving the ladder");
+   mock_reset();
+   setup_skill_settings();
+   pBotEdict = mock_alloc_edict();
+   setup_bot_for_test(testbot, pBotEdict);
+   gpGlobals->time = 100;
+   gpGlobals->maxClients = 1;
+   bot_shoot_breakables = 2;
+   testbot.b_on_ladder = TRUE;
+   testbot.waypoint_goal = 5;
+   g_trace_hit_edict = create_breakable(Vector(50, 0, 0), 50);
+   mock_add_breakable(g_trace_hit_edict, TRUE);
+   mock_trace_line_fn = trace_nohit;
+   mock_trace_hull_fn = trace_hit_breakable_hull;
+   testbot.pBotEnemy = g_trace_hit_edict;
+   testbot.f_enemy_found_time = gpGlobals->time - 11;
+   BotFindEnemy(testbot);
+   ASSERT_PTR_NULL(testbot.pBotEnemy);
+   ASSERT_INT(testbot.waypoint_goal, 5);
+   ASSERT_TRUE((pBotEdict->v.button & IN_JUMP) != 0);
+   // trace does hit it
+   BotFindEnemy(testbot);
+   ASSERT_PTR_EQ(testbot.pBotEnemy, g_trace_hit_edict);
+   PASS();
+
+   TEST("time of finding the enemy, breakable elsewhere is not selected on ladder");
+   for (int i = 0; i < 2; i++)
+   {
+      mock_reset();
+      setup_skill_settings();
+      pBotEdict = mock_alloc_edict();
+      setup_bot_for_test(testbot, pBotEdict);
+      mock_trace_line_fn = trace_nohit;
+      mock_trace_hull_fn = trace_nohit;
+      gpGlobals->time = 100;
+      gpGlobals->maxClients = 1;
+      bot_shoot_breakables = 1;
+      testbot.b_on_ladder = i;
+      mock_add_breakable(create_breakable(Vector(300, 0, 0), 50), TRUE);
+      BotFindEnemy(testbot);
+      ASSERT_INT(testbot.pBotEnemy != NULL, i == 0);
+      ASSERT_FLOAT(testbot.f_enemy_found_time, i ? 0.0f : 100.0f);
+   }
    bot_shoot_breakables = 0;
    PASS();
 

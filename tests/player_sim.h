@@ -371,8 +371,9 @@ static void sim_ladder_move(edict_t *e, edict_t *pLadder, const Vector &v_angles
    }
    else
    {
-      float forward = ((buttons & IN_FORWARD) ? 200.0f : 0.0f) - ((buttons & IN_BACK) ? 200.0f : 0.0f);
-      float side = ((buttons & IN_MOVERIGHT) ? 200.0f : 0.0f) - ((buttons & IN_MOVELEFT) ? 200.0f : 0.0f);
+      const float speed = (e->v.flags & FL_DUCKING) ? 200.0f * 0.333f : 200.0f;
+      float forward = ((buttons & IN_FORWARD) ? speed : 0.0f) - ((buttons & IN_BACK) ? speed : 0.0f);
+      float side = ((buttons & IN_MOVERIGHT) ? speed : 0.0f) - ((buttons & IN_MOVELEFT) ? speed : 0.0f);
       Vector v_move = UTIL_AnglesToForward(v_angles) * forward + UTIL_AnglesToRight(v_angles) * side;
       float away = DotProduct(v_move, v_normal);
 
@@ -525,8 +526,13 @@ static void sim_weapon(bot_t &bot, int buttons)
       return;
    }
 
+   const Vector v_start = GetGunPosition(e);
+   const Vector v_end = v_start + UTIL_AnglesToForward(e->v.v_angle) * ((weapon == VALVE_WEAPON_CROWBAR) ? 32.0f : 8192.0f);
    TraceResult tr;
-   UTIL_TraceLine(GetGunPosition(e), GetGunPosition(e) + UTIL_AnglesToForward(e->v.v_angle) * 8192, dont_ignore_monsters, e, &tr);
+   UTIL_TraceLine(v_start, v_end, dont_ignore_monsters, e, &tr);
+
+   if (weapon == VALVE_WEAPON_CROWBAR && tr.flFraction >= 1.0f)
+      UTIL_TraceHull(v_start, v_end, dont_ignore_monsters, head_hull, e, &tr);
 
    player.shots++;
    if (sim_is_player(tr.pHit))
