@@ -168,6 +168,7 @@ static int mock_BotOnLadder_count = 0;
 static int mock_BotOffLadder_count = 0;
 void BotOnLadder(bot_t &pBot, float moved_distance) { (void)pBot; (void)moved_distance; mock_BotOnLadder_count++; }
 void BotOffLadder(bot_t &pBot) { (void)pBot; mock_BotOffLadder_count++; }
+void BotJumpOffLadder(bot_t &pBot) { pBot.pEdict->v.button |= IN_JUMP; pBot.f_ladder_jump_time = gpGlobals->time; }
 static int mock_underwater_buttons = 0;
 void BotUnderWater(bot_t &pBot) { pBot.pEdict->v.button |= mock_underwater_buttons; }
 static qboolean mock_BotIsLeavingWater_ret = FALSE;
@@ -2604,6 +2605,11 @@ static int test_BotDoStrafe_ladder_no_waypoint(void)
    bot.b_on_ladder = 1;
    bot.curr_waypoint_index = -1;
 
+   // hovering
+   BotDoStrafe(bot);
+   ASSERT_FLOAT(bot.f_move_speed, 0.0f);
+
+   e->v.button = IN_FORWARD;
    BotDoStrafe(bot);
 
    ASSERT_FLOAT(bot.f_strafe_direction, 0.0f);
@@ -4732,6 +4738,7 @@ static int test_BotDoStrafe_ladder_waypoint_fast(void)
    // Set velocity > 20 in 2D
    e->v.velocity = Vector(0, 30, 0);
    e->v.v_angle = Vector(0, 0, 0); // looking at yaw 0
+   e->v.button = IN_FORWARD;
 
    BotDoStrafe(bot);
 
@@ -5021,6 +5028,42 @@ static int test_BotThink_camping(void)
    bot.b_camp_in_place = FALSE;
    BotThink(bot);
    ASSERT_TRUE(last_forwardmove > 0);
+
+   PASS();
+   return 0;
+}
+
+static int test_BotThink_jump_off_ladder(void)
+{
+   TEST("BotThink: does not stop its own jump off the ladder");
+   setup_engine_funcs();
+   g_engfuncs.pfnRunPlayerMove = capture_RunPlayerMove;
+
+   edict_t *e = mock_alloc_edict();
+   bot_t bot;
+
+   // facing the ladder, backing towards it, moving away in both ways, landed, in water, back on ladder, long ago
+   for (int i = 0; i < 8; i++)
+   {
+      qboolean is_turned = (i == 1 || i == 2);
+      qboolean is_backing = (i == 1 || i == 3);
+
+      setup_alive_bot(bot, e);
+      e->v.velocity = Vector(-270, 0, 0);
+      e->v.v_angle = Vector(-60, is_turned ? 180 : 0, 0);
+      bot.f_move_speed = is_backing ? -300.0f : 300.0f;
+      bot.f_strafe_direction = 1.0f;
+      bot.b_on_ground = (i == 4);
+      bot.b_in_water = (i == 5);
+      bot.b_on_ladder = (i == 6);
+      bot.f_ladder_jump_time = gpGlobals->time - ((i == 7) ? 2.0f : 0.1f);
+
+      BotThinkFinalizeMovement(bot);
+      ASSERT_INT(last_forwardmove != 0.0f, i > 1);
+      ASSERT_INT(last_sidemove != 0.0f, i > 1);
+      // new jump right after landing is not a jump off the ladder
+      ASSERT_INT(bot.f_ladder_jump_time < 0.0f, i == 4 || i == 5);
+   }
 
    PASS();
    return 0;
@@ -5606,6 +5649,7 @@ static int test_BotThink_enemy_on_ladder_jumps(void)
 
    ASSERT_INT(mock_BotShootAtEnemy_count, 1);
    ASSERT_TRUE((e->v.button & IN_JUMP) != 0);
+   ASSERT_FLOAT(bot.f_ladder_jump_time, gpGlobals->time);
 
    PASS();
    return 0;
@@ -5983,6 +6027,7 @@ int main(void)
 
    // Phase 6: BotThink combat
    fail |= test_BotThink_combat_jump_keeps_enemy();
+   fail |= test_BotThink_jump_off_ladder();
    fail |= test_BotThink_jump_run_up();
    fail |= test_BotThink_camping();
    fail |= test_BotThink_enemy_shoot();

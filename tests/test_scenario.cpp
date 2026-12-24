@@ -45,7 +45,7 @@ int bot_chat_lower_percent = 0;
 int default_bot_skill = 1;
 int team_balancetype = 0;
 char *team_blockedlist = NULL;
-float bot_think_spf = SIM_FRAME;
+float bot_think_spf = 0.02f;
 qboolean g_in_intermission = FALSE;
 
 #define SEEDS 10   // each scenario is run with different random numbers
@@ -94,9 +94,15 @@ static void print_trace(ALERT_TYPE atype, char *szFmt, ...)
 // Building the map
 // ============================================================
 
+static void set_frame_rate(float fps)
+{
+   sim_frame_time = bot_think_spf = 1.0f / fps;
+}
+
 static void setup_world(int seed)
 {
    sim_reset();
+   bot_think_spf = sim_frame_time;
    WaypointInit();
    LiftsReset();
    TeleportsReset();
@@ -750,6 +756,133 @@ static int test_ladder(void)
    return 0;
 }
 
+// Long ladder in a shaft, floor at the top is beside the ladder, across the shaft or on both of these sides
+enum { FLOOR_BESIDE, FLOOR_ACROSS, FLOOR_CORNER };
+
+struct shaft_t
+{
+   const char *name;
+   int floor;
+   float gap;
+   float opening;       // height of the way off the ladder
+   float ladder_end;    // above the floor
+   float half_width;    // of the shaft, when floor is across it
+   float side;          // of waypoint behind the shaft
+   int skill;
+   int min_rate;        // frames per second
+};
+
+static void setup_shaft(int seed, const shaft_t &shaft)
+{
+   const int floor = shaft.floor;
+
+   setup_world(seed);
+
+   add_box(-800, -300, -64, 0, 300, 0);
+   add_box(0, -320, -64, 20, 320, 900);
+   add_box(-800, -320, -64, 0, -300, 900);
+   add_box(-800, 300, -64, 0, 320, 900);
+   add_box(-820, -300, -64, -800, 300, 900);
+   mock_alloc_ladder(Vector(-4, -16, 10), Vector(0, 16, 600 + shaft.ladder_end));
+
+   if (floor == FLOOR_ACROSS)
+   {
+      add_box(-800, -300, 568, -shaft.gap, 300, 600);
+      add_box(-shaft.gap, shaft.half_width, 0, 0, 300, 900);
+      add_box(-shaft.gap, -300, 0, 0, -shaft.half_width, 900);
+      if (shaft.opening < 300)
+         add_box(-800, -300, 600 + shaft.opening, -shaft.gap, 300, 900);
+   }
+   else
+   {
+      add_box(-800, -300, 568, 0, -20, 600);
+      if (shaft.opening < 300)
+         add_box(-800, -300, 600 + shaft.opening, 0, -20, 900);
+   }
+
+   add_waypoint(0, -600, 0, 36);
+   add_waypoint(1, -200, 0, 36);
+   add_waypoint(2, -21, 0, 46, W_FL_LADDER);
+   add_waypoint(3, -21, 0, 340, W_FL_LADDER);
+   add_waypoint(4, -21, 0, 636, W_FL_LADDER);
+
+   if (floor == FLOOR_BESIDE)
+      add_waypoint(5, -21, -60, 636);
+   else if (floor == FLOOR_ACROSS)
+      add_waypoint(5, -shaft.gap - 28, shaft.side, 636);
+   else
+      add_waypoint(5, -130, -50, 636);
+
+   add_waypoint(6, -400, -160, 636);
+   for (int i = 0; i < 6; i++)
+      add_path(i, i + 1);
+   set_goal(6);
+   goal_radius = 200;
+}
+
+static qboolean was_at_top;
+static qboolean is_at_goal_or_fallen(void)
+{
+   was_at_top |= bot_edict->v.origin.z > 600;
+   return is_at_goal() || (was_at_top && bot_edict->v.origin.z < 500);
+}
+
+static int test_shaft(void)
+{
+   static const shaft_t shafts[] = {
+      { "shaft: floor beside the ladder", FLOOR_BESIDE, 0, 300, 40, 0, 0, 0, 0 },
+      { "shaft: floor beside the ladder, low way off", FLOOR_BESIDE, 0, 80, 40, 0, 0, 0, 30 },
+      { "shaft: floor beside the ladder, low way off, average bot", FLOOR_BESIDE, 0, 80, 40, 0, 0, 2, 30 },
+      { "shaft: floor beside the ladder, ladder ends at the floor", FLOOR_BESIDE, 0, 300, 0, 0, 0, 0, 0 },
+      { "shaft: floor across the shaft", FLOOR_ACROSS, 62, 300, 40, 300, 20, 0, 0 },
+      { "shaft: floor across the shaft, average bot", FLOOR_ACROSS, 62, 300, 40, 300, 20, 2, 0 },
+      { "shaft: floor across a wide shaft", FLOOR_ACROSS, 80, 300, 40, 300, 20, 0, 0 },
+      { "shaft: floor across the shaft, short ladder", FLOOR_ACROSS, 62, 300, 16, 300, 20, 0, 0 },
+      { "shaft: floor across the shaft, very short ladder", FLOOR_ACROSS, 62, 300, 12, 300, 20, 2, 30 },
+      { "shaft: floor across a narrow shaft, waypoint aside", FLOOR_ACROSS, 62, 300, 40, 24, 60, 0, 0 },
+      { "shaft: floor across a narrow shaft, worst bot", FLOOR_ACROSS, 62, 300, 40, 24, 0, 4, 50 },
+      { "shaft: waypoint is behind the shaft, floor beside ladder", FLOOR_CORNER, 0, 300, 40, 0, 0, 0, 0 },
+   };
+   static const int rates[] = { 50, 30, 20 };   // 30 is the default
+
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      for (size_t i = 0; i < sizeof(shafts) / sizeof(shafts[0]); i++)
+      {
+         for (int rate : rates)
+         {
+            if (rate < shafts[i].min_rate)
+               continue;
+
+            TEST(shafts[i].name);
+            setup_shaft(seed, shafts[i]);
+            set_frame_rate(rate);
+            start_bot(Vector(-600, 0, 37));
+            bot.bot_skill = shafts[i].skill;
+            ASSERT_TRUE(run_until(is_on_ladder, 20));
+            bot_edict->v.origin.z += seed;   // gets to the top at different heights
+            was_at_top = FALSE;
+            ASSERT_TRUE(run_until(is_at_goal_or_fallen, 15));
+            ASSERT_TRUE(is_at_goal());
+            PASS();
+         }
+      }
+
+      for (int rate : rates)
+      {
+         TEST("shaft: from a landing just below the floor");
+         static const shaft_t shaft = { "", FLOOR_BESIDE, 0, 300, 40, 0, 0, 0, 0 };
+         setup_shaft(seed, shaft);
+         add_box(-62, -20, 0, 0, 300, 560);
+         set_frame_rate(rate);
+         start_bot(Vector(-30, 20 + seed, 597));
+         ASSERT_TRUE(run_until(is_at_goal, 20));
+         PASS();
+      }
+   }
+   return 0;
+}
+
 // ============================================================
 // Room with breakable wall in the middle
 // ============================================================
@@ -954,7 +1087,7 @@ static int test_unreachable_item(void)
       for (float end = gpGlobals->time + 60; gpGlobals->time < end; )
       {
          sim_frame();
-         time += is_getting_item() ? SIM_FRAME : 0;
+         time += is_getting_item() ? sim_frame_time : 0;
       }
       ASSERT_TRUE(time < 16);
       PASS();
@@ -1061,6 +1194,7 @@ int main(void)
    fail |= test_lift_basic();
    fail |= test_enemy_at_lift();
    fail |= test_ladder();
+   fail |= test_shaft();
    fail |= test_breakable();
    fail |= test_death_in_camp();
    fail |= test_item_at_corner();
