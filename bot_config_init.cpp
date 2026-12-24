@@ -48,7 +48,7 @@ void BotLogoInit(void)
       {
          length = strlen(logo_buffer);
 
-         if (logo_buffer[length-1] == '\n')
+         if (length > 0 && logo_buffer[length-1] == '\n')
          {
             logo_buffer[length-1] = 0;  // remove '\n'
             length--;
@@ -99,7 +99,7 @@ void BotNameInit( void )
       {
          length = strlen(name_buffer);
 
-         if (name_buffer[length-1] == '\n')
+         if (length > 0 && name_buffer[length-1] == '\n')
          {
             name_buffer[length-1] = 0;  // remove '\n'
             length--;

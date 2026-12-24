@@ -112,7 +112,7 @@ void LoadBotChat(void)
 
       length = strlen(buffer);
 
-      if (buffer[length-1] == '\n')
+      if (length > 0 && buffer[length-1] == '\n')
       {
          buffer[length-1] = 0;  // remove '\n'
          length--;

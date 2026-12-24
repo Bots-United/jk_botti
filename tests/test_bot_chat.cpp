@@ -115,7 +115,7 @@ static void init_temp_dir(void)
    }
 }
 
-static int create_chat_file(const char *content)
+static int create_chat_file(const char *content, size_t content_size = 0)
 {
    init_temp_dir();
 
@@ -125,7 +125,7 @@ static int create_chat_file(const char *content)
 
    FILE *fp = fopen(path, "w");
    if (!fp) return -1;
-   fputs(content, fp);
+   fwrite(content, 1, content_size ? content_size : strlen(content), fp);
    fclose(fp);
 
    return chdir(test_tmpdir);
@@ -767,6 +767,18 @@ static int test_LoadBotChat(void)
       "hello\n"
       "\n"
    );
+   LoadBotChat();
+   ASSERT_INT(bot_chat_count, 1);
+   ASSERT_STR(bot_chat[0].text, "hello");
+   remove_chat_file();
+   PASS();
+
+   TEST("line starting with NUL is skipped");
+   reset_chat_state();
+   {
+      static const char content[] = "[bot_chat]\n\0hidden\nhello\n";
+      create_chat_file(content, sizeof(content) - 1);
+   }
    LoadBotChat();
    ASSERT_INT(bot_chat_count, 1);
    ASSERT_STR(bot_chat[0].text, "hello");
