@@ -954,6 +954,84 @@ static int test_jump_missed(void)
    return 0;
 }
 
+static int test_jump_landed_short(void)
+{
+   static const struct { float x, planned; qboolean wall, pit, landed; } cases[] = {
+      { 310, 400, FALSE, FALSE, TRUE },
+      { 310, 400, TRUE, FALSE, FALSE },
+      { 310, 400, FALSE, TRUE, FALSE },
+      { 310, 330, TRUE, FALSE, TRUE },
+      { 560, 400, FALSE, FALSE, TRUE },   // too long
+   };
+
+   TEST("BotFollowJumpLink: jump is good when bot can walk the rest");
+   for (const auto &c : cases)
+   {
+      bot_t &bot = setup_platforms(300, 0);
+      find_links();
+      BotJumpSelectRoute(bot, 3);
+      bot.jump_link.v_land = Vector(c.planned, 0, 36);
+
+      if (c.wall)
+         add_box(350, -300, 0, 352, 300, 100);
+      if (c.pit)
+      {
+         boxes[1].maxs[0] = 330;
+         add_box(380, -300, -64, 900, 300, 0);
+      }
+
+      bot.jump_state = JUMP_FLYING;
+      bot.f_jump_state_time = gpGlobals->time - 1;
+      bot.f_longjump_time = gpGlobals->time;
+      bot.pEdict->v.origin = Vector(c.x, 0, 36);
+      BotFollowJumpLink(bot, FALSE);
+      ASSERT_INT(bot.jump_state, JUMP_NONE);
+      ASSERT_INT(bot.stats.jumps, c.landed);
+      ASSERT_INT(bot.stats.jumps_failed, !c.landed);
+      ASSERT_INT(bot.curr_waypoint_index, c.landed ? 1 : -1);
+   }
+
+   PASS();
+   return 0;
+}
+
+static int test_jump_landed_ducked_or_wet(void)
+{
+   static const struct { float x; qboolean ducking, water, ground, landed; } cases[] = {
+      { 310, FALSE, FALSE, TRUE, TRUE },
+      { 310, TRUE, FALSE, TRUE, TRUE },
+      { 400, FALSE, FALSE, TRUE, TRUE },   // at the waypoint
+      { 390, FALSE, TRUE, FALSE, FALSE },
+      { 390, FALSE, TRUE, TRUE, FALSE },
+      { 390, FALSE, FALSE, FALSE, FALSE },   // on ladder
+   };
+
+   TEST("BotFollowJumpLink: walks the rest after landing ducked, not in water");
+   for (const auto &c : cases)
+   {
+      bot_t &bot = setup_platforms(300, 0);
+      find_links();
+      BotJumpSelectRoute(bot, 3);
+      bot.jump_link.v_land = Vector(500, 0, 36);
+      add_box(330, -300, 0, 900, 300, 10);   // low step
+
+      bot.jump_state = JUMP_FLYING;
+      bot.f_jump_state_time = gpGlobals->time - 1;
+      bot.f_longjump_time = gpGlobals->time;
+      bot.b_ducking = c.ducking;
+      bot.b_in_water = c.water;
+      bot.b_on_ground = c.ground;
+      bot.b_on_ladder = !c.ground && !c.water;
+      bot.pEdict->v.origin = Vector(c.x, 0, (c.x > 330 ? 46 : 36) - (c.ducking ? 18 : 0));
+      BotFollowJumpLink(bot, FALSE);
+      ASSERT_INT(bot.stats.jumps, c.landed);
+      ASSERT_INT(bot.stats.jumps_failed, !c.landed);
+   }
+
+   PASS();
+   return 0;
+}
+
 static int test_jump_fell_before(void)
 {
    TEST("BotFollowJumpLink: fell down before the jump");
@@ -1688,6 +1766,7 @@ int main(void)
    fail |= test_route_uses_link();
    fail |= test_route_goes_to_link();
    fail |= test_wants_route_longjump();
+   fail |= test_launch_place_is_forgotten();
    fail |= test_route_mine_at_launch();
    fail |= test_jump_waypoint_changed();
    fail |= test_jump_stuck_in_air();
@@ -1701,6 +1780,8 @@ int main(void)
    fail |= test_jump_too_far();
    fail |= test_jump_interrupted();
    fail |= test_jump_missed();
+   fail |= test_jump_landed_short();
+   fail |= test_jump_landed_ducked_or_wet();
    fail |= test_jump_fell_before();
 
    fail |= test_gauss_links();
@@ -1724,7 +1805,6 @@ int main(void)
    fail |= test_longjump_attack();
    fail |= test_longjump_items();
    fail |= test_longjump_conditions();
-   fail |= test_launch_place_is_forgotten();
    fail |= test_longjump_cancel();
 
    printf("\n%d/%d tests passed\n", tests_passed, tests_run);

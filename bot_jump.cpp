@@ -1234,6 +1234,20 @@ static void BotJumpRunUp(bot_t &pBot)
 }
 
 
+// Last two steps are not checked.
+static qboolean BotCanWalkFromLanding(const bot_t &pBot, const Vector &v_waypoint)
+{
+   if (!pBot.b_on_ground || pBot.b_in_water)
+      return FALSE;
+
+   const Vector v_floor = pBot.pEdict->v.origin + Vector(0, 0, pBot.b_ducking ? 18 : 0);
+   const Vector v_way = (v_waypoint - v_floor).Make2D();
+   const float distance = v_way.Length();
+
+   return JumpWalkDistance(v_floor, v_way.Normalize(), distance) + 32.0f >= distance;
+}
+
+
 static void BotJumpCheckLanding(bot_t &pBot)
 {
    if (MAX(pBot.f_longjump_time, pBot.f_jump_state_time + JUMP_MAX_FLIGHT_TIME) + 1.0f < gpGlobals->time)
@@ -1255,7 +1269,9 @@ static void BotJumpCheckLanding(bot_t &pBot)
 
    Vector v_miss = pBot.pEdict->v.origin - pBot.jump_link.v_land;
 
-   if (v_miss.Make2D().Length() > 2.0f * JUMP_MAX_MISS || fabs(v_miss.z) > 60.0f)
+   // good enough when bot can walk the rest
+   if (fabs(v_miss.z) > 60.0f || (v_miss.Make2D().Length() > 2.0f * JUMP_MAX_MISS &&
+       !BotCanWalkFromLanding(pBot, waypoints[pBot.jump_link.dst].origin)))
    {
       BotAbortJump(pBot, "missed");
       return;

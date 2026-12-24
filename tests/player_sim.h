@@ -27,6 +27,7 @@ typedef struct
    float next_shot;
    float gauss_start;      // >0 when charging
    float gauss_burn;       // last time charging took ammo
+   int gauss_ammo_used;    // not told to player yet
    Vector v_spawn;
    int spawns;
    int shots;
@@ -191,6 +192,7 @@ static void sim_spawn(edict_t *e)
 
    player.spawns++;
    player.duck_start = player.next_shot = player.gauss_start = 0;
+   player.gauss_ammo_used = 0;
 
    if (e != &mock_edicts[SIM_BOT])
       return;
@@ -469,10 +471,19 @@ static void sim_place_tripmine(bot_t &bot)
 
 static void sim_use_gauss_ammo(bot_t &bot)
 {
+   sim_player(bot.pEdict).gauss_ammo_used++;
+}
+
+// Game sends ammo counts when the next move starts, after bot has already decided it
+static void sim_update_ammo(bot_t &bot)
+{
+   sim_player_t &player = sim_player(bot.pEdict);
    int &ammo = bot.m_rgAmmo[sim_ammo_index(VALVE_WEAPON_GAUSS)];
 
-   ammo = MAX(0, ammo - 1);
-   bot.current_weapon.iAmmo1 = ammo;
+   ammo = MAX(0, ammo - player.gauss_ammo_used);
+   if (player.gauss_ammo_used > 0 && bot.current_weapon.iId == VALVE_WEAPON_GAUSS)
+      bot.current_weapon.iAmmo1 = ammo;
+   player.gauss_ammo_used = 0;
 }
 
 static void sim_weapon(bot_t &bot, int buttons)
@@ -482,7 +493,7 @@ static void sim_weapon(bot_t &bot, int buttons)
    int weapon = bot.current_weapon.iId;
 
    // shot is released also when there is nothing left to charge
-   qboolean has_ammo = bot.m_rgAmmo[sim_ammo_index(VALVE_WEAPON_GAUSS)] > 0;
+   qboolean has_ammo = bot.m_rgAmmo[sim_ammo_index(VALVE_WEAPON_GAUSS)] > player.gauss_ammo_used;
 
    if (weapon == VALVE_WEAPON_GAUSS && (buttons & IN_ATTACK2) && has_ammo)
    {
@@ -711,6 +722,9 @@ static void sim_run_player_move(edict_t *e, const float *viewangles, float forwa
       player.old_buttons = buttons;
       return;
    }
+
+   if (e == bots[0].pEdict)
+      sim_update_ammo(bots[0]);
 
    sim_unstick(e);
    sim_check_ground(e);
