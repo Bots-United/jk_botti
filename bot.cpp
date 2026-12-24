@@ -2077,6 +2077,10 @@ static void BotWanderHandleStuck(bot_t &pBot, float moved_distance)
 
       pBot.f_dont_avoid_wall_time = gpGlobals->time + 1.0;
 
+      // jumping, usually out of water: ducked player gets only over lower edges, and bot has to keep going
+      if (pEdict->v.button & IN_JUMP)
+         return;
+
       // time spent with an item is not taken from the waypoint
       if (pBot.pBotPickupItem == NULL)
          pBot.f_look_for_waypoint_time = gpGlobals->time + 1.0;
@@ -2929,7 +2933,7 @@ static void BotThinkAdjustSpeedForWaypoint(bot_t &pBot)
       {
          // this might be duck-jump waypoint.. check if waypoint is at lower height than current bot origin
          // (ducked player is not lifted from water over the edge)
-         if((pBot.b_in_water && !(BotIsLeavingWater(pBot) && (pEdict->v.button & IN_JUMP))) || waypoints[pBot.curr_waypoint_index].origin.z < pEdict->v.origin.z)
+         if((pBot.b_in_water && !(pEdict->v.button & IN_JUMP)) || waypoints[pBot.curr_waypoint_index].origin.z < pEdict->v.origin.z)
             pEdict->v.button |= IN_DUCK;  // duck down while moving forward
       }
 

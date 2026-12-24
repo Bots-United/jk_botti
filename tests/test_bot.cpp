@@ -168,7 +168,8 @@ static int mock_BotOnLadder_count = 0;
 static int mock_BotOffLadder_count = 0;
 void BotOnLadder(bot_t &pBot, float moved_distance) { (void)pBot; (void)moved_distance; mock_BotOnLadder_count++; }
 void BotOffLadder(bot_t &pBot) { (void)pBot; mock_BotOffLadder_count++; }
-void BotUnderWater(bot_t &pBot) { (void)pBot; }
+static int mock_underwater_buttons = 0;
+void BotUnderWater(bot_t &pBot) { pBot.pEdict->v.button |= mock_underwater_buttons; }
 static qboolean mock_BotIsLeavingWater_ret = FALSE;
 qboolean BotIsLeavingWater(const bot_t &pBot) { (void)pBot; return mock_BotIsLeavingWater_ret; }
 static qboolean mock_lift_control = FALSE;
@@ -1949,6 +1950,30 @@ static void look_for_items(bot_t &bot, float seconds)
       if (bot.f_find_item <= gpGlobals->time)
          BotFindItem(bot);
    }
+}
+
+static int test_BotWanderHandleStuck_in_water(void)
+{
+   TEST("BotWanderHandleStuck: ducks when stuck in water, but not when jumping");
+   setup_engine_funcs();
+
+   edict_t *e = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, e);
+   bot.b_in_water = TRUE;
+   bot.f_prev_speed = 100.0f;
+   for (int jump = 0; jump < 2; jump++)
+   {
+      e->v.button = jump ? IN_JUMP : 0;
+      bot.f_look_for_waypoint_time = 0;
+      bot.f_dont_avoid_wall_time = 0;
+      BotWanderHandleStuck(bot, 0.0f);
+      ASSERT_INT(e->v.button, jump ? IN_JUMP : IN_DUCK);
+      ASSERT_INT(bot.f_look_for_waypoint_time > gpGlobals->time, !jump);
+      ASSERT_TRUE(bot.f_dont_avoid_wall_time > gpGlobals->time);
+   }
+   PASS();
+   return 0;
 }
 
 static int test_BotFindItem_keeps_turning(void)
@@ -3732,7 +3757,7 @@ static int test_BotJustWanderAround_button_use(void)
 
 static int test_BotJustWanderAround_stuck_water(void)
 {
-   TEST("BotJustWanderAround: stuck in water -> ducks");
+   TEST("BotJustWanderAround: stuck in water -> ducks, unless jumping");
    setup_engine_funcs();
 
    edict_t *e = mock_alloc_edict();
@@ -3755,6 +3780,14 @@ static int test_BotJustWanderAround_stuck_water(void)
    BotJustWanderAround(bot, 0.5f); // moved_distance <= 1.0 && f_prev_speed >= 1.0
 
    ASSERT_TRUE(FBitSet(e->v.button, IN_DUCK));
+
+   // jump that is started on the same frame
+   e->v.button = 0;
+   mock_underwater_buttons = IN_JUMP;
+   BotJustWanderAround(bot, 0.5f);
+   mock_underwater_buttons = 0;
+
+   ASSERT_INT(e->v.button & (IN_DUCK | IN_JUMP), IN_JUMP);
 
    PASS();
    return 0;
@@ -5383,14 +5416,12 @@ static int test_crouch_waypoint_in_water(void)
    PASS();
 
    TEST("BotThinkAdjustSpeedForWaypoint: jumping from water to crouch waypoint -> no duck");
-   mock_BotIsLeavingWater_ret = TRUE;
    e->v.button = 0;
    BotThinkAdjustSpeedForWaypoint(bot);
    ASSERT_TRUE(e->v.button & IN_DUCK);
    e->v.button = IN_JUMP;
    BotThinkAdjustSpeedForWaypoint(bot);
    ASSERT_FALSE(e->v.button & IN_DUCK);
-   mock_BotIsLeavingWater_ret = FALSE;
 
    waypoints[0].flags = 0;
    PASS();
@@ -5845,6 +5876,7 @@ int main(void)
    fail |= test_BotFindItem_tripmine_shootable();
    fail |= test_BotFindItem_behind_fov();
    fail |= test_BotFindItem_nodraw_ignored();
+   fail |= test_BotWanderHandleStuck_in_water();
    fail |= test_BotFindItem_keeps_turning();
    fail |= test_BotFindItem_forget_old();
    fail |= test_BotFindItem_healthcharger();
