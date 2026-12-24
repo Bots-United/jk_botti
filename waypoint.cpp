@@ -359,9 +359,15 @@ static void WaypointDeletePath(short int del_index)
 // initial call. subsequent calls will return other paths if they exist.)
 int WaypointFindPath(int &path_index, int waypoint_index)
 {
+   if (waypoint_index < 0 || waypoint_index >= MAX_WAYPOINTS)
+      return -1;
+
    PATH &p = paths[waypoint_index];
 
-   while(++path_index < p.last_idx_used)
+   if (path_index < -1)
+      path_index = -1;
+
+   while(++path_index < p.last_idx_used && path_index < MAX_PATH_INDEX)
       if(p.index[path_index] != -1)
          return(p.index[path_index]);
 

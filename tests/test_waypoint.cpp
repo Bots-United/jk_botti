@@ -486,6 +486,23 @@ static int test_WaypointFindPath(void)
    }
    PASS();
 
+   TEST("handles out-of-bounds waypoint_index and path_index");
+   reset_waypoint_state();
+   setup_waypoint(0, Vector(0,0,0), 0, 0);
+   setup_waypoint(1, Vector(100,0,0), 0, 0);
+   setup_path(0, 1);
+   {
+      int pi = -1;
+      ASSERT_INT(WaypointFindPath(pi, -1), -1);
+      ASSERT_INT(WaypointFindPath(pi, MAX_WAYPOINTS), -1);
+      pi = -5;
+      ASSERT_INT(WaypointFindPath(pi, 0), 1);
+      paths[0].last_idx_used = MAX_PATH_INDEX + 10;
+      pi = MAX_PATH_INDEX - 1;
+      ASSERT_INT(WaypointFindPath(pi, 0), -1);
+   }
+   PASS();
+
    return 0;
 }
 
