@@ -77,7 +77,8 @@ typedef int BOOL;
 #define WPT_GOAL_SNIPE     12
 #define WPT_GOAL_CAMP      13
 
-#define BOT_MAX_WATER_TIME 10.0f  // seconds in water before bot starts to look for way out
+#define BOT_MAX_WATER_TIME 10.0f  // seconds in water before bot looks for way out, also pause between tries
+#define MAX_CLIMB_FROM_WATER 72.0f  // height of waypoint above surface: edge at top of the swimmer, player standing on it
 #define BOT_LEAVE_WATER_TIME 30.0f  // seconds to try before giving up for a while
 
 // instant damage (from cbase.h)
@@ -271,6 +272,8 @@ typedef struct
    float f_exit_water_time;
    float f_enter_water_time;         // when current swim started, 0 = not swimming
    float f_last_water_time;
+   float f_leave_water_time;         // when bot started to leave water, 0 = not leaving
+   float f_leave_water_retry_time;   // no new try before this
 
    float f_waypoint_time;
    float f_waypoint_heading_time;    // when bot was last heading to the waypoint

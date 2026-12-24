@@ -2221,7 +2221,7 @@ int WaypointFindNearestLand(int src)
 
    for (int index = 0; index < num_waypoints; index++)
    {
-      if (index == src || (waypoints[index].flags & (W_FL_DELETED | W_FL_AIMING | W_FL_LADDER | W_FL_LIFT_END | W_FL_TELEPORT)))
+      if (waypoints[index].flags & (W_FL_DELETED | W_FL_AIMING | W_FL_LADDER | W_FL_LIFT_END | W_FL_TELEPORT))
          continue;
 
       float distance = WaypointDistanceFromTo(src, index);

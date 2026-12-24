@@ -5380,6 +5380,17 @@ static int test_crouch_waypoint_in_water(void)
    bot.b_in_water = TRUE;
    BotThinkAdjustSpeedForWaypoint(bot);
    ASSERT_TRUE(e->v.button & IN_DUCK);
+   PASS();
+
+   TEST("BotThinkAdjustSpeedForWaypoint: jumping from water to crouch waypoint -> no duck");
+   mock_BotIsLeavingWater_ret = TRUE;
+   e->v.button = 0;
+   BotThinkAdjustSpeedForWaypoint(bot);
+   ASSERT_TRUE(e->v.button & IN_DUCK);
+   e->v.button = IN_JUMP;
+   BotThinkAdjustSpeedForWaypoint(bot);
+   ASSERT_FALSE(e->v.button & IN_DUCK);
+   mock_BotIsLeavingWater_ret = FALSE;
 
    waypoints[0].flags = 0;
    PASS();

@@ -118,10 +118,13 @@ int WaypointFindNearestGoal(edict_t *pEntity, int src, int flags, int itemflags,
    return mock_WaypointFindNearestGoal_result;
 }
 
+static int mock_waypoint_after_fight = -1;
 void BotRemoveEnemy(bot_t &pBot, qboolean b_keep_tracking, const char *reason)
 {
    (void)b_keep_tracking; (void)reason;
    pBot.pBotEnemy = NULL;
+   if (mock_waypoint_after_fight != -1)
+      pBot.curr_waypoint_index = mock_waypoint_after_fight;
 }
 
 static qboolean mock_on_lift_at_waypoint = FALSE;
@@ -248,6 +251,7 @@ static void setup_waypoint(int index, Vector origin, int flags = 0, int itemflag
 
 static void reset_navigate_mocks(void)
 {
+   memset(weapon_defs, 0, sizeof(weapon_defs));
    mock_WaypointFindNearest_result = -1;
    mock_WaypointFindReachable_result = -1;
    mock_WaypointRouteFromTo_result = WAYPOINT_UNREACHABLE;
@@ -5634,6 +5638,25 @@ static void trace_wall_at_x20(const float *v1, const float *v2,
       ptr->flFraction = 0.5f;
 }
 
+extern int submod_weaponflag;
+
+static edict_t *alloc_enemy(void)
+{
+   edict_t *enemy = mock_alloc_edict();
+   enemy->v.health = 100;
+   enemy->v.takedamage = DAMAGE_YES;
+   enemy->v.solid = SOLID_SLIDEBOX;
+   return enemy;
+}
+
+static void give_only_weapon(bot_t &bot, int id)
+{
+   bot.pEdict->v.weapons = 1u << id;
+   weapon_defs[id].iAmmo1 = 1;
+   weapon_defs[id].iAmmo2 = -1;
+   bot.m_rgAmmo[1] = 10;
+}
+
 static edict_t *setup_swimming_bot(bot_t &bot)
 {
    mock_reset();
@@ -5646,6 +5669,9 @@ static edict_t *setup_swimming_bot(bot_t &bot)
    setup_bot_for_test(bot, pEdict);
    pEdict->v.origin = Vector(0, 0, -20);
    bot.b_in_water = TRUE;
+   InitWeaponSelect(SUBMOD_HLDM);
+   submod_weaponflag = WEAPON_SUBMOD_HLDM;
+   give_only_weapon(bot, VALVE_WEAPON_CROSSBOW);
 
    setup_waypoint(0, Vector(60, 0, -20));
    setup_waypoint(1, Vector(100, 0, 40));
@@ -5653,6 +5679,14 @@ static edict_t *setup_swimming_bot(bot_t &bot)
    bot.f_waypoint_time = gpGlobals->time;
    mock_WaypointFindNearestLand_result = 1;
    return pEdict;
+}
+
+static void setup_unarmed_fight(bot_t &bot)
+{
+   setup_swimming_bot(bot);
+   give_only_weapon(bot, VALVE_WEAPON_CROWBAR);
+   bot.pBotEnemy = alloc_enemy();
+   mock_WaypointFindNearest_result = 0;
 }
 
 static void set_leaving_water(bot_t &bot, int waypoint)
@@ -5677,9 +5711,10 @@ static int test_water_time_limit(void)
    PASS();
 
    TEST("BotCheckWaterTime: long swim -> land becomes goal, enemy forgotten");
-   enemy = mock_alloc_edict();
+   enemy = alloc_enemy();
    bot.pBotEnemy = enemy;
    bot.pBotPickupItem = enemy;
+   mock_WaypointFindNearest_result = 0;
    gpGlobals->time = 100.0f + BOT_MAX_WATER_TIME;
    BotCheckWaterTime(bot);
    ASSERT_TRUE(BotIsLeavingWater(bot));
@@ -5721,7 +5756,10 @@ static int test_water_time_limit(void)
    gpGlobals->time += BOT_LEAVE_WATER_TIME;
    BotCheckWaterTime(bot);
    ASSERT_FALSE(BotIsLeavingWater(bot));
-   ASSERT_FLOAT(bot.f_enter_water_time, gpGlobals->time);
+   ASSERT_FLOAT(bot.f_leave_water_retry_time, gpGlobals->time + BOT_MAX_WATER_TIME);
+   gpGlobals->time += BOT_MAX_WATER_TIME;
+   BotCheckWaterTime(bot);
+   ASSERT_TRUE(BotIsLeavingWater(bot));
    PASS();
 
    TEST("BotCheckWaterTime: no way out or no waypoint -> no goal");
@@ -5741,6 +5779,243 @@ static int test_water_time_limit(void)
    gpGlobals->time += 1.0f;
    mock_WaypointFindNearest_result = 0;
    BotCheckWaterTime(bot);
+   ASSERT_TRUE(BotIsLeavingWater(bot));
+   PASS();
+
+   return 0;
+}
+
+static int test_leave_water_unarmed(void)
+{
+   bot_t bot;
+   static const struct { int weapon; int ammo; qboolean leave; } cases[] = {
+      { VALVE_WEAPON_CROSSBOW, 10, FALSE },
+      { VALVE_WEAPON_GLOCK, 10, FALSE },
+      { VALVE_WEAPON_RPG, 10, FALSE },
+      { VALVE_WEAPON_HORNETGUN, 10, FALSE },
+      { VALVE_WEAPON_CROSSBOW, 0, TRUE },
+      { VALVE_WEAPON_RPG, 0, TRUE },
+      { VALVE_WEAPON_SHOTGUN, 10, TRUE },
+      { VALVE_WEAPON_HANDGRENADE, 10, TRUE },
+      { VALVE_WEAPON_SATCHEL, 10, TRUE },
+      { VALVE_WEAPON_CROWBAR, 10, TRUE },
+   };
+
+   TEST("BotCheckWaterTime: does not fight without ranged weapon for water");
+   for (unsigned int i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+   {
+      setup_swimming_bot(bot);
+      give_only_weapon(bot, cases[i].weapon);
+      bot.m_rgAmmo[1] = cases[i].ammo;
+      bot.pBotEnemy = alloc_enemy();
+      mock_WaypointFindNearest_result = 0;
+      BotCheckWaterTime(bot);
+      ASSERT_INT(BotIsLeavingWater(bot), cases[i].leave);
+      ASSERT_INT(bot.pBotEnemy == NULL, cases[i].leave);
+   }
+   PASS();
+
+   TEST("BotCheckWaterTime: unarmed without enemy -> leaves only after long swim");
+   setup_unarmed_fight(bot);
+   bot.pBotEnemy = NULL;
+   BotCheckWaterTime(bot);
+   gpGlobals->time += BOT_MAX_WATER_TIME - 1.0f;
+   BotCheckWaterTime(bot);
+   ASSERT_FALSE(BotIsLeavingWater(bot));
+   gpGlobals->time += 1.0f;
+   BotCheckWaterTime(bot);
+   ASSERT_TRUE(BotIsLeavingWater(bot));
+   PASS();
+
+   TEST("BotCheckWaterTime: started exit is finished after enemy is forgotten");
+   setup_unarmed_fight(bot);
+   BotCheckWaterTime(bot);
+   ASSERT_PTR_NULL(bot.pBotEnemy);
+   gpGlobals->time += 1.0f;
+   BotCheckWaterTime(bot);
+   ASSERT_TRUE(BotIsLeavingWater(bot));
+   PASS();
+
+   TEST("BotCheckWaterTime: not in water -> weapon does not matter");
+   setup_unarmed_fight(bot);
+   bot.b_in_water = FALSE;
+   bot.b_on_ground = TRUE;
+   BotCheckWaterTime(bot);
+   ASSERT_FALSE(BotIsLeavingWater(bot));
+   PASS();
+
+   TEST("BotCheckWaterTime: started exit is finished with new weapon too");
+   setup_unarmed_fight(bot);
+   BotCheckWaterTime(bot);
+   ASSERT_TRUE(BotIsLeavingWater(bot));
+   give_only_weapon(bot, VALVE_WEAPON_CROSSBOW);
+   gpGlobals->time += 1.0f;
+   BotCheckWaterTime(bot);
+   ASSERT_TRUE(BotIsLeavingWater(bot));
+   PASS();
+
+   TEST("BotCheckWaterTime: no way out -> keeps enemy, next try only if still unarmed");
+   for (int found_weapon = 0; found_weapon < 2; found_weapon++)
+   {
+      setup_unarmed_fight(bot);
+      mock_WaypointFindNearestLand_result = -1;
+      BotCheckWaterTime(bot);
+      ASSERT_FALSE(BotIsLeavingWater(bot));
+      ASSERT_PTR_NOT_NULL(bot.pBotEnemy);
+      mock_WaypointFindNearestLand_result = 1;
+      gpGlobals->time += 0.5f;
+      BotCheckWaterTime(bot);
+      ASSERT_FALSE(BotIsLeavingWater(bot));
+      if (found_weapon)
+         give_only_weapon(bot, VALVE_WEAPON_CROSSBOW);
+      gpGlobals->time += 0.5f;
+      BotCheckWaterTime(bot);
+      ASSERT_INT(BotIsLeavingWater(bot), !found_weapon);
+   }
+   PASS();
+
+   TEST("nav timeout while leaving water -> pause before next try");
+   setup_unarmed_fight(bot);
+   BotCheckWaterTime(bot);
+   ASSERT_TRUE(BotIsLeavingWater(bot));
+   gpGlobals->time += 6.0f;
+   BotHeadTowardWaypoint_CheckTimeout(bot);
+   ASSERT_INT(bot.waypoint_goal, -1);
+   ASSERT_INT(bot.wpt_goal_type, WPT_GOAL_NONE);
+   ASSERT_FLOAT(bot.f_waypoint_goal_time, 0.0f);
+   bot.pBotEnemy = alloc_enemy();
+   BotCheckWaterTime(bot);
+   ASSERT_FALSE(BotIsLeavingWater(bot));
+   gpGlobals->time += BOT_MAX_WATER_TIME;
+   bot.curr_waypoint_index = 0;
+   bot.pBotEnemy = alloc_enemy();
+   BotCheckWaterTime(bot);
+   ASSERT_TRUE(BotIsLeavingWater(bot));
+   PASS();
+
+   TEST("nav timeout with other goal does not delay leaving");
+   setup_swimming_bot(bot);
+   bot.f_waypoint_time = gpGlobals->time - 6.0f;
+   BotHeadTowardWaypoint_CheckTimeout(bot);
+   ASSERT_FLOAT(bot.f_leave_water_retry_time, 0.0f);
+   PASS();
+
+   TEST("leaving water: time used for old goal is not time of the exit");
+   setup_unarmed_fight(bot);
+   bot.f_waypoint_time = gpGlobals->time - 4.5f;
+   BotCheckWaterTime(bot);
+   gpGlobals->time += 4.0f;
+   BotHeadTowardWaypoint_CheckTimeout(bot);
+   ASSERT_TRUE(BotIsLeavingWater(bot));
+   PASS();
+
+   TEST("leaving water: avoided lift on the route -> pause before next try");
+   setup_swimming_bot(bot);
+   set_leaving_water(bot, 0);
+   mock_WaypointRouteFromTo_result = 1;
+   mock_avoided_lift = 1;
+   BotHeadTowardWaypointFindNextRoute(bot, FALSE);
+   mock_avoided_lift = -1;
+   ASSERT_FALSE(BotIsLeavingWater(bot));
+   ASSERT_FLOAT(bot.f_leave_water_retry_time, gpGlobals->time + BOT_MAX_WATER_TIME);
+   PASS();
+
+   TEST("leaving water: staying at the land waypoint does not give more time");
+   setup_swimming_bot(bot);
+   set_leaving_water(bot, 1);
+   mock_WaypointRouteFromTo_result = 1;
+   bot.f_waypoint_time = gpGlobals->time - 3.0f;
+   ASSERT_TRUE(BotHeadTowardWaypointFindNextRoute(bot, FALSE));
+   ASSERT_INT(bot.curr_waypoint_index, 1);
+   ASSERT_FLOAT(bot.f_waypoint_time, gpGlobals->time - 3.0f);
+   PASS();
+
+   TEST("BotCheckWaterTime: land waypoint too high to climb to is not the exit");
+   for (int nearest = -1; nearest < 2; nearest++)
+   {
+      setup_unarmed_fight(bot);
+      waypoints[1].origin.z = 100;
+      bot.curr_waypoint_index = 1;
+      mock_WaypointFindNearest_result = nearest;
+      BotCheckWaterTime(bot);
+      ASSERT_INT(BotIsLeavingWater(bot), nearest == 0);
+      ASSERT_INT(bot.curr_waypoint_index, nearest == 0 ? 0 : 1);
+   }
+   PASS();
+
+   TEST("BotCheckWaterTime: too high land waypoint in slime and lava too");
+   for (int lava = 0; lava < 2; lava++)
+   {
+      setup_unarmed_fight(bot);
+      bot.pBotEnemy = NULL;
+      bot.f_enter_water_time = gpGlobals->time - BOT_MAX_WATER_TIME;
+      mock_point_contents_fn = lava ?
+         [](const float *origin) -> int { return origin[2] < 0.0f ? CONTENTS_LAVA : CONTENTS_EMPTY; } :
+         [](const float *origin) -> int { return origin[2] < 0.0f ? CONTENTS_SLIME : CONTENTS_EMPTY; };
+      waypoints[1].origin.z = 100;
+      bot.curr_waypoint_index = 1;
+      BotCheckWaterTime(bot);
+      ASSERT_TRUE(BotIsLeavingWater(bot));
+      ASSERT_INT(bot.curr_waypoint_index, 0);
+   }
+   PASS();
+
+   TEST("BotCheckWaterTime: fight -> route starts from nearest waypoint");
+   setup_unarmed_fight(bot);
+   setup_waypoint(2, Vector(2000, 0, -20));
+   setup_waypoint(3, Vector(0, 60, 100));
+   bot.curr_waypoint_index = 2;
+   mock_waypoint_after_fight = 3;
+   BotCheckWaterTime(bot);
+   mock_waypoint_after_fight = -1;
+   ASSERT_TRUE(BotIsLeavingWater(bot));
+   ASSERT_INT(bot.curr_waypoint_index, 0);
+   PASS();
+
+   TEST("BotCheckWaterTime: dead enemy is not a fight");
+   setup_unarmed_fight(bot);
+   bot.pBotEnemy->v.deadflag = DEAD_DEAD;
+   BotCheckWaterTime(bot);
+   ASSERT_FALSE(BotIsLeavingWater(bot));
+   PASS();
+
+   TEST("BotCheckWaterTime: spawn protection does not end the swim");
+   setup_swimming_bot(bot);
+   BotCheckWaterTime(bot);
+   bot.pEdict->v.takedamage = DAMAGE_NO;
+   gpGlobals->time += 1.0f;
+   BotCheckWaterTime(bot);
+   ASSERT_FLOAT(bot.f_enter_water_time, 100.0f);
+   PASS();
+
+   TEST("BotCheckWaterTime: low land waypoint, or surface not above bot -> is the exit");
+   for (int under_ceiling = 0; under_ceiling < 2; under_ceiling++)
+   {
+      setup_unarmed_fight(bot);
+      waypoints[1].origin.z = under_ceiling ? 300 : 60;
+      if (under_ceiling)
+         mock_point_contents_fn = [](const float *origin) -> int { return origin[2] < 0.0f ? CONTENTS_WATER : CONTENTS_SOLID; };
+      bot.curr_waypoint_index = 1;
+      BotCheckWaterTime(bot);
+      ASSERT_TRUE(BotIsLeavingWater(bot));
+      ASSERT_INT(bot.waypoint_goal, 1);
+   }
+   PASS();
+
+   TEST("BotCheckWaterTime: dead bot does not leave water");
+   setup_unarmed_fight(bot);
+   BotCheckWaterTime(bot);
+   ASSERT_TRUE(BotIsLeavingWater(bot));
+   bot.pEdict->v.deadflag = DEAD_DEAD;
+   BotCheckWaterTime(bot);
+   ASSERT_FALSE(BotIsLeavingWater(bot));
+   ASSERT_FLOAT(bot.f_enter_water_time, 0.0f);
+   PASS();
+
+   TEST("leaving water: goal is kept at the land waypoint until bot is out");
+   setup_swimming_bot(bot);
+   set_leaving_water(bot, 1);
+   BotHeadTowardWaypointHandleGoalReached(bot);
    ASSERT_TRUE(BotIsLeavingWater(bot));
    PASS();
 
@@ -5791,7 +6066,7 @@ static int test_climb_out_of_water(void)
    bot_t bot;
    edict_t *pEdict;
 
-   TEST("climb: jump from water at edge, then duck in the air");
+   TEST("climb: jump from water at edge, duck only when feet are out of water");
    pEdict = setup_swimming_bot(bot);
    set_leaving_water(bot, 1);
    mock_trace_hull_fn = trace_wall_at_x20;
@@ -5799,6 +6074,10 @@ static int test_climb_out_of_water(void)
    ASSERT_INT(pEdict->v.button & (IN_JUMP | IN_DUCK), IN_JUMP);
    pEdict->v.button = 0;
    bot.b_in_water = FALSE;
+   pEdict->v.waterlevel = 1;
+   BotClimbOutOfWater(bot);
+   ASSERT_INT(pEdict->v.button & (IN_JUMP | IN_DUCK), 0);
+   pEdict->v.waterlevel = 0;
    BotClimbOutOfWater(bot);
    ASSERT_INT(pEdict->v.button & (IN_JUMP | IN_DUCK), IN_DUCK);
    PASS();
@@ -6299,6 +6578,7 @@ int main(void)
 
    printf("=== Leaving water tests ===\n");
    failures += test_water_time_limit();
+   failures += test_leave_water_unarmed();
    failures += test_leave_water_goal_kept();
    failures += test_climb_out_of_water();
    failures += test_slow_turn_in_water();

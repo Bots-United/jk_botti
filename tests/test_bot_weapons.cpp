@@ -920,6 +920,18 @@ static int test_BotAllWeaponsRunningOutOfAmmo(void)
    ASSERT_INT(BotAllWeaponsRunningOutOfAmmo(bot, TRUE), TRUE);
    PASS();
 
+   TEST("GoodWeaponsOnly, no secondary attack and no ammo -> TRUE");
+   pe->v.weapons = (1u << VALVE_WEAPON_CROSSBOW);
+   bot.m_rgAmmo[weapon_defs[VALVE_WEAPON_CROSSBOW].iAmmo1] = 0;
+   ASSERT_INT(BotAllWeaponsRunningOutOfAmmo(bot, TRUE), TRUE);
+   ASSERT_INT(BotHasOnlyWeakWeapons(bot), TRUE);
+   ASSERT_FALSE(IsValidSecondaryAttack(bot, *GetWeaponSelect(VALVE_WEAPON_CROSSBOW), 0.0, 0.0, TRUE));
+   pe->v.weapons = (1u << VALVE_WEAPON_RPG);
+   bot.m_rgAmmo[weapon_defs[VALVE_WEAPON_RPG].iAmmo1] = 0;
+   ASSERT_INT(BotAllWeaponsRunningOutOfAmmo(bot, TRUE), TRUE);
+   ASSERT_FALSE(IsValidSecondaryAttack(bot, *GetWeaponSelect(VALVE_WEAPON_RPG), 0.0, 0.0, TRUE));
+   PASS();
+
    TEST("GoodWeaponsOnly, OP4 weapon in HLDM -> fails IsValidWeaponChoose");
    pe->v.weapons = (1u << GEARBOX_WEAPON_EAGLE);
    bot.m_rgAmmo[2] = 36;  // 357 ammo for eagle
@@ -957,6 +969,14 @@ static int test_BotWeaponCanAttack(void)
    TEST("GoodWeaponsOnly skips melee -> FALSE");
    pe->v.weapons = (1u << VALVE_WEAPON_CROWBAR);
    ASSERT_INT(BotWeaponCanAttack(bot, TRUE), FALSE);
+   PASS();
+
+   TEST("only weapon has no secondary attack and no ammo -> FALSE");
+   pe->v.weapons = (1u << VALVE_WEAPON_CROSSBOW);
+   bot.m_rgAmmo[weapon_defs[VALVE_WEAPON_CROSSBOW].iAmmo1] = 0;
+   ASSERT_INT(BotWeaponCanAttack(bot, FALSE), FALSE);
+   bot.m_rgAmmo[weapon_defs[VALVE_WEAPON_CROSSBOW].iAmmo1] = 5;
+   ASSERT_INT(BotWeaponCanAttack(bot, FALSE), TRUE);
    PASS();
 
    TEST("GoodWeaponsOnly, 0 ammo weapon -> FALSE");

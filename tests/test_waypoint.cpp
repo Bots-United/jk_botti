@@ -5509,6 +5509,10 @@ static int test_WaypointFindNearestLand(void)
    ASSERT_INT(WaypointFindNearestLand(0), 2);
    PASS();
 
+   TEST("current waypoint is selected when it is on land");
+   ASSERT_INT(WaypointFindNearestLand(1), 1);
+   PASS();
+
    TEST("no route to land");
    shortest_path[1] = shortest_path[2] = WAYPOINT_UNREACHABLE;
    ASSERT_INT(WaypointFindNearestLand(0), -1);
