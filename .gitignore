@@ -3,6 +3,7 @@ Rules.depend
 obj/
 
 *.o
+*.d
 *.so
 *.dll
 *.exe
