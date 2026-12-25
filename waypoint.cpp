@@ -3668,48 +3668,45 @@ qboolean WaypointPathHurts(int src, int dst, float gravity)
 }
 
 
-// find the nearest reachable waypoint
+// find the nearest reachable waypoint, one where the fall hurts only when there are no others
 int WaypointFindReachable(edict_t *pEntity, float range)
 {
-   int i, min_index=-1;
-   float distance;
-   float min_distance;
-   TraceResult tr;
+   int min_index = -1, min_hurting_index = -1;
+   float min_distance = 99999.0f, min_hurting_distance = 99999.0f;
+   const float gravity = MAX(CVAR_GET_FLOAT("sv_gravity"), 1.0f);
 
-   // find the nearest waypoint...
-
-   min_distance = 99999.0;
-
-   for (i=0; i < num_waypoints; i++)
+   for (int i = 0; i < num_waypoints; i++)
    {
       if (waypoints[i].flags & (W_FL_DELETED | W_FL_AIMING | W_FL_TELEPORT))
          continue;  // skip any deleted & aiming waypoints
 
-      distance = (waypoints[i].origin - pEntity->v.origin).Length();
+      float distance = (waypoints[i].origin - pEntity->v.origin).Length();
 
-      if (distance < min_distance)
+      if (distance > range || distance >= min_distance)
+         continue;
+
+      // if waypoint is visible from current position (even behind head)...
+      TraceResult tr;
+      UTIL_TraceMove( pEntity->v.origin + pEntity->v.view_ofs, waypoints[i].origin,
+                      ignore_monsters, pEntity->v.pContainingEntity, &tr );
+
+      const int flags = GetReachableFlags(pEntity, i);
+      if (tr.flFraction <= 0.999999f || WaypointIsMissingLift(i) || !WaypointReachable(pEntity->v.origin, waypoints[i].origin, flags))
+         continue;
+
+      if (!WaypointFallHurts(pEntity->v.origin, waypoints[i].origin, flags, gravity))
       {
-         // if waypoint is visible from current position (even behind head)...
-         UTIL_TraceMove( pEntity->v.origin + pEntity->v.view_ofs, waypoints[i].origin,
-                         ignore_monsters, pEntity->v.pContainingEntity, &tr );
-
-         if (tr.flFraction > 0.999999f && !WaypointIsMissingLift(i))
-         {
-            if (WaypointReachable(pEntity->v.origin, waypoints[i].origin, GetReachableFlags(pEntity, i)))
-            {
-               min_index = i;
-               min_distance = distance;
-            }
-         }
+         min_index = i;
+         min_distance = distance;
+      }
+      else if (distance < min_hurting_distance)
+      {
+         min_hurting_index = i;
+         min_hurting_distance = distance;
       }
    }
 
-   // if not close enough to a waypoint then just return
-   if (min_distance > range)
-      return -1;
-
-   return min_index;
-
+   return (min_index != -1) ? min_index : min_hurting_index;
 }
 
 

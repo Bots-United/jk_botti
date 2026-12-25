@@ -6182,6 +6182,30 @@ static int test_fall_distance(void)
    ASSERT_INT(WaypointRouteFromTo(0, 1), WAYPOINT_UNREACHABLE);
    PASS();
 
+   TEST("bot without route goes to a waypoint where fall does not hurt");
+   for (int i = 0; i < 2; i++)
+   {
+      setup_ledge(250);
+      edict_t *pEntity = mock_alloc_edict();
+      pEntity->v.origin = Vector(10, 0, 287);
+      waypoints[0].origin.x = -340;
+      waypoints[0].flags = i ? W_FL_DELETED : 0;
+      ASSERT_INT(WaypointFindReachable(pEntity, REACHABLE_RANGE), i);
+   }
+   PASS();
+
+   TEST("bot without route: nearest waypoint is safe in low gravity");
+   {
+      setup_ledge(250);
+      edict_t *pEntity = mock_alloc_edict();
+      pEntity->v.origin = Vector(10, 0, 287);
+      waypoints[0].origin.x = -340;
+      mock_cvar_sv_gravity_val = 400;
+      ASSERT_INT(WaypointFindReachable(pEntity, REACHABLE_RANGE), 1);
+      mock_cvar_sv_gravity_val = 800;
+   }
+   PASS();
+
    TEST("teleport and lift do not get extra distance");
    const struct { int src_flags, dst_flags; } cases[] = { { W_FL_TELEPORT, 0 }, { 0, W_FL_TELEPORT }, { W_FL_LIFT_START, W_FL_LIFT_END } };
    for (const auto &c : cases)

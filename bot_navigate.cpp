@@ -226,13 +226,14 @@ float BotChangeYaw( bot_t &pBot, float speed )
 }
 
 
-static void BotFindWaypoint_RankByDistance( bot_t &pBot, float *min_distance, int *min_index )
+static void BotFindWaypoint_RankByDistance( bot_t &pBot, float *min_distance, int *min_index, qboolean is_hurting )
 {
    int index;
    int path_index = -1;
    float distance;
 
    edict_t *pEdict = pBot.pEdict;
+   const float gravity = MAX(CVAR_GET_FLOAT("sv_gravity"), 1.0f);
 
    index = WaypointFindPath(path_index, pBot.curr_waypoint_index);
 
@@ -245,7 +246,8 @@ static void BotFindWaypoint_RankByDistance( bot_t &pBot, float *min_distance, in
           (index != pBot.prev_waypoint_index[1]) &&
           (index != pBot.prev_waypoint_index[2]) &&
           (index != pBot.prev_waypoint_index[3]) &&
-          (index != pBot.prev_waypoint_index[4]))
+          (index != pBot.prev_waypoint_index[4]) &&
+          WaypointPathHurts(pBot.curr_waypoint_index, index, gravity) == is_hurting)
       {
          // find the distance from the bot to this waypoint
          distance = (pEdict->v.origin - waypoints[index].origin).Length();
@@ -346,7 +348,11 @@ static qboolean BotFindWaypoint( bot_t &pBot )
       min_index[index] = -1;
    }
 
-   BotFindWaypoint_RankByDistance(pBot, min_distance, min_index);
+   BotFindWaypoint_RankByDistance(pBot, min_distance, min_index, FALSE);
+
+   // go down a ledge that hurts only when there is no other way
+   if (min_index[0] == -1)
+      BotFindWaypoint_RankByDistance(pBot, min_distance, min_index, TRUE);
 
    select_index = BotFindWaypoint_SelectFromRanked(pBot, min_distance, min_index);
 

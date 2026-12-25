@@ -98,6 +98,13 @@ int WaypointFindReachable(edict_t *pEntity, float range)
    return mock_WaypointFindReachable_result;
 }
 
+static int mock_WaypointPathHurts_dst = -1;
+qboolean WaypointPathHurts(int src, int dst, float gravity)
+{
+   (void)src; (void)gravity;
+   return dst == mock_WaypointPathHurts_dst;
+}
+
 int WaypointRouteFromTo(int src, int dest)
 {
    (void)src; (void)dest;
@@ -113,6 +120,8 @@ float WaypointDistanceFromTo(int src, int dest)
 int WaypointFindPath(int &path_index, int waypoint_index)
 {
    (void)waypoint_index;
+   if (path_index == -1)
+      mock_WaypointFindPath_call = 0;
    if (mock_WaypointFindPath_call < mock_WaypointFindPath_count)
    {
       path_index = mock_WaypointFindPath_call;
@@ -275,6 +284,7 @@ static void reset_navigate_mocks(void)
    mock_WaypointFindNearest_result = -1;
    mock_WaypointFindNearest_fn = NULL;
    mock_WaypointFindReachable_result = -1;
+   mock_WaypointPathHurts_dst = -1;
    mock_WaypointRouteFromTo_result = WAYPOINT_UNREACHABLE;
    mock_WaypointRouteFromTo_next = NULL;
    mock_breakable = NULL;
@@ -1853,6 +1863,21 @@ static int test_find_waypoint_closest_of_multiple(void)
    qboolean result = BotFindWaypoint(bot);
    ASSERT_INT(result, TRUE);
    ASSERT_INT(bot.curr_waypoint_index, 2); // closest one
+   PASS();
+
+   TEST("BotFindWaypoint: fall that hurts only when no others");
+   mock_WaypointPathHurts_dst = 2;
+   for (int count = 3; count >= 1; count -= 2)
+   {
+      bot.curr_waypoint_index = 0;
+      bot.prev_waypoint_index[0] = -1;
+      mock_WaypointFindPath_results[0] = 2;
+      mock_WaypointFindPath_results[1] = 1;
+      mock_WaypointFindPath_count = count;
+      mock_WaypointFindPath_call = 0;
+      ASSERT_INT(BotFindWaypoint(bot), TRUE);
+      ASSERT_INT(bot.curr_waypoint_index, (count == 3) ? 3 : 2);
+   }
    PASS();
    return 0;
 }
