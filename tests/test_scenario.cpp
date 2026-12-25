@@ -785,11 +785,29 @@ static int test_drop(void)
       ASSERT_INT(bot.stats.drops, 1);
       PASS();
 
+      TEST("drop: way to the edge is closed later, bot uses the stairs");
+      setup_drop(seed, 160);
+      start_bot(Vector(-500, 0, 197));
+      {
+         edict_t *pDoor = mock_alloc_edict();
+         mock_set_classname(pDoor, "func_door");
+         pDoor->v.solid = SOLID_BSP;
+         pDoor->v.absmin = Vector(-60, -300, 160);
+         pDoor->v.absmax = Vector(-50, 150, 360);
+         box_edicts[num_boxes] = pDoor;
+         add_box(-60, -300, 160, -50, 150, 360);
+      }
+      ASSERT_TRUE(run_until(is_at_goal, 90));
+      ASSERT_INT(bot.stats.drops, 0);
+      ASSERT_TRUE(bot.stats.drops_failed >= 1 && bot.stats.drops_failed <= 3);
+      PASS();
+
       TEST("drop: dies during the fall");
       setup_drop(seed, 160);
       start_bot(Vector(-500, 0, 197));
       ASSERT_TRUE(run_until(is_flying, 20));
       ASSERT_TRUE(dies_and_reaches_goal());
+      ASSERT_INT(bot.stats.drops_failed, 1);
       PASS();
    }
    return 0;

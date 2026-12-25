@@ -34,6 +34,7 @@ int BotJumpSelectRoute(bot_t &pBot, int next_waypoint);
 qboolean BotFollowJumpLink(bot_t &pBot, qboolean did_shoot);
 void BotStopJump(bot_t &pBot);
 void BotInterruptJump(bot_t &pBot);
+void BotDieInJump(bot_t &pBot);
 
 qboolean BotCombatJump(bot_t &pBot);
 

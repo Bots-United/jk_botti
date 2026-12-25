@@ -3084,6 +3084,7 @@ void BotThink( bot_t &pBot )
    {
       if (pBot.need_to_initialize)
       {
+         BotDieInJump(pBot);
          BotSpawnInit(pBot);
 
          pBot.need_to_initialize = FALSE;

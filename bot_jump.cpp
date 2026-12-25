@@ -46,9 +46,13 @@ extern int submod_id;
 #define JUMP_MAX_SLIDE         160.0f  // down along a wall
 #define JUMP_MAX_FLIGHT_TIME   5.0f
 #define JUMP_COMBAT_COOLDOWN   2.0f    // after interrupted jump
+
+#define JUMP_MAX_FAILS         3
+#define JUMP_AVOID_TIME        120.0f
+#define JUMP_MAX_AVOID_TIME    1800.0f
 #define JUMP_MAX_DUCK_TIME     5.0f    // more time for run-up near mines
 
-// Limit for drops is lower, as ledges are often just below the height that hurts.
+// Limit is lower, as ledges are often just below the height that hurts.
 #define DROP_MAX_FALL_SPEED    560.0f
 #define DROP_MIN_DISTANCE      32.0f
 #define JUMP_MAX_TURN          20.0f   // when starting to run
@@ -729,6 +733,9 @@ static qboolean JumpFindLinkBetween(int src, int dst)
    link.dst = dst;
    link.f_charge = is_gauss ? GAUSS_MIN_CHARGE : 0.0f;
    link.f_run = 0.0f;
+   link.fails = 0;
+   link.f_avoid_until = 0.0f;
+   link.f_avoid_time = JUMP_AVOID_TIME;
 
    for (link.type = 0; link.type < JUMP_LINK_TYPES; link.type++)
    {
@@ -926,6 +933,9 @@ static qboolean BotJumpIsMined(bot_t &pBot, const jump_link_t &link)
 
 static qboolean BotCanUseJumpLink(bot_t &pBot, const jump_link_t &link)
 {
+   if (link.f_avoid_until > gpGlobals->time)
+      return FALSE;
+
    if (link.type == JUMP_LINK_GAUSS && !BotCanGaussJump(pBot, link.f_charge))
       return FALSE;
 
@@ -1022,6 +1032,33 @@ void BotInterruptJump(bot_t &pBot)
 }
 
 
+// Something in the map or other player can be in the way, that is not known when links are searched.
+static void BotCountJumpResult(bot_t &pBot, qboolean landed)
+{
+   jump_link_table_t &table = jump_tables[pBot.jump_link.type];
+
+   for (int i = 0; i < table.count; i++)
+   {
+      jump_link_t &link = table.links[i];
+
+      if (link.src != pBot.jump_link.src || link.dst != pBot.jump_link.dst)
+         continue;
+
+      link.fails = landed ? 0 : link.fails + 1;
+      if (landed)
+         link.f_avoid_time = JUMP_AVOID_TIME;
+      if (link.fails >= JUMP_MAX_FAILS)
+      {
+         link.fails = 0;
+         link.f_avoid_until = gpGlobals->time + link.f_avoid_time;
+         link.f_avoid_time = MIN(link.f_avoid_time * 2.0f, JUMP_MAX_AVOID_TIME);
+         BotTrace(pBot, "%s: gave up %d -> %d", BotJumpName(pBot), link.src, link.dst);
+      }
+      return;
+   }
+}
+
+
 // Give up and find way from where the bot is now.
 static void BotAbortJump(bot_t &pBot, const char *reason)
 {
@@ -1036,13 +1073,35 @@ static void BotAbortJump(bot_t &pBot, const char *reason)
       return;
    }
 
-   if (pBot.jump_link.type == JUMP_LINK_DROP)
-      pBot.stats.drops_failed++;
-   else
+   if (pBot.jump_link.type != JUMP_LINK_DROP)
       pBot.stats.jumps_failed++;
    pBot.f_jump_retry_time = gpGlobals->time + 10.0f;
    pBot.jump_launch_waypoint = -1;
    pBot.curr_waypoint_index = -1;
+}
+
+
+static void BotMissJump(bot_t &pBot, const char *reason)
+{
+   BotAbortJump(pBot, reason);
+   if (pBot.jump_link.type == JUMP_LINK_DROP)
+      pBot.stats.drops_failed++;
+   BotCountJumpResult(pBot, FALSE);
+}
+
+
+// Without a killer it was the map that killed the bot, for example a pit below a blocked jump.
+void BotDieInJump(bot_t &pBot)
+{
+   if (pBot.jump_state == JUMP_NONE)
+      return;
+
+   pBot.f_gauss_charge_start = 0;
+   if (pBot.killer_edict == NULL)
+      BotMissJump(pBot, "died");
+   else
+      BotAbortJump(pBot, "killed");
+   pBot.f_jump_retry_time = 0;
 }
 
 
@@ -1166,7 +1225,7 @@ static void BotGaussJumpRunUp(bot_t &pBot)
 
    if (charge > link.f_charge + 0.5f)
    {
-      BotAbortJump(pBot, "missed launch");
+      BotMissJump(pBot, "missed launch");
       return;
    }
 
@@ -1538,7 +1597,7 @@ static void BotDropRun(bot_t &pBot, qboolean did_shoot)
    if (pBot.f_jump_state_time + time_limit < gpGlobals->time || pEdict->v.origin.z < MIN(link.v_launch.z, waypoints[link.src].origin.z) - 60.0f ||
        (pBot.jump_state == JUMP_RUN && (along > DROP_MAX_EDGE_DISTANCE || (is_near_edge && fabs(side) > JUMP_MIN_MARGIN))))
    {
-      BotAbortJump(pBot, "missed launch");
+      BotMissJump(pBot, "missed launch");
       return;
    }
 
@@ -1582,7 +1641,7 @@ static void BotJumpRunUp(bot_t &pBot)
 
    if (pBot.f_jump_state_time + 4.0f + link.f_charge < gpGlobals->time || fabs(link.v_launch.z - pEdict->v.origin.z) > 60.0f)
    {
-      BotAbortJump(pBot, "missed launch");
+      BotMissJump(pBot, "missed launch");
       return;
    }
 
@@ -1648,7 +1707,7 @@ static void BotJumpCheckLanding(bot_t &pBot)
 {
    if (MAX(pBot.f_longjump_time, pBot.f_jump_state_time + JUMP_MAX_FLIGHT_TIME) + 1.0f < gpGlobals->time)
    {
-      BotAbortJump(pBot, "stuck in air");
+      BotMissJump(pBot, "stuck in air");
       pBot.curr_waypoint_index = -1;
       return;
    }
@@ -1669,7 +1728,7 @@ static void BotJumpCheckLanding(bot_t &pBot)
    if (fabs(v_miss.z) > 60.0f || (v_miss.Make2D().Length() > 2.0f * JUMP_MAX_MISS &&
        !BotCanWalkFromLanding(pBot, waypoints[pBot.jump_link.dst].origin)))
    {
-      BotAbortJump(pBot, "missed");
+      BotMissJump(pBot, "missed");
       return;
    }
 
@@ -1680,6 +1739,7 @@ static void BotJumpCheckLanding(bot_t &pBot)
       BotTrace(pBot, "%s: landed %d -> %d", BotJumpName(pBot), pBot.jump_link.src, pBot.jump_link.dst);
 
    BotStopJump(pBot);
+   BotCountJumpResult(pBot, TRUE);
    if (pBot.jump_link.type == JUMP_LINK_DROP)
       pBot.stats.drops++;
    else
@@ -1746,9 +1806,10 @@ qboolean BotFollowJumpLink(bot_t &pBot, qboolean did_shoot)
    }
    else if (pBot.jump_state != JUMP_NONE)
    {
-      if ((did_shoot && pBot.jump_link.src >= 0 && !is_drop) || pBot.f_grenade_found_time + 1.0f > gpGlobals->time ||
-          pBot.b_in_water || pBot.b_on_ladder)
+      if ((did_shoot && pBot.jump_link.src >= 0 && !is_drop) || pBot.f_grenade_found_time + 1.0f > gpGlobals->time)
          BotAbortJump(pBot, "interrupted");
+      else if (pBot.b_in_water || pBot.b_on_ladder)
+         BotMissJump(pBot, "missed launch");
       else if (is_drop)
          BotDropRun(pBot, did_shoot);
       else

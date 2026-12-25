@@ -160,6 +160,9 @@ typedef struct
    Vector v_land;
    float f_charge;   // charge time of gauss, 0 for others
    float f_run;      // straight run before v_launch, 0 when not needed
+   int fails;        // missed times after last landing
+   float f_avoid_until;
+   float f_avoid_time;   // next time, gets longer
 } jump_link_t;
 
 // jump_link_t.src for jumps in combat, no waypoints
@@ -180,7 +183,7 @@ typedef struct
    int stuck;
    int items;
    int jumps, jumps_failed;          // on route, with long jump and gauss
-   int drops, drops_failed;          // walking off a ledge
+   int drops, drops_failed;          // walking off a ledge, interrupted ones are not counted
    int combat_jumps;
    int lifts, lifts_failed;
    int teleports, teleports_failed;

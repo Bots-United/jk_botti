@@ -532,6 +532,7 @@ __attribute__((weak)) qboolean BotIsNearTeamTripmine(bot_t &pBot, const Vector &
 __attribute__((weak)) qboolean BotWantsRouteLongjump(bot_t &pBot) { return pBot.b_longjump && skill_settings[pBot.bot_skill].can_longjump; }
 __attribute__((weak)) void JumpLinksReset(void) {}
 __attribute__((weak)) void BotInterruptJump(bot_t &pBot) { pBot.jump_state = JUMP_NONE; }
+__attribute__((weak)) void BotDieInJump(bot_t &pBot) { pBot.jump_state = JUMP_NONE; }
 __attribute__((weak)) qboolean JumpLinksThink(double end_time) { (void)end_time; return TRUE; }
 __attribute__((weak)) int BotJumpSelectRoute(bot_t &pBot, int next_waypoint) { (void)pBot; return next_waypoint; }
 __attribute__((weak)) qboolean BotFollowJumpLink(bot_t &pBot, qboolean did_shoot) { (void)did_shoot; return pBot.jump_state != JUMP_NONE; }

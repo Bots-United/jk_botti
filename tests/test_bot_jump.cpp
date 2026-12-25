@@ -1195,7 +1195,7 @@ static int test_drop_interrupted(void)
       BotFollowJumpLink(bot, FALSE);
       ASSERT_INT(bot.jump_state, JUMP_RUN);
       ASSERT_FALSE(BotFollowJumpLink(bot, TRUE));
-      ASSERT_INT(bot.stats.drops_failed, 1);
+      ASSERT_INT(bot.stats.drops_failed, 0);
       ASSERT_INT(bot.curr_waypoint_index, -1);
 
       start_drop(160);
@@ -1223,8 +1223,25 @@ static int test_drop_interrupted(void)
       mine_near = i == 3;
       v_mine_place = bot.pEdict->v.origin;
       ASSERT_FALSE(BotFollowJumpLink(bot, FALSE));
-      ASSERT_INT(bot.stats.drops_failed, 1);
+      ASSERT_INT(bot.stats.drops_failed, i == 1 || i == 2);
+      ASSERT_INT(find_link(0, 1, JUMP_LINK_DROP)->fails, i == 1 || i == 2);
       ASSERT_TRUE(bot.f_jump_retry_time > gpGlobals->time);
+   }
+   PASS();
+
+   TEST("BotFollowJumpLink: water and ladder are failures of long jump link");
+   for (int i = 0; i < 3; i++)
+   {
+      bot_t &bot = setup_platforms(300, 0);
+      find_links();
+      ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+      bot.f_grenade_found_time = (i == 0) ? gpGlobals->time : 0;
+      bot.b_in_water = i == 1;
+      bot.b_on_ladder = i == 2;
+      ASSERT_FALSE(BotFollowJumpLink(bot, FALSE));
+      ASSERT_INT(bot.jump_state, JUMP_NONE);
+      ASSERT_INT(find_link(0, 1)->fails, i != 0);
+      ASSERT_INT(bot.stats.jumps_failed, 1);
    }
    PASS();
 
@@ -1291,6 +1308,133 @@ static int test_drop_interrupted(void)
       ASSERT_FALSE(BotFollowJumpLink(bot, FALSE));
       ASSERT_INT(bot.stats.drops_failed, 1);
    }
+   PASS();
+
+   return 0;
+}
+
+// Bot starts and does not get to the edge.
+static qboolean fail_drop(bot_t &bot)
+{
+   bot.curr_waypoint_index = 0;
+   bot.f_jump_retry_time = 0;
+   bot.pEdict->v.origin = waypoints[0].origin;
+   if (BotJumpSelectRoute(bot, 3) != 1)
+      return FALSE;
+
+   gpGlobals->time += 5;
+   BotFollowJumpLink(bot, FALSE);
+
+   return bot.jump_state == JUMP_NONE;
+}
+
+static int test_failing_link(void)
+{
+   TEST("BotJumpSelectRoute: link is avoided after failures in a row");
+   bot_t &bot = setup_ledge(160);
+   waypoints[2].origin.x = 800;  // too far for other link
+   find_links();
+   for (int i = 0; i < JUMP_MAX_FAILS; i++)
+      ASSERT_TRUE(fail_drop(bot));
+   ASSERT_FALSE(fail_drop(bot));
+   ASSERT_INT(bot.jump_state, JUMP_NONE);
+   gpGlobals->time += JUMP_AVOID_TIME;
+   for (int i = 0; i < JUMP_MAX_FAILS; i++)
+      ASSERT_TRUE(fail_drop(bot));
+   ASSERT_FALSE(fail_drop(bot));
+   gpGlobals->time += JUMP_AVOID_TIME;
+   ASSERT_FALSE(fail_drop(bot));
+   gpGlobals->time += JUMP_AVOID_TIME;
+   ASSERT_TRUE(fail_drop(bot));
+
+   JumpLinksReset();
+   find_links();
+   ASSERT_TRUE(fail_drop(bot));
+   PASS();
+
+   TEST("BotJumpSelectRoute: landing clears failures");
+   setup_ledge(160);
+   find_links();
+   for (int i = 0; i < 2; i++)
+   {
+      ASSERT_TRUE(fail_drop(bot));
+      ASSERT_TRUE(fail_drop(bot));
+      bot.curr_waypoint_index = 0;
+      bot.f_jump_retry_time = 0;
+      bot.pEdict->v.origin = waypoints[0].origin;
+      ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+      ASSERT_TRUE(run_jump(bot, 6));
+   }
+   PASS();
+
+   TEST("BotCountJumpResult: time of avoiding has limit and is cleared");
+   for (int i = 0; i < 20 * JUMP_MAX_FAILS; i++)
+      BotCountJumpResult(bot, FALSE);
+   ASSERT_FLOAT(find_link(0, 1, JUMP_LINK_DROP)->f_avoid_time, JUMP_MAX_AVOID_TIME);
+   ASSERT_FLOAT(find_link(0, 1, JUMP_LINK_DROP)->f_avoid_until, gpGlobals->time + JUMP_MAX_AVOID_TIME);
+   BotCountJumpResult(bot, TRUE);
+   ASSERT_FLOAT(find_link(0, 1, JUMP_LINK_DROP)->f_avoid_time, JUMP_AVOID_TIME);
+   PASS();
+
+   TEST("BotJumpSelectRoute: enemy is not a failure of the link");
+   setup_ledge(160);
+   find_links();
+   for (int i = 0; i < 2 * JUMP_MAX_FAILS; i++)
+   {
+      bot.curr_waypoint_index = 0;
+      bot.f_jump_retry_time = 0;
+      ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+      ASSERT_FALSE(BotFollowJumpLink(bot, TRUE));
+   }
+   PASS();
+
+   TEST("BotDieInJump: only deaths without killer are failures of the link");
+   for (int i = 0; i < 2; i++)
+   {
+      setup_ledge(160);
+      waypoints[2].origin.x = 800;  // too far for other link
+      find_links();
+      bot.killer_edict = i ? mock_alloc_edict() : NULL;
+      for (int k = 0; k < JUMP_MAX_FAILS; k++)
+      {
+         bot.curr_waypoint_index = 0;
+         ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+         BotDieInJump(bot);
+         ASSERT_INT(bot.jump_state, JUMP_NONE);
+      }
+      BotDieInJump(bot);
+      ASSERT_INT(bot.stats.drops_failed, i ? 0 : JUMP_MAX_FAILS);
+      bot.curr_waypoint_index = 0;
+      ASSERT_INT(BotJumpSelectRoute(bot, 3) == 1, i);
+   }
+   PASS();
+
+   TEST("BotFollowJumpLink: stuck in the air is a failure of the link");
+   setup_ledge(160);
+   waypoints[2].origin.x = 800;
+   find_links();
+   for (int k = 0; k < JUMP_MAX_FAILS; k++)
+   {
+      bot.curr_waypoint_index = 0;
+      bot.f_jump_retry_time = 0;
+      ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+      bot.jump_state = JUMP_FLYING;
+      bot.b_on_ground = FALSE;
+      gpGlobals->time += JUMP_MAX_FLIGHT_TIME + 2;
+      BotFollowJumpLink(bot, FALSE);
+      ASSERT_INT(bot.jump_state, JUMP_NONE);
+   }
+   bot.curr_waypoint_index = 0;
+   bot.f_jump_retry_time = 0;
+   ASSERT_TRUE(BotJumpSelectRoute(bot, 3) != 1);
+   PASS();
+
+   TEST("BotFollowJumpLink: result of a link that is not there anymore");
+   setup_ledge(160);
+   find_links();
+   ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+   JumpLinksReset();
+   ASSERT_TRUE(run_jump(bot, 6));
    PASS();
 
    return 0;
@@ -2466,6 +2610,7 @@ int main(void)
    fail |= test_drop_route();
    fail |= test_drop_lands();
    fail |= test_drop_interrupted();
+   fail |= test_failing_link();
    fail |= test_launch_place_is_forgotten();
    fail |= test_route_mine_at_launch();
    fail |= test_jump_waypoint_changed();
