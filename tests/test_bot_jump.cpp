@@ -2204,6 +2204,11 @@ static bot_t &setup_high_platform(float height)
    return bot;
 }
 
+static qboolean is_gauss_charging(const bot_t &bot)
+{
+   return bot.f_gauss_charge_start > 0 && bot.gauss_charge_ammo == INT_MAX;
+}
+
 static int test_gauss_links(void)
 {
    TEST("JumpLinksThink: gauss jump links to high places");
@@ -2327,6 +2332,26 @@ static int test_gauss_jump_blocked(void)
    return 0;
 }
 
+static int test_gauss_no_pitch(void)
+{
+   TEST("BotGaussJumpRunUp: no charging when jump is not possible");
+   bot_t &bot = setup_high_platform(300);
+   find_links();
+   ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+   bot.current_weapon.iId = VALVE_WEAPON_GAUSS;
+   bot.pEdict->v.v_angle = Vector(0, 180, 0);
+   bot.pEdict->v.ideal_yaw = 180;
+   bot.jump_link.v_land.x += 3000;
+
+   ASSERT_TRUE(BotFollowJumpLink(bot, FALSE));
+   ASSERT_INT(bot.jump_state, JUMP_RUN_UP);
+   ASSERT_FALSE(bot.pEdict->v.button & IN_ATTACK2);
+   ASSERT_FLOAT(bot.f_gauss_charge_start, 0);
+
+   PASS();
+   return 0;
+}
+
 static int test_gauss_charge_ammo_pickup(void)
 {
    TEST("BotJumpChargeGauss: picked up ammo does not restart charge");
@@ -2387,7 +2412,7 @@ static int test_gauss_hold_ends(void)
       bot_t &bot2 = setup_high_platform(300);
       find_links();
       ASSERT_INT(BotJumpSelectRoute(bot2, 3), 1);
-      while (bot2.f_gauss_charge_start <= 0)
+      while (!is_gauss_charging(bot2))
          run_jump(bot2, 0.02f);
       (i ? bot2.b_in_water : bot2.b_on_ladder) = TRUE;
       bot2.pEdict->v.button = 0;
@@ -2409,7 +2434,7 @@ static int test_interrupt_jump(void)
    bot_t &bot = setup_high_platform(300);
    find_links();
    ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
-   while (bot.f_gauss_charge_start <= 0)
+   while (!is_gauss_charging(bot))
       run_jump(bot, 0.1f);
    bot.curr_waypoint_index = 1;
    BotInterruptJump(bot);
@@ -2425,6 +2450,30 @@ static int test_interrupt_jump(void)
    ASSERT_FLOAT(bot.f_secondary_charging, -1);
 
    PASS();
+
+   TEST("BotInterruptJump: gauss that is not ready yet is not held");
+   for (int i = 0; i < 2; i++)
+   {
+      setup_high_platform(300);
+      find_links();
+      ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+      bot.current_weapon.iId = VALVE_WEAPON_GAUSS;
+      bot.f_secondary_charging = -1;
+      ASSERT_FLOAT(BotJumpChargeGauss(bot), 0);
+      ASSERT_TRUE(bot.f_gauss_charge_start > 0);
+
+      // second time charging has started
+      gpGlobals->time += 0.03f;
+      bot.m_rgAmmo[GAUSS_AMMO_INDEX] -= i;
+      bot.pEdict->v.button = 0;
+      bot.f_move_speed = 320;
+      BotInterruptJump(bot);
+      ASSERT_INT(BotFollowJumpLink(bot, FALSE), i);
+      ASSERT_INT((bot.pEdict->v.button & IN_ATTACK2) != 0, i);
+      ASSERT_FLOAT(bot.f_move_speed, i ? 0 : 320);
+   }
+
+   PASS();
    return 0;
 }
 
@@ -2434,7 +2483,7 @@ static int test_gauss_jump_enemy(void)
    bot_t &bot = setup_high_platform(300);
    find_links();
    ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
-   while (bot.f_gauss_charge_start <= 0)
+   while (!is_gauss_charging(bot))
       run_jump(bot, 0.1f);
 
    bot.pBotEnemy = mock_alloc_edict();
@@ -2600,6 +2649,29 @@ static int test_find_landing(void)
    mock_point_contents_fn = water_on_right;
    boxes[1].mins[0] = 1000;
    ASSERT_FALSE(JumpFindLanding(v_start, Vector(500, 0, 268), dont_ignore_monsters, bot.pEdict, v_land));
+
+   PASS();
+
+   TEST("JumpFindLanding: fall along a wall must not hurt");
+   setup_combat(1200, 100);
+   v_start.z = 37;
+   const Vector v_longjump(LONGJUMP_SPEED, 0, LONGJUMP_UP_SPEED);
+   num_boxes = 0;
+   add_box(-600, -300, -400, 0, 300, 0);
+   add_box(480, -300, -400, 500, 300, 300);
+   add_box(0, -300, -400, 480, 300, -140);
+   ASSERT_TRUE(JumpFindLanding(v_start, v_longjump, dont_ignore_monsters, bot.pEdict, v_land));
+   ASSERT_FLOAT_NEAR(v_land.x, 464, 1);
+   ASSERT_FLOAT_NEAR(v_land.z, -104, 1);
+   boxes[2].maxs[2] = -175;
+   ASSERT_FALSE(JumpFindLanding(v_start, v_longjump, dont_ignore_monsters, bot.pEdict, v_land));
+
+   // speed upwards is lost at the ceiling
+   num_boxes = 0;
+   add_box(-600, -300, -64, 600, 300, 0);
+   add_box(-600, -300, 200, 600, 300, 264);
+   ASSERT_TRUE(JumpFindLanding(v_start, Vector(300, 0, 700), dont_ignore_monsters, bot.pEdict, v_land));
+   ASSERT_FLOAT_NEAR(v_land.z, 36, 1);
 
    PASS();
    return 0;
@@ -2946,6 +3018,7 @@ int main(void)
    fail |= test_gauss_jump_lands();
    fail |= test_gauss_route_conditions();
    fail |= test_gauss_jump_blocked();
+   fail |= test_gauss_no_pitch();
    fail |= test_gauss_charge_ammo_pickup();
    fail |= test_gauss_hold_ends();
    fail |= test_interrupt_jump();
