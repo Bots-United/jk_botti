@@ -6555,6 +6555,17 @@ static int test_WaypointFallHurts(void)
    ASSERT_INT(WaypointFallHurts(waypoints[0].origin, waypoints[1].origin, 0, 800), FALSE);
    PASS();
 
+   TEST("wide gap at the end of a path longer than 400 units");
+   setup_ledge(0, 280);
+   ASSERT_INT(WaypointFallHurts(Vector(-390, 0, 36), Vector(300, 0, 36), 0, 800), TRUE);
+   PASS();
+
+   TEST("floor in the middle of a path longer than 400 units");
+   setup_ledge(300);
+   add_box(0, -200, 0, 240, 200, 150);
+   ASSERT_INT(WaypointFallHurts(Vector(-390, 0, 336), Vector(290, 0, 36), 0, 800), FALSE);
+   PASS();
+
    TEST("gravity");
    setup_ledge(300);
    ASSERT_INT(WaypointFallHurts(waypoints[0].origin, waypoints[1].origin, 0, 400), FALSE);
