@@ -3302,6 +3302,37 @@ qboolean BotEdgeForward( bot_t &pBot, const Vector &v_move_dir )
 }
 
 
+// Way goes down a ledge that is so high that jumping there makes the landing hurt. When floor below the edge is lower
+// than the waypoint, there is a gap that bot has to jump over.
+qboolean BotJumpHurtsAtEdge(const bot_t &pBot, const Vector &v_move_dir)
+{
+   if (pBot.curr_waypoint_index == -1)
+      return FALSE;
+
+   const edict_t *pEdict = pBot.pEdict;
+   const WAYPOINT &waypoint = waypoints[pBot.curr_waypoint_index];
+   const float half_height = (waypoint.flags & W_FL_CROUCH) ? 18.0f : 36.0f;
+   float waypoint_floor = waypoint.origin.z - half_height;
+   TraceResult tr;
+
+   // waypoints of items can be high above the floor
+   UTIL_TraceDuck(waypoint.origin, waypoint.origin - Vector(0, 0, 100), ignore_monsters, pEdict->v.pContainingEntity, &tr);
+   if (!tr.fStartSolid && tr.flFraction < 1.0f)
+      waypoint_floor = MIN(waypoint_floor, tr.vecEndPos.z - 18.0f);
+
+   if (pEdict->v.origin.z - 36.0f - waypoint_floor <= JumpSafeHeight(MAX(CVAR_GET_FLOAT("sv_gravity"), 1.0f)))
+      return FALSE;
+
+   Vector v_ahead = pEdict->v.origin + Vector(v_move_dir.x, v_move_dir.y, 0).Normalize() * 32.0f;
+   Vector v_floor = v_ahead;
+   v_floor.z = waypoint_floor;  // center of the hull, bot can walk up from 18 units below the waypoint
+
+   UTIL_TraceDuck(v_ahead, v_floor, ignore_monsters, pEdict->v.pContainingEntity, &tr);
+
+   return !tr.fStartSolid && tr.flFraction < 1.0f;
+}
+
+
 qboolean BotEdgeRight( bot_t &pBot, const Vector &v_move_dir )
 {
    edict_t *pEdict = pBot.pEdict;

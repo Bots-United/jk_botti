@@ -2289,7 +2289,7 @@ static void BotJustWanderAround(bot_t &pBot, float moved_distance)
    if(!FBitSet(pEdict->v.button, IN_DUCK) && !FBitSet(pEdict->v.button, IN_JUMP) && pBot.b_on_ground && !pBot.b_on_ladder &&
        !(pBot.curr_waypoint_index != -1 && waypoints[pBot.curr_waypoint_index].flags & (W_FL_LADDER | W_FL_LIFT_START | W_FL_LIFT_END | W_FL_TELEPORT)) &&
        !BotIsGoingToJumpLaunch(pBot) &&
-       pEdict->v.velocity.Length() > 50 && BotEdgeForward(pBot, pEdict->v.velocity))
+       pEdict->v.velocity.Length() > 50 && BotEdgeForward(pBot, pEdict->v.velocity) && !BotJumpHurtsAtEdge(pBot, pEdict->v.velocity))
    {
       pEdict->v.button |= IN_JUMP;
    }

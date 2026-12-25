@@ -14,6 +14,13 @@
 
 // Normal jump. Released secondary attack of gauss is fired after it in the same frame.
 #define JUMP_UP_SPEED      268.33f  // sqrt(2 * 800 * 45)
+#define FALL_HURT_SPEED    580.0f   // faster landing hurts
+
+// How much lower can the floor be, so that landing after a normal jump does not hurt?
+static inline float JumpSafeHeight(float gravity)
+{
+   return (FALL_HURT_SPEED * FALL_HURT_SPEED - JUMP_UP_SPEED * JUMP_UP_SPEED) / (2.0f * gravity);
+}
 
 // Recoil of gauss is 5 times the damage, which is 200 * charge / 1.5s in multiplayer.
 #define GAUSS_MIN_CHARGE   0.5f

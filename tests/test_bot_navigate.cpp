@@ -1026,6 +1026,52 @@ static int test_edge_forward_solid(void)
    return 0;
 }
 
+static int test_jump_hurts_at_edge(void)
+{
+   // floor is below the edge, waypoint stands on floor at 0
+   const struct { const char *name; float height, floor, gravity; int flags; qboolean hurts; float above; } cases[] = {
+      { "BotJumpHurtsAtEdge: high ledge -> TRUE",                       170,     0, 800, 0,           TRUE },
+      { "BotJumpHurtsAtEdge: low ledge -> FALSE",                       160,     0, 800, 0,           FALSE },
+      { "BotJumpHurtsAtEdge: low gravity -> FALSE",                     170,     0, 400, 0,           FALSE },
+      { "BotJumpHurtsAtEdge: floor in the middle -> TRUE",              170,    80, 800, 0,           TRUE },
+      { "BotJumpHurtsAtEdge: gap before waypoint -> FALSE",             170, -1000, 800, 0,           FALSE },
+      { "BotJumpHurtsAtEdge: bot can walk up to waypoint -> TRUE",      170,   -15, 800, 0,           TRUE },
+      { "BotJumpHurtsAtEdge: shallow gap before waypoint -> FALSE",     170,   -25, 800, 0,           FALSE },
+      { "BotJumpHurtsAtEdge: crouch waypoint, high ledge -> TRUE",      170,     0, 800, W_FL_CROUCH, TRUE },
+      { "BotJumpHurtsAtEdge: crouch waypoint, low ledge -> FALSE",      160,     0, 800, W_FL_CROUCH, FALSE },
+      { "BotJumpHurtsAtEdge: crouch waypoint, shallow gap -> FALSE",    170,   -25, 800, W_FL_CROUCH, FALSE },
+      { "BotJumpHurtsAtEdge: no waypoint -> FALSE",                     170,     0, 800, -1,          FALSE },
+      { "BotJumpHurtsAtEdge: waypoint high above floor -> TRUE",        170,     0, 800, 0,           TRUE,  55 },
+      { "BotJumpHurtsAtEdge: waypoint in the air -> FALSE",             170,     0, 800, 0,           FALSE, 150 },
+   };
+
+   for (const auto &c : cases)
+   {
+      TEST(c.name);
+      mock_reset();
+      reset_navigate_mocks();
+      box_world_reset();
+      add_box(-400, -200, -1100, 10, 200, c.height);
+      add_box(10, -200, -1100, 100, 200, c.floor);
+      add_box(100, -200, -1100, 400, 200, 0);
+
+      edict_t *pEdict = mock_alloc_edict();
+      bot_t bot;
+      setup_bot_for_test(bot, pEdict);
+      mock_cvar_sv_gravity_val = c.gravity;
+      pEdict->v.origin = Vector(0, 0, c.height + 36);
+      waypoints[0].flags = (c.flags == -1) ? 0 : c.flags;
+      waypoints[0].origin = Vector(200, 0, ((c.flags == W_FL_CROUCH) ? 18 : 36) + c.above);
+      num_waypoints = 1;
+      bot.curr_waypoint_index = (c.flags == -1) ? -1 : 0;
+
+      ASSERT_INT(BotJumpHurtsAtEdge(bot, Vector(300, 0, 0)), c.hurts);
+      PASS();
+   }
+   waypoints[0].flags = 0;
+   return 0;
+}
+
 static int test_edge_right_drop(void)
 {
    TEST("BotEdgeRight: drop detected -> TRUE");
@@ -7910,6 +7956,7 @@ int main(void)
    printf("=== BotEdge tests ===\n");
    failures += test_edge_forward_drop();
    failures += test_edge_forward_solid();
+   failures += test_jump_hurts_at_edge();
    failures += test_edge_right_drop();
    failures += test_edge_right_solid();
    failures += test_edge_left_drop();
