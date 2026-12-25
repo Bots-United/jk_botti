@@ -3621,12 +3621,14 @@ static qboolean WaypointReachable(const Vector &v_src, const Vector &v_dest, con
 // Does bot get hurt when it falls on the way between these places?
 static qboolean WaypointFallHurts(const Vector &v_src, const Vector &v_dest, int reachable_flags, float gravity)
 {
-   const float step = 16.0f, speed = 320.0f;
+   const int max_steps = (int)(REACHABLE_RANGE / 16.0f);
+   const float speed = 320.0f;
    const int hull = WaypointHull(reachable_flags);
    const Vector v_way = v_dest - v_src;
    const float distance = v_way.Make2D().Length();
-   const int num_steps = (int)MIN(distance, REACHABLE_RANGE) / (int)step;
-   struct { float distance, z; } floors[(int)(REACHABLE_RANGE / step) + 2];
+   const float step = MAX(16.0f, distance / max_steps);  // paths made by hand can be longer than the range
+   const int num_steps = MIN((int)(distance / step), max_steps);
+   struct { float distance, z; } floors[max_steps + 2];
    int num_floors = 0;
 
    if (reachable_flags & W_FL_LADDER)
