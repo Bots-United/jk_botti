@@ -1192,6 +1192,13 @@ static qboolean BotFindItemCheckFuncLadder(bot_t &pBot, edict_t *pent,
 }
 
 
+// Stations and buttons share v_use_target
+static qboolean BotIsUsingEntity(const bot_t &pBot)
+{
+   return pBot.b_use_health_station || pBot.b_use_HEV_station || pBot.b_use_button;
+}
+
+
 // Returns: 0=no match, 1=matched not usable, 2=can_pickup
 static int BotFindItemCheckCharger(bot_t &pBot, edict_t *pent, const char *item_name,
                                     float distance, int angle_to_entity, qboolean is_health)
@@ -1203,10 +1210,14 @@ static int BotFindItemCheckCharger(bot_t &pBot, edict_t *pent, const char *item_
    qboolean &b_use_station = is_health ? pBot.b_use_health_station : pBot.b_use_HEV_station;
    float &f_use_time = is_health ? pBot.f_use_health_time : pBot.f_use_HEV_time;
 
-   if (strcmp(charger_name, item_name) != 0 || !(stat < stat_max) || pent->v.frame != 0)
+   if (strcmp(charger_name, item_name) != 0)
+      return 0;
+
+   if (!(stat < stat_max) || pent->v.frame != 0)
    {
-      // don't need or can't use this item...
-      b_use_station = FALSE;
+      // don't need or can't use this item, but another station can be in use
+      if (!(stat < stat_max) || pBot.v_use_target == UTIL_GetOriginWithExtent(pBot, pent))
+         b_use_station = FALSE;
       return 0;
    }
 
@@ -1215,7 +1226,7 @@ static int BotFindItemCheckCharger(bot_t &pBot, edict_t *pent, const char *item_
    {
       // check if close enough and facing it directly...
       if ((distance < PLAYER_SEARCH_RADIUS) &&
-          (angle_to_entity <= 10))
+          (angle_to_entity <= 10) && !BotIsUsingEntity(pBot))
       {
          b_use_station = TRUE;
          f_use_time = gpGlobals->time;
@@ -1257,7 +1268,7 @@ static qboolean BotFindItemCheckFuncButton(bot_t &pBot, edict_t *pent, const cha
       {
          // check if close enough and facing it directly...
          if ((distance < PLAYER_SEARCH_RADIUS) &&
-             (angle_to_entity <= 10))
+             (angle_to_entity <= 10) && !BotIsUsingEntity(pBot))
          {
             pBot.b_use_button = TRUE;
             pBot.b_lift_moving = FALSE;
@@ -1279,8 +1290,9 @@ static qboolean BotFindItemCheckFuncButton(bot_t &pBot, edict_t *pent, const cha
    }
    else
    {
-      // don't need or can't use this item...
-      pBot.b_use_button = FALSE;
+      // don't need or can't use this item, but another button might have been selected just now
+      if (pBot.f_use_button_time < gpGlobals->time)
+         pBot.b_use_button = FALSE;
       return FALSE;
    }
 }
@@ -1354,14 +1366,10 @@ static qboolean BotFindItemCheckAmmo(bot_t &pBot, edict_t *pent, int itemflag)
       {
          if(BotPrimaryAmmoLow(pBot, pSelect[select_index]) == AMMO_LOW)
             can_pickup = TRUE;
-         else if(BotSecondaryAmmoLow(pBot, pSelect[select_index]) == AMMO_LOW)
-            can_pickup = TRUE;
       }
       else if(itemflag & pSelect[select_index].ammo2_waypoint_flag)
       {
-         if(BotPrimaryAmmoLow(pBot, pSelect[select_index]) == AMMO_LOW)
-            can_pickup = TRUE;
-         else if(BotSecondaryAmmoLow(pBot, pSelect[select_index]) == AMMO_LOW)
+         if(BotSecondaryAmmoLow(pBot, pSelect[select_index]) == AMMO_LOW)
             can_pickup = TRUE;
       }
 
@@ -1582,9 +1590,11 @@ qboolean BotIsIgnoringItem(const bot_t &pBot, const edict_t *pItem)
 
 
 // Taken weaponbox is removed, others are hidden until they respawn.
-static qboolean BotFindItem_IsTaken(const edict_t *pItem)
+static qboolean BotFindItem_IsTaken(const bot_t &pBot)
 {
-   return FNullEnt(pItem) || pItem->free || (pItem->v.effects & EF_NODRAW);
+   const edict_t *pItem = pBot.pBotPickupItem;
+
+   return FNullEnt(pItem) || pItem->free || pItem->serialnumber != pBot.pickup_item_serial || (pItem->v.effects & EF_NODRAW);
 }
 
 
@@ -1593,7 +1603,7 @@ static qboolean BotFindItem_IsStillWanted(bot_t &pBot)
 {
    edict_t *pItem = pBot.pBotPickupItem;
 
-   if (BotFindItem_IsTaken(pItem) ||
+   if (BotFindItem_IsTaken(pBot) ||
        // chargers, buttons and ladders are not kept, but searched again
        !BotFindItem_CanUse(pBot, pItem, STRING(pItem->v.classname)))
       return FALSE;
@@ -1612,7 +1622,7 @@ static void BotFindItem_CheckTimeout(bot_t &pBot)
    if (pBot.pBotPickupItem == NULL || pBot.f_last_item_found <= 0)
       return;
 
-   if (BotFindItem_IsTaken(pBot.pBotPickupItem))
+   if (BotFindItem_IsTaken(pBot))
    {
       pBot.f_last_item_found = -1;
       pBot.pBotPickupItem = NULL;
@@ -1666,6 +1676,7 @@ static qboolean BotFindItemCheckCurrent(bot_t &pBot)
 static void BotFindItem_SetPickupTarget(bot_t &pBot, edict_t *pPickupEntity)
 {
    pBot.pBotPickupItem = pPickupEntity;  // save the item bot is trying to get
+   pBot.pickup_item_serial = pPickupEntity->serialnumber;
    pBot.f_last_item_found = gpGlobals->time;
 
    // turning needs to continue on next frame, but func_ items need a new search

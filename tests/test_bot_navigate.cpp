@@ -3056,8 +3056,11 @@ static int test_goal_item_is_picked_up_first(void)
       setup_waypoint(0, Vector(10, 0, 0), W_FL_HEALTH);
       bot.curr_waypoint_index = bot.waypoint_goal = 0;
       mock_WaypointFindItem_result = found ? mock_alloc_edict() : NULL;
+      if (found)
+         mock_WaypointFindItem_result->serialnumber = 5;
       BotHeadTowardWaypointHandleGoalReached(bot);
       ASSERT_PTR_EQ(bot.pBotPickupItem, mock_WaypointFindItem_result);
+      ASSERT_INT(bot.pickup_item_serial, found ? 5 : 0);
       ASSERT_FLOAT(bot.f_last_item_found, found ? gpGlobals->time : 0.0f);
       ASSERT_FLOAT_NEAR(bot.f_find_item - gpGlobals->time, found ? 0.0f : 0.2f, 0.01f);
    }

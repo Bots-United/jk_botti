@@ -1481,7 +1481,10 @@ static void BotHeadTowardWaypointHandleGoalReached(bot_t &pBot)
          pBot.pBotPickupItem = NULL;
       pBot.f_find_item = (pBot.pBotPickupItem != NULL) ? gpGlobals->time : gpGlobals->time + 0.2f;
       if (pBot.pBotPickupItem != NULL)
+      {
+         pBot.pickup_item_serial = pBot.pBotPickupItem->serialnumber;
          pBot.f_last_item_found = gpGlobals->time;
+      }
    }
 
    if (pBot.pBotEnemy != NULL)

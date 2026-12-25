@@ -3512,6 +3512,118 @@ static int test_BotFindItem_func_button(void)
    return 0;
 }
 
+static edict_t *alloc_func_entity(const char *classname, const Vector &v_center)
+{
+   edict_t *pent = mock_alloc_edict();
+   mock_set_classname(pent, classname);
+   pent->v.solid = SOLID_BSP;
+   pent->v.mins = pent->v.absmin = v_center - Vector(5, 5, 5);
+   pent->v.maxs = pent->v.absmax = v_center + Vector(5, 5, 5);
+   pent->v.size = Vector(10, 10, 10);
+   return pent;
+}
+
+static void find_item_again(bot_t &bot)
+{
+   gpGlobals->time += 0.1f;
+   bot.f_find_item = 0;
+   BotFindItem(bot);
+}
+
+static int test_BotFindItem_station_in_use(void)
+{
+   const Vector v_front(40, 0, 28);
+   const Vector v_side(40, 30, 28);
+
+   for (int is_health = 0; is_health < 2; is_health++)
+   {
+      const char *name = is_health ? "func_healthcharger" : "func_recharge";
+      const char *other_name = is_health ? "func_recharge" : "func_healthcharger";
+
+      setup_engine_funcs();
+      edict_t *e = mock_alloc_edict();
+      bot_t bot;
+      setup_bot_for_test(bot, e);
+      qboolean &b_use = is_health ? bot.b_use_health_station : bot.b_use_HEV_station;
+      qboolean &b_use_other = is_health ? bot.b_use_HEV_station : bot.b_use_health_station;
+      float &stat = is_health ? e->v.health : e->v.armorvalue;
+      e->v.health = e->v.armorvalue = 50;
+
+      TEST("BotFindItem: other func_ entities do not stop using station");
+      edict_t *station = alloc_func_entity(name, v_front);
+      edict_t *empty = alloc_func_entity(name, v_side);
+      empty->v.frame = 1;
+      alloc_func_entity("func_wall", v_side);
+      alloc_func_entity("func_door", v_side);
+      for (int i = 0; i < 3; i++)
+      {
+         find_item_again(bot);
+         ASSERT_TRUE(b_use);
+         ASSERT_VEC(bot.v_use_target, v_front.x, v_front.y, v_front.z);
+      }
+      PASS();
+
+      TEST("BotFindItem: only one station is used at a time");
+      edict_t *other = alloc_func_entity(other_name, v_front - Vector(1, 0, 0));
+      find_item_again(bot);
+      ASSERT_TRUE(b_use);
+      ASSERT_FALSE(b_use_other);
+      ASSERT_VEC(bot.v_use_target, v_front.x, v_front.y, v_front.z);
+      PASS();
+
+      TEST("BotFindItem: station is left when empty or not needed");
+      station->v.frame = 1;
+      find_item_again(bot);
+      ASSERT_FALSE(b_use);
+      ASSERT_TRUE(b_use_other);
+      other->v.frame = 1;
+      station->v.frame = 0;
+      find_item_again(bot);
+      find_item_again(bot);
+      ASSERT_TRUE(b_use);
+      ASSERT_FALSE(b_use_other);
+      stat = 100;
+      find_item_again(bot);
+      ASSERT_FALSE(b_use);
+      PASS();
+   }
+   return 0;
+}
+
+static int test_BotFindItem_two_buttons(void)
+{
+   TEST("BotFindItem: second button does not cancel the first");
+   setup_engine_funcs();
+   edict_t *e = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, e);
+   alloc_func_entity("func_button", Vector(40, 0, 28));
+   alloc_func_entity("func_button", Vector(40, 30, 28));
+   mock_trace_hull_fn = [](const float *, const float *, int, int, edict_t *, TraceResult *ptr) {
+      ptr->flFraction = 0.5f;
+      ptr->pHit = &mock_edicts[2];
+   };
+   find_item_again(bot);
+   ASSERT_TRUE(bot.b_use_button);
+   ASSERT_VEC(bot.v_use_target, 40, 0, 28);
+   find_item_again(bot);
+   ASSERT_FALSE(bot.b_use_button);
+   PASS();
+
+   TEST("BotFindItem: button next to station in use is not aimed at");
+   alloc_func_entity("func_healthcharger", Vector(41, 0, 28));
+   bot.f_use_button_time = -10;
+   bot.b_use_health_station = TRUE;
+   bot.v_use_target = Vector(41, 0, 28);
+   e->v.health = 50;
+   find_item_again(bot);
+   ASSERT_TRUE(bot.b_use_health_station);
+   ASSERT_FALSE(bot.b_use_button);
+   ASSERT_VEC(bot.v_use_target, 41, 0, 28);
+   PASS();
+   return 0;
+}
+
 static int test_BotFindItem_item_longjump(void)
 {
    TEST("BotFindItem: item_longjump -> pickup when no LJ");
@@ -5036,6 +5148,72 @@ static int test_BotFindItem_ammo_pickup(void)
    return 0;
 }
 
+static edict_t *find_ammo(bot_t &bot, const char *classname, int ammo_9mm, int grenades)
+{
+   setup_engine_funcs();
+   edict_t *e = mock_alloc_edict();
+   setup_bot_for_test(bot, e);
+   e->v.weapons = 1 << VALVE_WEAPON_MP5;
+
+   for (int i = 0; i < 32; i++)
+      weapon_defs[i].iAmmo1 = weapon_defs[i].iAmmo2 = -1;
+   weapon_defs[VALVE_WEAPON_MP5].iAmmo1 = 1;
+   weapon_defs[VALVE_WEAPON_MP5].iAmmo2 = 2;
+   weapon_defs[VALVE_WEAPON_GLOCK].iAmmo1 = 1;
+   bot.m_rgAmmo[1] = ammo_9mm;
+   bot.m_rgAmmo[2] = grenades;
+
+   edict_t *ammo = mock_alloc_edict();
+   mock_set_classname(ammo, classname);
+   ammo->v.origin = Vector(100, 0, 0);
+   BotFindItem(bot);
+   return bot.pBotPickupItem;
+}
+
+static int test_BotFindItem_ammo_type(void)
+{
+   bot_t bot;
+   bot_weapon_t old_defs[32];
+   memcpy(old_defs, weapon_defs, sizeof(old_defs));
+
+   TEST("BotFindItem: ammo is picked up only when it is the one low");
+   ASSERT_PTR_NOT_NULL(find_ammo(bot, "ammo_9mmAR", 0, 10));
+   ASSERT_PTR_NULL(find_ammo(bot, "ammo_9mmAR", 250, 0));
+   ASSERT_PTR_NOT_NULL(find_ammo(bot, "ammo_ARgrenades", 250, 0));
+   ASSERT_PTR_NULL(find_ammo(bot, "ammo_ARgrenades", 0, 10));
+   PASS();
+
+   memcpy(weapon_defs, old_defs, sizeof(old_defs));
+   return 0;
+}
+
+static int test_BotFindItem_slot_reused(void)
+{
+   TEST("BotFindItem: other entity in the slot of the item is not it");
+   setup_engine_funcs();
+   edict_t *e = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, e);
+   e->v.health = 50;
+   edict_t *item = mock_alloc_edict();
+   mock_set_classname(item, "item_healthkit");
+   item->v.origin = Vector(100, 0, 0);
+   item->serialnumber = 7;
+   BotFindItem(bot);
+   ASSERT_PTR_EQ(bot.pBotPickupItem, item);
+   BotFindItem_CheckTimeout(bot);
+   ASSERT_PTR_EQ(bot.pBotPickupItem, item);
+   ASSERT_TRUE(BotFindItem_IsStillWanted(bot));
+
+   item->serialnumber++;
+   ASSERT_FALSE(BotFindItem_IsStillWanted(bot));
+   BotFindItem_CheckTimeout(bot);
+   ASSERT_PTR_NULL(bot.pBotPickupItem);
+   ASSERT_FALSE(BotIsIgnoringItem(bot, item));
+   PASS();
+   return 0;
+}
+
 static int test_BotFindItem_pickup_cleared_nodraw(void)
 {
    TEST("BotFindItem: pickup item gets EF_NODRAW -> clears");
@@ -6155,6 +6333,8 @@ int main(void)
    fail |= test_BotFindItem_nodraw_weapon();
    fail |= test_BotFindItem_func_recharge();
    fail |= test_BotFindItem_func_button();
+   fail |= test_BotFindItem_station_in_use();
+   fail |= test_BotFindItem_two_buttons();
    fail |= test_BotFindItem_item_longjump();
    fail |= test_BotFindItem_closer_tripmine();
    fail |= test_BotFindItem_func_ladder_no_waypoints();
@@ -6247,6 +6427,8 @@ int main(void)
    fail |= test_BotFindItem_weapon_low_ammo();
    fail |= test_BotFindItem_weapon_full_ammo();
    fail |= test_BotFindItem_ammo_pickup();
+   fail |= test_BotFindItem_ammo_type();
+   fail |= test_BotFindItem_slot_reused();
    fail |= test_BotFindItem_pickup_cleared_nodraw();
    fail |= test_BotFindItem_func_outside_fov();
 

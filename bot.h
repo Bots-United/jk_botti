@@ -261,6 +261,7 @@ typedef struct
 
    float f_find_item;
    edict_t *pBotPickupItem;
+   int pickup_item_serial;
    edict_t *pIgnoredItem;            // bot could not get this one
    int ignored_item_serial;          // entity slots are reused
    float f_ignore_item_time;
