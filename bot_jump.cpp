@@ -1123,8 +1123,8 @@ void BotStopJump(bot_t &pBot)
 // Stop also when preparing for the jump.
 void BotInterruptJump(bot_t &pBot)
 {
-   // charged shot cannot be cancelled, shoot at enemy if possible
-   if (pBot.f_gauss_charge_start > 0.0f && pBot.jump_state == JUMP_RUN_UP)
+   // charged shot cannot be cancelled, shoot at enemy if possible. Nothing is charged before gauss has taken ammo.
+   if (pBot.f_gauss_charge_start > 0.0f && pBot.jump_state == JUMP_RUN_UP && BotGaussAmmo(pBot) < pBot.gauss_charge_ammo)
    {
       pBot.charging_weapon_id = VALVE_WEAPON_GAUSS;
       pBot.f_secondary_charging = gpGlobals->time;
@@ -1325,7 +1325,7 @@ static void BotGaussJumpRunUp(bot_t &pBot)
    }
 
    // charging and aiming must be ready at the same time
-   if (pBot.f_gauss_charge_start <= 0.0f && v_offset.Length() < pBot.f_max_speed * link.f_charge &&
+   if (pitch > 0.0f && pBot.f_gauss_charge_start <= 0.0f && v_offset.Length() < pBot.f_max_speed * link.f_charge &&
        fabs(UTIL_WrapAngle(pEdict->v.ideal_yaw - pEdict->v.v_angle.y)) < 30.0f && fabs(pitch - pEdict->v.v_angle.x) < 20.0f)
       BotJumpChargeGauss(pBot);
 
