@@ -1099,6 +1099,26 @@ static int test_save_sound_non_player_owner_near_bot(void)
    return 0;
 }
 
+static int test_save_sound_tank_rocket_near_bot(void)
+{
+   TEST("SaveSound: rocket of func_tankrocket is not nearby bot's");
+   mock_reset();
+
+   edict_t *bot_edict = mock_alloc_edict();
+   setup_bot(0, bot_edict, Vector(10, 0, 0));
+
+   edict_t *rocket = alloc_non_player("rpg_rocket");
+   rocket->v.owner = alloc_non_player("func_tankrocket");
+   SaveSound(rocket, Vector(0, 0, 0), 1000, CHAN_VOICE, 5.0f);
+
+   CSound *pSound = CSoundEnt::SoundPointerForIndex(CSoundEnt::ActiveList());
+   ASSERT_PTR_NOT_NULL(pSound);
+   ASSERT_PTR_EQ(pSound->m_pEdict, rocket);
+   ASSERT_INT(pSound->m_iBotOwner, -1);
+   PASS();
+   return 0;
+}
+
 static int test_save_sound_dead_bot(void)
 {
    TEST("SaveSound: dead bot skipped as nearest, kept as owner");
@@ -1465,6 +1485,7 @@ int main(void)
    failures += test_save_sound_owner_match_priority();
    failures += test_save_sound_human_owned_near_bot();
    failures += test_save_sound_non_player_owner_near_bot();
+   failures += test_save_sound_tank_rocket_near_bot();
    failures += test_save_sound_dead_bot();
    failures += test_save_sound_bot_rocket_moves();
    failures += test_release_player_sounds();

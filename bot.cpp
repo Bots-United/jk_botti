@@ -786,7 +786,7 @@ static void BotCreate_SelectSkin(const char *skin, char *c_skin, int sizeof_c_sk
    }
 
    for (int i = 0; c_skin[i] != 0; i++)
-      c_skin[i] = tolower( c_skin[i] );  // convert to all lowercase
+      c_skin[i] = tolower( (unsigned char)c_skin[i] );  // convert to all lowercase
 }
 
 
