@@ -564,7 +564,7 @@ qboolean IsValidSecondaryAttack(bot_t &pBot, const bot_weapon_select_t &select, 
       {
          secondary_valid = FALSE;
       }
-      else if(weapon_index == VALVE_WEAPON_MP5 && distance != 0.0 && height != 0.0)
+      else if(weapon_index == VALVE_WEAPON_MP5 && (distance != 0.0 || height != 0.0))
       {
          // check if can get valid launch angle for mp2 grenade
          float angle = ValveWeaponMP5_GetBestLaunchAngleByDistanceAndHeight(distance, height);
@@ -919,6 +919,17 @@ static float MP5InterpolateLaunchAngle(int height_idx, int dis_idx, float distan
    float height1_diff = fabs(mp5_grenade_angles[height_idx - 1].height - height);
    float height2_diff = fabs(mp5_grenade_angles[height_idx].height - height);
    total_diff = height1_diff + height2_diff;
+
+   // -99 is a marker, not an angle: it must not be mixed into the result
+   for(int h = 0; h < 2; h++)
+   {
+      for(int d = 0; d < 2; d++)
+      {
+         if((h ? height1_diff : height2_diff) > 0 && (d ? dis1_diff : dis2_diff) > 0 &&
+            mp5_grenade_angles[height_idx - 1 + h].distance.angles[dis_idx - 1 + d] <= -99.0)
+            return(-99);
+      }
+   }
 
    return((height2_diff/total_diff) * angle_1 + (height1_diff/total_diff) * angle_2);
 }
