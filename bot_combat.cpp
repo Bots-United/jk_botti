@@ -917,10 +917,15 @@ static qboolean BotFindEnemyMaintainCurrent_TrackVisibility(bot_t &pBot)
          pEdict->v.origin.x, pEdict->v.origin.y, pEdict->v.origin.z,
          pBot.pBotEnemy->v.origin.x, pBot.pBotEnemy->v.origin.y, pBot.pBotEnemy->v.origin.z);
       BotRemoveEnemy(pBot, TRUE, vis_reason);
-
-      // level look
-      pEdict->v.idealpitch = 0;
    }
+   else
+   {
+      // bot has looked elsewhere for a while, too late for tracking
+      BotRemoveEnemy(pBot, FALSE, "oos_late");
+   }
+
+   // level look
+   pEdict->v.idealpitch = 0;
 
    return FALSE;
 }
@@ -2633,7 +2638,7 @@ qboolean BotShootTripmine( bot_t &pBot )
    Vector v_enemy = pBot.v_tripmine - GetGunPosition( pEdict );
    Vector enemy_angle = UTIL_VecToAngles(v_enemy);
 
-   pEdict->v.idealpitch = UTIL_WrapAngle(enemy_angle.x);
+   pEdict->v.idealpitch = UTIL_WrapAngle(-enemy_angle.x);
    pEdict->v.ideal_yaw = UTIL_WrapAngle(enemy_angle.y);
 
    //TODO: check if glock is available!!!!

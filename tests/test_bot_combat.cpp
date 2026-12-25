@@ -6162,6 +6162,80 @@ static int test_satchel_timeout(void)
    return 0;
 }
 
+// Pitch of the view that points from gun to the target
+static float view_pitch_to(edict_t *pEdict, const Vector &v_target)
+{
+   const Vector v_dir = v_target - GetGunPosition(pEdict);
+
+   return -atan2(v_dir.z, v_dir.Make2D().Length()) * 180.0 / M_PI;
+}
+
+static int test_shoot_tripmine_pitch(void)
+{
+   printf("BotShootTripmine view:\n");
+
+   bot_t testbot;
+   edict_t *pMine = NULL;
+   const Vector v_places[] = { Vector(400, 100, 228), Vector(400, -100, -172), Vector(400, 0, 28) };
+
+   TEST("bot looks at mine above, below and at the same level");
+   for (int i = 0; i < 3; i++)
+   {
+      edict_t *pEdict = setup_weapon_bot(testbot, 1000);
+      testbot.pBotEnemy = NULL;
+      carry_weapon(testbot, VALVE_WEAPON_GLOCK, 3, 50, -1, 0);
+
+      pMine = mock_alloc_edict();
+      mock_set_classname(pMine, "monster_tripmine");
+      pMine->v.origin = v_places[i];
+      testbot.b_shoot_tripmine = TRUE;
+      testbot.tripmine_edict = pMine;
+      testbot.v_tripmine = v_places[i];
+      BotShootTripmine(testbot);
+      ASSERT_FLOAT_NEAR(pEdict->v.idealpitch, view_pitch_to(pEdict, v_places[i]), 0.1f);
+
+      Vector v_look = UTIL_AnglesToForward(Vector(pEdict->v.idealpitch, pEdict->v.ideal_yaw, 0));
+      Vector v_mine = (v_places[i] - GetGunPosition(pEdict)).Normalize();
+      ASSERT_TRUE(DotProduct(v_look, v_mine) > 0.999f);
+   }
+   PASS();
+
+   return 0;
+}
+
+static int test_lose_enemy_after_looking_elsewhere(void)
+{
+   printf("BotFindEnemy with enemy that was seen long ago:\n");
+
+   bot_t testbot;
+
+   TEST("enemy is out of sight: reaction, pitch and tracking");
+   setup_weapon_bot(testbot, -500);  // behind the bot
+   testbot.f_bot_see_enemy_time = gpGlobals->time - 1.0f;
+   testbot.pEdict->v.idealpitch = 40.0f;
+   testbot.f_reaction_target_time = 0;
+   testbot.f_next_find_visible_sound_enemy_time = 0;
+   BotFindEnemy(testbot);
+   ASSERT_PTR_NULL(testbot.pBotEnemy);
+   ASSERT_TRUE(testbot.f_reaction_target_time > gpGlobals->time);
+   ASSERT_FLOAT_NEAR(testbot.pEdict->v.idealpitch, 0.0f, 0.001f);
+   ASSERT_PTR_NULL(testbot.pTrackSoundEdict);
+   PASS();
+
+   TEST("enemy seen lately is tracked");
+   setup_weapon_bot(testbot, -500);
+   edict_t *pEnemy = testbot.pBotEnemy;
+   testbot.f_bot_see_enemy_time = gpGlobals->time - 0.3f;
+   testbot.pEdict->v.idealpitch = 40.0f;
+   BotFindEnemy(testbot);
+   ASSERT_PTR_NULL(testbot.pBotEnemy);
+   ASSERT_FLOAT_NEAR(testbot.pEdict->v.idealpitch, 0.0f, 0.001f);
+   ASSERT_PTR_EQ(testbot.pTrackSoundEdict, pEnemy);
+   PASS();
+
+   return 0;
+}
+
 static int g_last_trace_hull = -1;
 
 static void trace_remember_hull(const float *v1, const float *v2, int fNoMonsters, int hullNumber,
@@ -6389,6 +6463,10 @@ int main(void)
    rc |= test_satchel_throw();
    printf("\n");
    rc |= test_satchel_timeout();
+   printf("\n");
+   rc |= test_shoot_tripmine_pitch();
+   printf("\n");
+   rc |= test_lose_enemy_after_looking_elsewhere();
    printf("\n");
    rc |= test_prediction_of_ducking_player();
 
