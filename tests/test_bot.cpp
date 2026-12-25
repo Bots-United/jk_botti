@@ -6,6 +6,7 @@
 // Uses the #include-the-.cpp approach to access static functions directly.
 //
 
+#include <float.h>
 #include <stdlib.h>
 #include <math.h>
 
@@ -1412,6 +1413,26 @@ static int test_BotCreate_success(void)
    ASSERT_INT(bots[idx].top_color, 100);
    ASSERT_INT(bots[idx].bottom_color, 200);
    ASSERT_TRUE(bots[idx].is_used == TRUE);
+
+   PASS();
+   return 0;
+}
+
+static int test_BotCreate_slot_of_blinded_bot(void)
+{
+   TEST("BotCreate: blindness of the last bot in slot is not kept");
+   setup_engine_funcs();
+
+   strcpy(bot_skins[0].model_name, "gordon");
+   number_skins = 1;
+   mock_create_fake_client_result = mock_alloc_edict();
+   bots[0].blinded_time = FLT_MAX;
+
+   BotCreate("gordon", "NewBot", 3, -1, -1, -1);
+
+   ASSERT_TRUE(bots[0].is_used);
+   ASSERT_PTR_EQ(bots[0].pEdict, mock_create_fake_client_result);
+   ASSERT_FLOAT(bots[0].blinded_time, 0.0f);
 
    PASS();
    return 0;
@@ -6510,6 +6531,7 @@ int main(void)
    // BotCreate
    fail |= test_BotCreate_null_client();
    fail |= test_BotCreate_success();
+   fail |= test_BotCreate_slot_of_blinded_bot();
    fail |= test_BotCreate_default_skill();
    fail |= test_BotCreate_picks_name_when_null();
    fail |= test_BotCreate_level_tag();

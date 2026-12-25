@@ -16,8 +16,10 @@
 #include "engine_mock.h"
 #include "test_common.h"
 
+#include <shake.h>
 #include <usercmd.h>
 #include "bot_camp.h"
+#include "bot_client.h"
 #include "bot_func.h"
 #include "bot_lift.h"
 #include "bot_skill.h"
@@ -2124,6 +2126,61 @@ static int test_item_at_corner(void)
    return 0;
 }
 
+static void send_fade(int flags, int alpha)
+{
+   int values[] = { 4096, 0, flags, 0, 0, 0, alpha };   // takes one second
+
+   BotClient_MessageBegin();
+   for (int i = 0; i < 7; i++)
+      BotClient_Valve_ScreenFade(&values[i], 0);
+}
+
+// Distance from the place where blinded bot stopped
+static float moved_while_blind(float seconds)
+{
+   run_for(1);
+   Vector v_origin = bot_edict->v.origin;
+   run_for(seconds);
+   return (bot_edict->v.origin - v_origin).Length();
+}
+
+static qboolean is_running(void) { return bot_edict->v.velocity.Make2D().Length() > 100; }
+
+static int test_black_screen(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      TEST("black screen: bot waits until fade-in or death");
+      setup_corner(seed);
+      start_bot(Vector(-600, 0, 37));
+      ASSERT_TRUE(run_until(is_alive, 10));
+      run_for(0.5f);
+
+      send_fade(FFADE_OUT | FFADE_STAYOUT, 255);
+      ASSERT_TRUE(moved_while_blind(30) < 1);
+      send_fade(FFADE_IN, 255);
+      ASSERT_TRUE(run_until(is_running, 2));
+
+      // death ends it
+      send_fade(FFADE_OUT | FFADE_STAYOUT, 255);
+      sim_kill(bot_edict);
+      ASSERT_TRUE(run_until(is_alive, 10));
+      ASSERT_TRUE(bot.blinded_time <= gpGlobals->time);
+
+      // fade that comes after death stays, like for a client, but only until the next death
+      sim_kill(bot_edict);
+      sim_frame();
+      send_fade(FFADE_OUT | FFADE_STAYOUT, 255);
+      ASSERT_TRUE(run_until(is_alive, 10));
+      ASSERT_TRUE(moved_while_blind(5) < 1);
+      sim_kill(bot_edict);
+      ASSERT_TRUE(run_until(is_alive, 10));
+      ASSERT_TRUE(run_until(is_running, 2));
+      PASS();
+   }
+   return 0;
+}
+
 static int test_hearing_scenarios(void)
 {
    // 1. Gunshot during long-jump launch approach must not interrupt into the pit
@@ -2302,6 +2359,7 @@ int main(void)
    fail |= test_unreachable_item();
    fail |= test_moved_in_fight();
    fail |= test_no_shooting();
+   fail |= test_black_screen();
    fail |= test_hearing_scenarios();
    fail |= test_random_moves();
 

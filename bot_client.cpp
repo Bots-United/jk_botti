@@ -4,6 +4,7 @@
 // bot_client.cpp
 //
 
+#include <float.h>
 #include <string.h>
 
 #include <extdll.h>
@@ -491,10 +492,17 @@ void BotClient_Valve_ScreenFade(void *p, int bot_index)
       if (alpha < 128)
          return;
 
+      // screen of client stays opaque until the next fade, whatever the times are
+      if (fade_flags & FFADE_STAYOUT)
+      {
+         bots[bot_index].blinded_time = FLT_MAX;
+         return;
+      }
+
       fade_time = duration / 4096.0f;
 
       // fade-in starts opaque and is half clear in the middle
-      if (!(fade_flags & (FFADE_OUT | FFADE_STAYOUT)) && fade_time > 4.0f)
+      if (!(fade_flags & FFADE_OUT) && fade_time > 4.0f)
          fade_time /= 2;
       else
          fade_time -= 2.0f;

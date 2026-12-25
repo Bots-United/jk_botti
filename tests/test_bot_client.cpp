@@ -813,6 +813,50 @@ static int test_ScreenFade_long_fade_in(void)
    return 0;
 }
 
+static int test_ScreenFade_stayout(void)
+{
+   const int flags[] = {
+      FFADE_STAYOUT, FFADE_OUT | FFADE_STAYOUT, FFADE_MODULATE | FFADE_STAYOUT, FFADE_OUT | FFADE_MODULATE | FFADE_STAYOUT
+   };
+   const float times[][2] = { { 0, 0 }, { 2.0f, 0 }, { 0.5f, 0.5f }, { 12.0f, 3.0f } };
+
+   TEST("ScreenFade: stay-out blinds until the next fade");
+   mock_reset();
+
+   bots[0].pEdict = mock_alloc_edict();
+
+   for (int i = 0; i < 4; i++)
+   {
+      for (int k = 0; k < 4; k++)
+      {
+         gpGlobals->time = 10.0f;
+         send_ScreenFade(0, times[k][0], times[k][1], flags[i], 255);
+         gpGlobals->time = 100000.0f;
+         ASSERT_TRUE(bots[0].blinded_time > gpGlobals->time);
+
+         // each kind of fade that ends it
+         if (k == 0)
+            send_ScreenFade(0, 1.0f, 0, FFADE_IN, 255);
+         else if (k == 1)
+            send_ScreenFade(0, 0, 0, FFADE_IN, 0);
+         else if (k == 2)
+            send_ScreenFade(0, times[k][0], times[k][1], flags[i], 127);
+         else
+            send_ScreenFade(0, 0, 0, FFADE_OUT, 255);
+         ASSERT_TRUE(bots[0].blinded_time <= gpGlobals->time);
+      }
+   }
+
+   // fade with an end replaces the one without
+   gpGlobals->time = 10.0f;
+   send_ScreenFade(0, 1.0f, 0, FFADE_OUT | FFADE_STAYOUT, 255);
+   send_ScreenFade(0, 8.0f, 4.0f, FFADE_OUT, 255);
+   ASSERT_FLOAT_NEAR(bots[0].blinded_time, 20.0f, 0.01f);
+
+   PASS();
+   return 0;
+}
+
 // ============================================================
 // main
 // ============================================================
@@ -847,6 +891,7 @@ int main(void)
    fail |= test_ScreenFade_sub_second_not_truncated();
    fail |= test_ScreenFade_faint();
    fail |= test_ScreenFade_long_fade_in();
+   fail |= test_ScreenFade_stayout();
 
    printf("\n%d/%d tests passed\n", tests_passed, tests_run);
    return fail ? EXIT_FAILURE : EXIT_SUCCESS;
