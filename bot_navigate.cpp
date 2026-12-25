@@ -367,6 +367,17 @@ static qboolean BotFindWaypoint( bot_t &pBot )
 }
 
 
+// Goal type is cleared too, otherwise bot that tracks a sound would get the same goal again.
+static void BotClearGoal( bot_t &pBot )
+{
+   pBot.waypoint_goal = -1;
+   pBot.wpt_goal_type = WPT_GOAL_NONE;
+
+   pBot.pTrackSoundEdict = NULL;
+   pBot.f_track_sound_time = -1;
+}
+
+
 static void BotEvaluateGoal( bot_t &pBot )
 {
    edict_t *pEdict = pBot.pEdict;
@@ -379,7 +390,7 @@ static void BotEvaluateGoal( bot_t &pBot )
       //   UTIL_ConsolePrintf("[%s] Dying, forget goal: %d -> %d", pBot.name, pBot.waypoint_goal, -1);
 
       pBot.f_waypoint_goal_time = 0;
-      pBot.waypoint_goal = -1;
+      BotClearGoal(pBot);
    }
 }
 
@@ -538,11 +549,7 @@ qboolean BotUpdateTrackSoundGoal( bot_t &pBot )
       (pBot.curr_waypoint_index != -1 && pBot.waypoint_goal != -1 &&
        WaypointRouteFromTo(pBot.curr_waypoint_index, pBot.waypoint_goal) == WAYPOINT_UNREACHABLE))
    {
-      pBot.waypoint_goal = -1;
-      pBot.wpt_goal_type = WPT_GOAL_NONE;
-
-      pBot.pTrackSoundEdict = NULL;
-      pBot.f_track_sound_time = -1;
+      BotClearGoal(pBot);
 
       return FALSE;
    }
@@ -827,7 +834,7 @@ static void BotFindWaypointGoal( bot_t &pBot )
    if (pBot.pBotEnemy == NULL)
    {
       int goal_type = 0;
-      float mindistance = WAYPOINT_UNREACHABLE;
+      float mindistance = WAYPOINT_MAX_DISTANCE;  // is also the distance when there is no route
       edict_t* pTrackSoundEdict = NULL;
 
       // only if not engaging
@@ -1598,7 +1605,7 @@ static qboolean BotHeadTowardWaypointFindNextRoute(bot_t &pBot, qboolean waypoin
          if (BotIsLeavingWater(pBot))
             BotDelayLeavingWater(pBot, BOT_MAX_WATER_TIME);
 
-         pBot.waypoint_goal = -1;
+         BotClearGoal(pBot);
          i = WAYPOINT_UNREACHABLE;
       }
 
@@ -1687,7 +1694,7 @@ static void BotHeadTowardWaypoint_CheckTimeout( bot_t &pBot )
          BotDelayLeavingWater(pBot, BOT_MAX_WATER_TIME);
 
       pBot.curr_waypoint_index = -1;  // forget about this waypoint
-      pBot.waypoint_goal = -1;  // also forget about a goal
+      BotClearGoal(pBot);  // also forget about a goal
    }
 
    // no goal, no goal time
@@ -2627,7 +2634,7 @@ void BotOnLadder( bot_t &pBot, float moved_distance )
       pBot.f_find_item = gpGlobals->time + 2.0f;
       pBot.pBotPickupItem = NULL;
       pBot.curr_waypoint_index = -1;
-      pBot.waypoint_goal = -1;
+      BotClearGoal(pBot);
       BotJumpOffLadder(pBot);
       return;
    }

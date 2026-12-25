@@ -2540,6 +2540,32 @@ static int test_find_waypoint_goal_needs_health(void)
    return 0;
 }
 
+static int test_find_waypoint_goal_no_route(void)
+{
+   TEST("BotFindWaypointGoal: items without route -> LOCATION");
+   mock_reset();
+   reset_navigate_mocks();
+
+   edict_t *pEdict = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, pEdict);
+   pEdict->v.health = 50;
+   bot.curr_waypoint_index = 0;
+   bot.b_has_enough_ammo_for_good_weapon = TRUE;
+   skill_settings[bot.bot_skill].can_longjump = TRUE;
+   mock_WaypointFindNearestGoal_result = 4;
+   mock_WaypointFindRandomGoal_result = 3;
+   mock_WaypointDistanceFromTo_result = WAYPOINT_MAX_DISTANCE;
+   num_waypoints = 5;
+
+   BotFindWaypointGoal(bot);
+
+   ASSERT_INT(bot.wpt_goal_type, WPT_GOAL_LOCATION);
+   ASSERT_INT(bot.waypoint_goal, 3);
+   PASS();
+   return 0;
+}
+
 // ============================================================
 // 20. BotHeadTowardWaypoint tests
 // ============================================================
@@ -6081,6 +6107,82 @@ static int test_update_track_sound_keeps_last_wpt_and_drops_unreachable(void)
    return 0;
 }
 
+static int test_forgotten_sound_goal_stays_forgotten(void)
+{
+   enum { DYING, AVOIDED_LIFT, TIMEOUT, STUCK_ON_LADDER };
+   static const char *names[] = {
+      "forget sound goal: dying", "forget sound goal: lift on the route is avoided",
+      "forget sound goal: navigation timeout", "forget sound goal: stuck on ladder" };
+
+   for (int i = 0; i < 4; i++)
+   {
+      TEST(names[i]);
+      mock_reset();
+      reset_navigate_mocks();
+
+      edict_t *pEdict = mock_alloc_edict();
+      edict_t *pShooter = mock_alloc_edict();
+      bot_t bot;
+      setup_bot_for_test(bot, pEdict);
+      setup_waypoint(0, Vector(0, 0, 0));
+      setup_waypoint(1, Vector(300, 0, 0));
+      setup_waypoint(2, Vector(600, 0, 0));
+      bot.curr_waypoint_index = 0;
+      bot.f_waypoint_time = gpGlobals->time;
+      bot.b_has_enough_ammo_for_good_weapon = TRUE;
+      skill_settings[bot.bot_skill].hearing_sensitivity = 1.0f;
+
+      // enemy is still heard
+      mock_sounds[0].m_vecOrigin = Vector(600, 0, 0);
+      mock_sounds[0].m_iVolume = 1000;
+      mock_sounds[0].m_iType = SOUND_TYPE_GUNFIRE;
+      mock_sounds[0].m_flAttenuation = ATTN_NORM;
+      mock_sounds[0].m_iBotOwner = -1;
+      mock_sounds[0].m_pEdict = pShooter;
+      mock_sounds[0].m_iNext = SOUNDLIST_EMPTY;
+      mock_active_sound_list = 0;
+      mock_WaypointFindNearest_result = 2;
+      mock_WaypointDistanceFromTo_result = 600.0f;
+      mock_WaypointRouteFromTo_result = 1;
+
+      BotSetTrackSoundGoal(bot, 2, pShooter);
+      bot.f_track_sound_time = gpGlobals->time + 10;
+      ASSERT_TRUE(BotUpdateTrackSoundGoal(bot));
+      ASSERT_INT(bot.waypoint_goal, 2);
+
+      if (i == DYING)
+      {
+         pEdict->v.health = 20;
+         BotEvaluateGoal(bot);
+      }
+      else if (i == AVOIDED_LIFT)
+      {
+         mock_avoided_lift = 1;
+         BotHeadTowardWaypointFindNextRoute(bot, TRUE);
+         mock_avoided_lift = -1;
+      }
+      else if (i == TIMEOUT)
+      {
+         bot.f_waypoint_time = gpGlobals->time - 6;
+         BotHeadTowardWaypoint_CheckTimeout(bot);
+      }
+      else
+      {
+         bot.f_end_use_ladder_time = gpGlobals->time;
+         bot.f_ladder_progress_time = gpGlobals->time - 5;
+         BotOnLadder(bot, 10.0f);
+      }
+      ASSERT_INT(bot.waypoint_goal, -1);
+
+      ASSERT_FALSE(BotUpdateTrackSoundGoal(bot));
+      ASSERT_INT(bot.waypoint_goal, -1);
+      ASSERT_INT(bot.wpt_goal_type, WPT_GOAL_NONE);
+      ASSERT_PTR_NULL(bot.pTrackSoundEdict);
+      PASS();
+   }
+   return 0;
+}
+
 static int test_check_interrupt_goal_for_sound_guards_and_priority(void)
 {
    TEST("BotCheckInterruptGoalForSound: guards, combat_only, current-wpt blast");
@@ -8076,6 +8178,7 @@ int main(void)
    failures += test_find_waypoint_goal_fallback_random();
    failures += test_find_waypoint_goal_camp();
    failures += test_find_waypoint_goal_needs_health();
+   failures += test_find_waypoint_goal_no_route();
 
    printf("=== BotHeadTowardWaypoint tests ===\n");
    failures += test_head_toward_no_waypoint_find_reachable();
@@ -8210,6 +8313,7 @@ int main(void)
    failures += test_find_best_sound_boosted_sensitivity();
    failures += test_find_best_sound_owner_and_recent_wpt();
    failures += test_update_track_sound_keeps_last_wpt_and_drops_unreachable();
+   failures += test_forgotten_sound_goal_stays_forgotten();
    failures += test_check_interrupt_goal_for_sound_guards_and_priority();
    failures += test_head_toward_records_last_sound_goal();
 
