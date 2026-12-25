@@ -14,7 +14,7 @@ from unittest import mock
 import hlds_compare
 
 STATS = ('stats: skill=1 alive=50.0 dist=%d nowpt=1.5 enemy=10.0 ladder=0.0 water=0.0 navto=1 stuck=0 items=2 '
-         'jumps=0 jumpfail=0 combatjumps=0 lifts=%d liftfail=0 teleports=0 teleportfail=0')
+         'jumps=0 jumpfail=0 combatjumps=0 lifts=%d liftfail=0 teleports=0 teleportfail=0 drops=0 dropfail=0')
 
 
 def line(second, text):

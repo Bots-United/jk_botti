@@ -173,8 +173,11 @@ static int test_log(void)
    stats.lifts_failed = 12;
    stats.teleports = 13;
    stats.teleports_failed = 14;
+   stats.drops = 15;
+   stats.drops_failed = 16;
    const char *line = "stats: skill=3 alive=61.2 dist=12346 nowpt=1.5 enemy=2.5 ladder=3.5 water=4.5 navto=5 stuck=6 "
-      "items=7 jumps=8 jumpfail=9 combatjumps=10 lifts=11 liftfail=12 teleports=13 teleportfail=14";
+      "items=7 jumps=8 jumpfail=9 combatjumps=10 lifts=11 liftfail=12 teleports=13 teleportfail=14 "
+      "drops=15 dropfail=16";
    char buf[BOT_STATS_LINE_LEN];
    BotStatsFormat(bot, buf, sizeof(buf));
    ASSERT_STR(buf, line);
@@ -188,9 +191,9 @@ static int test_log(void)
       big.f_alive = big.f_no_waypoint = big.f_enemy = big.f_ladder = big.f_water = 99999.0f;
       big.f_distance = 99999999.0f;
       big.nav_timeouts = big.stuck = big.items = big.jumps = big.jumps_failed = big.combat_jumps = 99999;
-      big.lifts = big.lifts_failed = big.teleports = big.teleports_failed = 99999;
+      big.lifts = big.lifts_failed = big.teleports = big.teleports_failed = big.drops = big.drops_failed = 99999;
       BotStatsFormat(other, buf, sizeof(buf));
-      ASSERT_PTR_NOT_NULL(strstr(buf, " teleportfail=99999"));
+      ASSERT_PTR_NOT_NULL(strstr(buf, " dropfail=99999"));
       memset(&other, 0, sizeof(other));
    }
    PASS();
@@ -218,7 +221,7 @@ static int test_log(void)
    bot_trace_level = BOT_TRACE_SAY;
    BotStatsLog(bot);
    ASSERT_INT(log_count, 2);
-   ASSERT_PTR_NOT_NULL(strstr(log_buf, " teleportfail=0\""));
+   ASSERT_PTR_NOT_NULL(strstr(log_buf, " dropfail=0\""));
    PASS();
 
    return 0;

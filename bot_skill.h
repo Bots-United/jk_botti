@@ -48,6 +48,7 @@ typedef struct
    int random_duck_frequency; // how often (out of 100 times) the bot will do random duck jumping in combat mode
    int random_longjump_frequency; // how often (out of 100 times) the bot will do longjump in combat when it is possible
    int route_longjump_frequency; // how often (out of 100 times) the bot will take shortcuts over gaps with longjump
+   int route_drop_frequency; // how often (out of 100 times) the bot will take shortcuts by walking off a ledge
 
    qboolean can_taujump; // can tau jump? (route taujump, attack/flee taujump)
 

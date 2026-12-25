@@ -60,10 +60,11 @@ void BotStatsFormat(const bot_t &pBot, char *buf, size_t bufsize)
 
    safevoid_snprintf(buf, bufsize,
       "stats: skill=%d alive=%.1f dist=%.0f nowpt=%.1f enemy=%.1f ladder=%.1f water=%.1f navto=%d stuck=%d items=%d "
-      "jumps=%d jumpfail=%d combatjumps=%d lifts=%d liftfail=%d teleports=%d teleportfail=%d",
+      "jumps=%d jumpfail=%d combatjumps=%d lifts=%d liftfail=%d teleports=%d teleportfail=%d "
+      "drops=%d dropfail=%d",
       pBot.bot_skill + 1, stats.f_alive, stats.f_distance, stats.f_no_waypoint, stats.f_enemy, stats.f_ladder,
       stats.f_water, stats.nav_timeouts, stats.stuck, stats.items, stats.jumps, stats.jumps_failed, stats.combat_jumps,
-      stats.lifts, stats.lifts_failed, stats.teleports, stats.teleports_failed);
+      stats.lifts, stats.lifts_failed, stats.teleports, stats.teleports_failed, stats.drops, stats.drops_failed);
 }
 
 

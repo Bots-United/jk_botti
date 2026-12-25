@@ -74,6 +74,10 @@ going through a teleport as zero distance when selecting routes. Teleports that
 other map logic can lock are not used in routes. Connections are saved in the
 same way as those of ladders.
 
+Bots take shortcuts by walking off ledges that have no waypoint path, when the
+fall does not hurt and there is a way back. These places are searched on each
+map start and are not saved. They depend on 'sv_gravity' and 'sv_maxspeed'.
+
 Statistics of how bots move around the map are written to server log when map
 ends or bot leaves, if trace logging is enabled with 'bot_trace' in config.
 There is one line for each bot, with times in seconds. Server console command
@@ -636,6 +640,11 @@ List of available settings:
  - route_longjump_frequency
       How often out of 100 times the bot will use longjump to take shortcuts
       over gaps when going to some place.
+      Value: 0-100
+
+ - route_drop_frequency
+      How often out of 100 times the bot will walk off a ledge to take
+      shortcuts when going to some place.
       Value: 0-100
 
  - can_taujump

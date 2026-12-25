@@ -143,6 +143,7 @@ typedef struct
 #define JUMP_NONE    0
 #define JUMP_RUN_UP  1
 #define JUMP_FLYING  2
+#define JUMP_RUN     3  // straight to the edge, drop
 
 // jump_link_t.type
 #define JUMP_LINK_LONGJUMP 0
@@ -178,7 +179,8 @@ typedef struct
    int nav_timeouts;
    int stuck;
    int items;
-   int jumps, jumps_failed;          // on route
+   int jumps, jumps_failed;          // on route, with long jump and gauss
+   int drops, drops_failed;          // walking off a ledge
    int combat_jumps;
    int lifts, lifts_failed;
    int teleports, teleports_failed;
@@ -340,12 +342,15 @@ typedef struct
    int jump_state;                   // jump over a gap on the route
    jump_link_t jump_link;
    float f_jump_state_time;
+   float f_jump_start_time;          // selected on the route
    Vector v_jump_move;               // velocity wanted before the jump
    float f_jump_retry_time;          // no jumps until this time, previous one failed
    int jump_goal;                    // waypoint goal for which b_jump_for_goal was decided
    qboolean b_jump_for_goal;         // use long jumps
    int jump_launch_waypoint;         // route continues from this waypoint with a jump
    qboolean b_gaussjump_for_goal;
+   qboolean b_drop_for_goal;
+   float f_jump_health;              // before the jump
 
    float f_gauss_charge_start;       // 0 when not charging for a jump
    int gauss_charge_ammo;            // ammo before charging

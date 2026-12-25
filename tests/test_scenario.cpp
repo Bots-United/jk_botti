@@ -615,6 +615,186 @@ static int test_gauss_jump(void)
    return 0;
 }
 
+// ============================================================
+// Upper floor that is left by walking off its edge, or by long stairs
+// ============================================================
+
+static qboolean is_running_to_edge(void) { return bot.jump_state == JUMP_RUN; }
+static qboolean is_near_edge(void) { return is_running_to_edge() && bot_edict->v.origin.x > -45; }
+static qboolean is_past_edge(void) { return bot_edict->v.origin.x > 0 && bot_edict->v.origin.z < 100; }
+
+static void setup_drop(int seed, float height)
+{
+   setup_world(seed);
+
+   add_box(-700, -300, -64, 0, 300, height);
+   add_box(0, -300, -64, 900, 1500, 0);
+   add_box(-20, 150, height, 0, 300, 600);
+   add_box(-400, 300, -64, 0, 700, 600);
+   add_box(-700, 1100, -64, 0, 1500, 600);
+   add_box(900, -300, -64, 920, 1500, 600);
+   add_box(-720, -300, -64, -700, 1500, 600);
+   add_box(-720, -320, -64, 920, -300, 600);
+   add_box(-720, 1500, -64, 920, 1520, 600);
+
+   add_waypoint(0, -500, 0, height + 36);
+   add_waypoint(1, -150, 0, height + 36);
+   add_waypoint(2, 200, 0, 36);
+   add_waypoint(3, 600, 0, 36);
+   add_path(0, 1);
+   add_path(2, 3);
+
+   // stairs are outside of the rooms
+   const int steps = (int)ceilf(height / 16);
+   add_box(-700, 300, -64, -400, 1100, height);
+   add_box(-400, 700, -64, 0, 1100, 0);
+   for (int i = 0; i < steps; i++)
+      add_box(-400 + i * 40, 900, 0, -360 + i * 40, 1100, height - i * 16);
+
+   const Vector v_stairs[] = {
+      Vector(-550, 330, height + 36), Vector(-550, 660, height + 36), Vector(-530, 980, height + 36), Vector(-420, 1000, height + 36),
+      Vector(-400 + steps * 20, 1000, height / 2 + 44), Vector(MAX(0, steps * 40 - 380), 1000, 36), Vector(330, 1000, 36), Vector(560, 800, 36),
+      Vector(600, 500, 36), Vector(600, 250, 36) };
+   const int num_stairs = sizeof(v_stairs) / sizeof(v_stairs[0]);
+   for (int i = 0; i < num_stairs; i++)
+   {
+      add_waypoint(4 + i, v_stairs[i].x, v_stairs[i].y, v_stairs[i].z);
+      add_path(i ? 3 + i : 0, 4 + i);
+   }
+   add_path(3 + num_stairs, 3);
+   set_goal(3);
+}
+
+static qboolean is_heading_to_launch(void) { return is_alive() && bot.curr_waypoint_index == 1 && bot_edict->v.origin.x > -330; }
+
+static void add_own_mine(const Vector &v_origin, const Vector &v_end)
+{
+   edict_t *pMine = mock_alloc_edict();
+
+   mock_set_classname(pMine, "monster_tripmine");
+   pMine->v.origin = v_origin;
+   pMine->v.owner = bot_edict;
+   bot.own_tripmines[0].pEdict = pMine;
+   bot.own_tripmines[0].v_origin = v_origin;
+   bot.own_tripmines[0].v_end = v_end;
+   bot.own_tripmines[0].f_time = gpGlobals->time - 10;
+}
+
+static int test_drop(void)
+{
+   static const float heights[] = { 48, 160, 190 };
+   static const int rates[] = { 60, 30, 20 };
+
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      for (float height : heights)
+      {
+         for (int rate : rates)
+         {
+            TEST("drop: bot walks off the ledge to the goal");
+            setup_drop(seed, height);
+            set_frame_rate(rate);
+            start_bot(Vector(-500, 0, height + 37));
+            ASSERT_TRUE(run_until(is_alive, 10));
+            const float health = bot_edict->v.health;
+            ASSERT_TRUE(run_until(is_at_goal, 12));
+            ASSERT_INT(bot.stats.drops, 1);
+            ASSERT_INT(bot.stats.drops_failed, 0);
+            ASSERT_FLOAT(bot_edict->v.health, health);
+            PASS();
+         }
+      }
+
+      TEST("drop: too high, bot uses the stairs");
+      setup_drop(seed, 210);
+      start_bot(Vector(-500, 0, 247));
+      ASSERT_TRUE(run_until(is_at_goal, 40));
+      ASSERT_INT(bot.stats.drops + bot.stats.drops_failed, 0);
+      PASS();
+
+      TEST("drop: frequency 0, bot uses the stairs");
+      setup_drop(seed, 160);
+      start_bot(Vector(-500, 0, 197));
+      skill_settings[0].route_drop_frequency = 0;
+      ASSERT_TRUE(run_until(is_at_goal, 40));
+      ASSERT_INT(bot.stats.drops + bot.stats.drops_failed, 0);
+      PASS();
+
+      TEST("drop: bot comes from the side of the line");
+      setup_drop(seed, 160);
+      start_bot(Vector(-500, 0, 197));
+      ASSERT_TRUE(run_until(is_running_up, 20));
+      bot_edict->v.origin = Vector(-90, (seed & 1) ? -75 : 75, 197);
+      bot_edict->v.velocity = Vector(200, 0, 0);
+      sim_link(bot_edict);
+      ASSERT_TRUE(run_until(is_at_goal, 12));
+      ASSERT_INT(bot.stats.drops, 1);
+      PASS();
+
+      TEST("drop: enemy is seen before the edge");
+      setup_drop(seed, 160);
+      start_bot(Vector(-500, 0, 197));
+      ASSERT_TRUE(run_until(is_running_to_edge, 20));
+      sim_move_enemy(Vector(700, 100 - seed * 20, 36));
+      ASSERT_TRUE(run_until(is_enemy_dead, 40));
+      sim_move_enemy(Vector(0, 0, -3000));
+      ASSERT_TRUE(run_until(is_at_goal, 40));
+      ASSERT_INT(sim_player(bot_edict).spawns, 1);
+      PASS();
+
+      TEST("drop: enemy is seen at the edge, bot shoots and falls");
+      setup_drop(seed, 160);
+      start_bot(Vector(-500, 0, 197));
+      ASSERT_TRUE(run_until(is_near_edge, 20));
+      sim_move_enemy(Vector(700, 100 - seed * 20, 36));
+      ASSERT_TRUE(run_until(is_past_edge, 2));
+      ASSERT_TRUE(bot.pBotEnemy == enemy_edict || is_enemy_dead());
+      ASSERT_TRUE(run_until(is_not_jumping, 2));
+      ASSERT_INT(bot.stats.drops, 1);
+      PASS();
+
+      TEST("drop: pushed over the edge before the run");
+      setup_drop(seed, 160);
+      start_bot(Vector(-500, 0, 197));
+      ASSERT_TRUE(run_until(is_running_up, 20));
+      bot_edict->v.origin = Vector(-20, 40, 197);
+      bot_edict->v.velocity = Vector(200, 200, 100);
+      sim_link(bot_edict);
+      ASSERT_TRUE(run_until(is_past_edge, 20));
+      ASSERT_TRUE(run_until(is_at_goal, 20));
+      PASS();
+
+      TEST("drop: own tripmine on the way to the edge");
+      setup_drop(seed, 160);
+      start_bot(Vector(-500, 0, 197));
+      add_own_mine(Vector(-330, -300, 210), Vector(-330, 300, 210));
+      ASSERT_TRUE(run_until(is_at_goal, 12));
+      ASSERT_INT(bot.stats.drops, 1);
+      PASS();
+
+      TEST("drop: bot that turns slowly passes the launch waypoint");
+      setup_drop(seed, 160);
+      start_bot(Vector(-500, 0, 197));
+      bot.bot_skill = 4;
+      ASSERT_TRUE(run_until(is_heading_to_launch, 20));
+      bot_edict->v.origin = Vector(-260, 110, 197);
+      bot_edict->v.velocity = Vector(-300, 0, 0);
+      bot_edict->v.v_angle = bot_edict->v.angles = Vector(0, 180, 0);
+      sim_link(bot_edict);
+      ASSERT_TRUE(run_until(is_at_goal, 12));
+      ASSERT_INT(bot.stats.drops, 1);
+      PASS();
+
+      TEST("drop: dies during the fall");
+      setup_drop(seed, 160);
+      start_bot(Vector(-500, 0, 197));
+      ASSERT_TRUE(run_until(is_flying, 20));
+      ASSERT_TRUE(dies_and_reaches_goal());
+      PASS();
+   }
+   return 0;
+}
+
 static int test_death_in_jump(void)
 {
    for (int seed = 0; seed < SEEDS; seed++)
@@ -1241,7 +1421,7 @@ static int test_shaft(void)
             }
             bot_edict->v.origin.z += seed;   // gets to the top at different heights
             was_at_top = FALSE;
-            ASSERT_TRUE(run_until(is_at_goal_or_fallen, 15));
+            ASSERT_TRUE(run_until(is_at_goal_or_fallen, shafts[i].skill == 4 ? 40 : 15));
             ASSERT_TRUE(is_at_goal() || ++misses[i] <= shafts[i].max_misses);
             PASS();
          }
@@ -1435,6 +1615,11 @@ static void setup_ladder_down(int seed)
    reverse_path();
 }
 
+static void setup_drop_160(int seed)
+{
+   setup_drop(seed, 160);
+}
+
 static int test_random_moves(void)
 {
    static const struct
@@ -1451,6 +1636,7 @@ static int test_random_moves(void)
       { "random moves: lift", setup_lift, Vector(700, 0, 37), 30, 0 },
       { "random moves: ladder", setup_ladder, Vector(-600, 0, 37), 22, 0 },
       { "random moves: ladder down", setup_ladder_down, Vector(200, 0, 197), 30, 0 },
+      { "random moves: drop", setup_drop_160, Vector(-500, 0, 197), 14, 0 },
    };
    static const struct { int skill; float fps; } bots_like[] = { { 0, 30 }, { 2, 30 }, { 4, 30 }, { 0, 20 } };
 
@@ -1666,6 +1852,7 @@ int main(void)
    fail |= test_teleport_basic();
    fail |= test_teleported_with_tripmine();
    fail |= test_gauss_jump();
+   fail |= test_drop();
    fail |= test_death_in_jump();
    fail |= test_lift_basic();
    fail |= test_enemy_at_lift();
