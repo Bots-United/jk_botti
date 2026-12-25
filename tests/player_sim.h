@@ -66,47 +66,6 @@ static qboolean sim_is_player(const edict_t *e) { return e != NULL && e >= &mock
 // Traces
 // ============================================================
 
-static void sim_trace_box(const Vector &v1, const Vector &v2, const float *extent, edict_t *pent, TraceResult *ptr)
-{
-   Vector mins = pent->v.origin + pent->v.mins - Vector(extent), maxs = pent->v.origin + pent->v.maxs + Vector(extent);
-   float enter = -1.0f, leave = 1.0f;
-   int axis = 0;
-
-   for (int i = 0; i < 3; i++)
-   {
-      float delta = v2[i] - v1[i];
-      if (fabs(delta) < 0.001f)
-      {
-         if (v1[i] <= mins[i] || v1[i] >= maxs[i])
-            return;
-         continue;
-      }
-      float t1 = ((delta > 0 ? mins[i] : maxs[i]) - v1[i]) / delta;
-      float t2 = ((delta > 0 ? maxs[i] : mins[i]) - v1[i]) / delta;
-      if (t1 > enter) { enter = t1; axis = i; }
-      leave = fminf(leave, t2);
-   }
-
-   if (ptr->fStartSolid || enter >= leave || leave <= 0.0f || enter >= ptr->flFraction)
-      return;
-
-   ptr->pHit = pent;
-
-   if (enter < 0.0f)
-   {
-      ptr->fStartSolid = 1;
-      ptr->flFraction = 0.0f;
-      ptr->vecPlaneNormal = Vector(0, 0, 0);
-      ptr->vecEndPos = v1;
-      return;
-   }
-
-   ptr->flFraction = fmaxf(0.0f, enter - TRACE_EPSILON / fabs(v2[axis] - v1[axis]));
-   ptr->vecPlaneNormal = Vector(0, 0, 0);
-   ptr->vecPlaneNormal[axis] = (v2[axis] > v1[axis]) ? -1.0f : 1.0f;
-   ptr->vecEndPos = v1 + (v2 - v1) * ptr->flFraction;
-}
-
 static void sim_trace(const float *v1, const float *v2, int fNoMonsters, int hullNumber, edict_t *pentToSkip, TraceResult *ptr)
 {
    test_box_t solid_boxes[MAX_BOXES];
@@ -121,19 +80,20 @@ static void sim_trace(const float *v1, const float *v2, int fNoMonsters, int hul
 
    memcpy(boxes, solid_boxes, sizeof(boxes));
 
-   if (ptr->flFraction < 1.0f && ptr->pHit == NULL)
-      ptr->pHit = &mock_edicts[0];
-
-   if (fNoMonsters & 0xff)
+   if ((fNoMonsters & 0xff) || ptr->fAllSolid)
       return;
 
-   float side = (hullNumber == point_hull) ? 0.0f : 16.0f;
-   float height = (hullNumber == human_hull) ? 36.0f : (hullNumber == head_hull) ? 18.0f : 0.0f;
-   const float extent[3] = { side, side, height };
-
    for (int i = 1; i <= SIM_MAX_PLAYERS; i++)
-      if (&mock_edicts[i] != pentToSkip && mock_edicts[i].v.solid == SOLID_SLIDEBOX)
-         sim_trace_box(Vector(v1), Vector(v2), extent, &mock_edicts[i], ptr);
+   {
+      edict_t *e = &mock_edicts[i];
+
+      if (e != pentToSkip && e->v.solid == SOLID_SLIDEBOX &&
+          !box_clip_trace(e->v.origin + e->v.mins, e->v.origin + e->v.maxs, e, v1, v2, hullNumber, ptr))
+         break;
+   }
+
+   for (int i = 0; i < 3; i++)
+      ptr->vecEndPos[i] = v1[i] + (v2[i] - v1[i]) * ptr->flFraction;
 }
 
 // ============================================================
@@ -245,6 +205,13 @@ static int sim_hull(const edict_t *e) { return (e->v.flags & FL_DUCKING) ? head_
 static void sim_trace_player(const edict_t *e, const Vector &v_from, const Vector &v_to, TraceResult &tr)
 {
    sim_trace(v_from, v_to, dont_ignore_monsters, sim_hull(e), (edict_t *)e, &tr);
+
+   // unlike other traces, PM_PlayerTrace does not get out of solid
+   if (tr.fStartSolid)
+   {
+      tr.flFraction = 0.0f;
+      tr.vecEndPos = v_from;
+   }
 }
 
 static qboolean sim_has_room(const edict_t *e, const Vector &v_origin, int hull, int fNoMonsters = ignore_monsters)
@@ -476,7 +443,8 @@ static void sim_friction(edict_t *e, float dt)
    if (speed < 0.1f)
       return;
 
-   // stops faster in front of a drop
+   // PM_Friction traces with the hull of player and not a point: hull starts inside of the floor until
+   // center of player is past the edge, so only then stops faster
    Vector v_ahead = e->v.origin + e->v.velocity * (16.0f / speed);
    v_ahead.z = e->v.origin.z + e->v.mins.z;
    TraceResult tr;

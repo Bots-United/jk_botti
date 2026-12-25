@@ -272,6 +272,92 @@ static qboolean dies_and_reaches_goal(void)
 }
 
 // ============================================================
+// Traces and friction of the imitated engine
+// ============================================================
+
+static int test_box_traces(void)
+{
+   TraceResult tr;
+
+   for (int order = 0; order < 2; order++)
+   {
+      TEST("box world: surface that stops the trace first is hit");
+      sim_reset();
+      edict_t *pWall = mock_alloc_edict();
+      pWall->v.solid = SOLID_BSP;
+      for (int i = 0; i < 2; i++)
+      {
+         if (i != order)
+            add_box(-100, -100, -10, 100, 100, 0);
+         else
+         {
+            box_edicts[num_boxes] = pWall;
+            add_box(50, -100, 0, 60, 100, 100);
+         }
+      }
+
+      // reaches the wall at 0.5 and would reach floor at 0.505, but gets too near to floor before the wall
+      UTIL_TraceLine(Vector(0, 0, 0.505f), Vector(100, 0, -0.495f), ignore_monsters, NULL, &tr);
+      ASSERT_PTR_EQ(tr.pHit, &mock_edicts[0]);
+      ASSERT_FLOAT(tr.vecPlaneNormal.z, 1);
+      ASSERT_FLOAT_NEAR(tr.flFraction, 0.505f - TRACE_EPSILON, 0.001f);
+      PASS();
+   }
+
+   TEST("box world: trace that starts in solid");
+   sim_reset();
+   add_box(-100, -100, -100, 0, 100, 100);
+   add_box(200, -100, -100, 300, 100, 100);
+   UTIL_TraceLine(Vector(-50, 0, 0), Vector(-10, 0, 0), ignore_monsters, NULL, &tr);
+   ASSERT_TRUE(tr.fStartSolid && tr.fAllSolid);
+   ASSERT_FLOAT(tr.flFraction, 1);
+   ASSERT_PTR_EQ(tr.pHit, &mock_edicts[0]);
+
+   UTIL_TraceLine(Vector(-50, 0, 0), Vector(50, 0, 0), ignore_monsters, NULL, &tr);
+   ASSERT_TRUE(tr.fStartSolid && !tr.fAllSolid);
+   ASSERT_FLOAT(tr.flFraction, 1);
+
+   UTIL_TraceLine(Vector(-50, 0, 0), Vector(250, 0, 0), ignore_monsters, NULL, &tr);
+   ASSERT_TRUE(tr.fStartSolid && !tr.fAllSolid);
+   ASSERT_FLOAT_NEAR(tr.vecEndPos.x, 200, 0.1f);
+
+   // movement of player stays there
+   sim_trace_player(bot_edict, Vector(-50, 0, 0), Vector(50, 0, 0), tr);
+   ASSERT_FLOAT(tr.flFraction, 0);
+   ASSERT_VEC(tr.vecEndPos, -50, 0, 0);
+   PASS();
+
+   return 0;
+}
+
+static int test_edge_friction(void)
+{
+   static const struct { float x, floor_z, friction; } places[] =
+   {
+      { -20, -1000, 1 },
+      { -1, -1000, 1 },   // the point ahead is over the drop already
+      { 1, -1000, SIM_EDGE_FRICTION },
+      { 1, -60, 1 },      // floor below is near enough for the hull
+   };
+
+   for (const auto &place : places)
+   {
+      TEST("friction: more when center of player is past the edge");
+      sim_reset();
+      add_box(-500, -500, -10, 0, 500, 0);
+      add_box(0, -500, place.floor_z - 10, 500, 500, place.floor_z);
+      sim_set_hull(bot_edict, FALSE);
+      bot_edict->v.origin = Vector(place.x, 0, 36.03f);
+      bot_edict->v.velocity = Vector(300, 0, 0);
+      sim_friction(bot_edict, 0.01f);
+      ASSERT_FLOAT_NEAR(bot_edict->v.velocity.x, 300 - 300 * SIM_FRICTION * place.friction * 0.01f, 0.01f);
+      PASS();
+   }
+
+   return 0;
+}
+
+// ============================================================
 // Two platforms, bridge between them is far from the straight way over the gap
 // ============================================================
 
@@ -2153,6 +2239,8 @@ int main(void)
    int fail = 0;
 
    printf("=== scenario tests ===\n");
+   fail |= test_box_traces();
+   fail |= test_edge_friction();
    fail |= test_gap_basic();
    fail |= test_narrow_gap();
    fail |= test_fast_run_up();
