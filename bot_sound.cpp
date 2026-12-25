@@ -44,10 +44,13 @@ void SaveSound(edict_t * pEdict, const Vector & origin, int volume, int channel,
    }
 
    edict_t *pEntityOwner = !FNullEnt(pOwner) ? pOwner : pEdict->v.owner;
+   int owner_idx = !FNullEnt(pEntityOwner) ? ENTINDEX(pEntityOwner) - 1 : -1;
+   qboolean is_player_owned = (owner_idx >= 0 && owner_idx < gpGlobals->maxClients);
    float min_distance = 64.0f;
    int bot_index = -1;
 
-   // check if bot is close to sound and mark as owner if it is
+   // Picked up ammo and used chargers play the sound themselves and do not tell who caused it.
+   // If no player owns the entity, mark close bot as owner.
    for (int i = 0; i < 32; i++)
    {
       if(bots[i].is_used)
@@ -60,6 +63,9 @@ void SaveSound(edict_t * pEdict, const Vector & origin, int volume, int channel,
             break;
          }
 
+         if(is_player_owned || !IsAlive(bots[i].pEdict))
+            continue;
+
          float distance = (bots[i].pEdict->v.origin - origin).Length();
 
          if(distance < min_distance)
@@ -70,7 +76,8 @@ void SaveSound(edict_t * pEdict, const Vector & origin, int volume, int channel,
       }
    }
 
-   if(min_distance < 64.0f)
+   // Think() moves the sound with the rocket, so keep rocket as the edict
+   if(min_distance < 64.0f && !FClassnameIs(pEdict, "rpg_rocket"))
    {
       pEdict = bots[bot_index].pEdict;
       channel |= 0x1000;
@@ -82,6 +89,27 @@ void SaveSound(edict_t * pEdict, const Vector & origin, int volume, int channel,
    }
 
    CSoundEnt::InsertSound(pEdict, channel, origin, volume, flDuration, bot_index, type, attenuation, pEntityOwner);
+}
+
+// Engine reuses the edict of a disconnected player for the next one without freeing it.
+void ReleasePlayerSounds(edict_t *pPlayer)
+{
+   int bot_index = UTIL_GetBotIndex(pPlayer);
+   CSound *pSound;
+
+   for (int iSound = CSoundEnt::ActiveList(); iSound != SOUNDLIST_EMPTY; iSound = pSound->m_iNext)
+   {
+      pSound = CSoundEnt::SoundPointerForIndex(iSound);
+      if (!pSound)
+         break;
+
+      if (pSound->m_pEdict == pPlayer)
+         pSound->m_pEdict = NULL;
+      if (pSound->m_pOwner == pPlayer)
+         pSound->m_pOwner = NULL;
+      if (bot_index != -1 && pSound->m_iBotOwner == bot_index)
+         pSound->m_iBotOwner = -1;
+   }
 }
 
 //=========================================================
@@ -155,7 +183,7 @@ void CSoundEnt :: Think ( void )
       {
          iPreviousSound = iSound;
 
-         if(!FNullEnt(m_SoundPool[ iSound ].m_pEdict))
+         if(!FNullEnt(m_SoundPool[ iSound ].m_pEdict) && !m_SoundPool[ iSound ].m_pEdict->free)
          {
             // update origin of moving sound
             if(FClassnameIs(m_SoundPool[ iSound ].m_pEdict, "rpg_rocket"))

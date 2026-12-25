@@ -493,6 +493,8 @@ static FORCE_STACK_ALIGN void ClientDisconnect( edict_t *pEntity )
          players[idx].f_ladder_check_time = -1.0;
       }
 
+      ReleasePlayerSounds(pEntity);
+
       for (i=0; i < 32; i++)
       {
          if (bots[i].is_used && bots[i].pEdict == pEntity)
