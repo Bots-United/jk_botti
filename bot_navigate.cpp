@@ -1091,8 +1091,12 @@ static void BotHeadTowardWaypointTryLongjump(bot_t &pBot)
    if (BotIsGoingToJumpLaunch(pBot) || !BotWantsRouteLongjump(pBot))
       return;
 
+   float gravity = CVAR_GET_FLOAT("sv_gravity");
+   if (gravity <= 0.0f)
+      return;
+
    Vector vecToWpt = waypoints[pBot.curr_waypoint_index].origin - pEdict->v.origin;
-   float max_lj_distance = LONGJUMP_DISTANCE * (800 / CVAR_GET_FLOAT("sv_gravity"));
+   float max_lj_distance = LONGJUMP_DISTANCE * (800 / gravity);
 
    // longjump toward the waypoint
    // we have to be out of water, on the ground, able to longjump, far enough away to longjump, and
@@ -3708,7 +3712,7 @@ static void BotLookForDropTurnAway_TurningLoop( bot_t &pBot, float scale )
                          pEdict->v.pContainingEntity, &tr );
 
          // if trace hit something then drop is NOT TOO FAR...
-         if (tr.flFraction < 0.999999f)
+         if (tr.flFraction < 0.999999f && POINT_CONTENTS( tr.vecEndPos ) != CONTENTS_LAVA)
             done = TRUE;
       }
 

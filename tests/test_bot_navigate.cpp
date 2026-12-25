@@ -3743,6 +3743,18 @@ static int test_head_toward_longjump_to_waypoint(void)
       ASSERT_INT(pEdict->v.button, (i == 0) ? IN_DUCK : 0);
    }
    PASS();
+
+   TEST("BotHeadTowardWaypoint: no longjump without gravity");
+   bot.b_longjump = TRUE;
+   for (float gravity = 0; gravity >= -800; gravity -= 400)
+   {
+      mock_cvar_sv_gravity_val = gravity;
+      lj_trace_call = 0;
+      BotHeadTowardWaypointTryLongjump(bot);
+      ASSERT_INT(bot.b_longjump_do_jump, FALSE);
+      ASSERT_INT(pEdict->v.button, 0);
+   }
+   PASS();
    return 0;
 }
 
@@ -4394,6 +4406,39 @@ static int test_look_for_drop_lava(void)
 
    // Should have turned (ideal_yaw changed)
    ASSERT_TRUE(fabs(pEdict->v.ideal_yaw) > 1.0f);
+   PASS();
+   return 0;
+}
+
+static int test_look_for_drop_lava_in_other_directions(void)
+{
+   TEST("BotLookForDrop: does not turn to direction with same lava");
+   mock_reset();
+   reset_navigate_mocks();
+
+   edict_t *pEdict = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, pEdict);
+
+   // deep lava, with floor on the side where bot is
+   mock_trace_hull_fn = [](const float *v1, const float *v2,
+                           int fNoMonsters, int hullNumber,
+                           edict_t *pentToSkip, TraceResult *ptr) {
+      trace_all_clear(v1, v2, fNoMonsters, hullNumber, pentToSkip, ptr);
+      if (v2[2] < -100)
+      {
+         ptr->flFraction = 0.5f;
+         ptr->pHit = &mock_edicts[0];
+         ptr->vecEndPos[2] = -100;
+      }
+   };
+   mock_point_contents_fn = [](const float *origin) -> int {
+      return origin[0] > 1 ? CONTENTS_LAVA : CONTENTS_EMPTY;
+   };
+
+   BotLookForDrop(bot);
+
+   ASSERT_FLOAT_NEAR(fabs(pEdict->v.ideal_yaw), 90.0f, 0.01f);
    PASS();
    return 0;
 }
@@ -8329,6 +8374,7 @@ int main(void)
 
    printf("=== Additional BotLookForDrop tests ===\n");
    failures += test_look_for_drop_lava();
+   failures += test_look_for_drop_lava_in_other_directions();
    failures += test_look_for_drop_with_enemy();
    failures += test_look_for_drop_ducking();
    failures += test_look_for_drop_turn_at_wall();
