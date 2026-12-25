@@ -169,10 +169,12 @@ def generate_html(waypoints, matrix, bsp_data, center, radius, output,
         drawn = set()
         for w in vis_wpts:
             for w2 in vis_wpts:
-                if w['idx'] >= w2['idx']:
+                if w['idx'] == w2['idx']:
                     continue
                 nh = matrix['from_to'][w['idx'] * matrix['num_wpts'] + w2['idx']]
-                if nh == w2['idx']:
+                edge = (min(w['idx'], w2['idx']), max(w['idx'], w2['idx']))
+                if nh == w2['idx'] and edge not in drawn:
+                    drawn.add(edge)
                     path_lines.append([w['x'], w['y'], w['z'], w2['x'], w2['y'], w2['z']])
 
     # Filter BSP edges

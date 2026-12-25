@@ -12,13 +12,15 @@ Usage:
     python3 wpt_visualize.py <map.wpt> [map.matrix] [map.bsp] [options]
 
 Options:
-    --center X,Y,Z     Center point (default: auto from --wpt)
+    --center=X,Y,Z      Center point (default: auto from --wpt)
     --wpt N             Center on waypoint N
     --radius R          Radius around center to show (default: 500)
     --output FILE       Output SVG file (default: stdout)
-    --z-range LOW,HIGH  Z range filter for BSP vertices (default: auto)
+    --z-range=LOW,HIGH  Z range filter for BSP vertices (default: center Z -/+ radius)
     --top               Top-down view XY (default)
     --side              Side view XZ
+
+The '=' is needed when the first number is negative.
 """
 
 import struct
@@ -183,7 +185,7 @@ def z_to_color(z, z_min, z_max):
 
 
 def generate_svg(waypoints, matrix, bsp_data, center, radius, view, output,
-                 highlight_wpt=None):
+                 highlight_wpt=None, z_range=None):
     """Generate SVG visualization."""
     cx, cy, cz = center
 
@@ -195,8 +197,8 @@ def generate_svg(waypoints, matrix, bsp_data, center, radius, view, output,
         get_xy = lambda x, y, z: (x, y)
         axis_labels = ('X', 'Y')
     else:  # side
-        get_xy = lambda x, y, z: (y, z)
-        axis_labels = ('Y', 'Z')
+        get_xy = lambda x, y, z: (x, z)
+        axis_labels = ('X', 'Z')
 
     # Collect visible waypoints
     vis_wpts = []
@@ -208,7 +210,8 @@ def generate_svg(waypoints, matrix, bsp_data, center, radius, view, output,
     vis_edges = []
     if bsp_data:
         bsp_verts, bsp_edges = bsp_data
-        z_range = (cz - radius, cz + radius)
+        if z_range is None:
+            z_range = (cz - radius, cz + radius)
         for (x0, y0, z0), (x1, y1, z1) in bsp_edges:
             if (in_range_2d(x0, y0) and z_range[0] <= z0 <= z_range[1] and
                 in_range_2d(x1, y1) and z_range[0] <= z1 <= z_range[1]):
@@ -231,7 +234,7 @@ def generate_svg(waypoints, matrix, bsp_data, center, radius, view, output,
 
     def world_to_svg(x, y, z):
         sx, sy = get_xy(x, y, z)
-        svg_x = margin + (sx - (cx if view == 'top' else cy) + radius) * scale
+        svg_x = margin + (sx - cx + radius) * scale
         svg_y = margin + (-(sy - (cy if view == 'top' else cz)) + radius) * scale
         return svg_x, svg_y
 
@@ -350,18 +353,35 @@ def generate_svg(waypoints, matrix, bsp_data, center, radius, view, output,
         print(f'Written: {output}', file=sys.stderr)
 
 
+def float_list(count):
+    """Make an argparse type for COUNT comma separated numbers."""
+    def parse(text):
+        values = [float(v) for v in text.split(',')]
+        if len(values) != count:
+            raise argparse.ArgumentTypeError(f'expected {count} comma separated numbers: {text}')
+        return values
+    parse.__name__ = 'number list'
+    return parse
+
+
 def main():
     parser = argparse.ArgumentParser(description='Visualize jk_botti waypoints + BSP geometry')
     parser.add_argument('wpt_file', help='Path to .wpt file')
     parser.add_argument('matrix_file', nargs='?', help='Path to .matrix file')
     parser.add_argument('bsp_file', nargs='?', help='Path to .bsp file')
-    parser.add_argument('--center', help='Center point X,Y,Z')
+    parser.add_argument('--center', type=float_list(3), metavar='X,Y,Z', help='Center point')
     parser.add_argument('--wpt', type=int, help='Center on waypoint N')
     parser.add_argument('--radius', type=float, default=500, help='Radius (default 500)')
     parser.add_argument('--output', '-o', default='-', help='Output SVG file (default stdout)')
-    parser.add_argument('--side', action='store_true', help='Side view (XZ) instead of top-down')
+    parser.add_argument('--z-range', type=float_list(2), metavar='LOW,HIGH',
+                        help='Z range of BSP vertices to show (default: center Z -/+ radius)')
+    view_group = parser.add_mutually_exclusive_group()
+    view_group.add_argument('--top', action='store_true', help='Top-down view (XY), the default')
+    view_group.add_argument('--side', action='store_true', help='Side view (XZ) instead of top-down')
 
     args = parser.parse_args()
+    if not (args.radius > 0 and math.isfinite(args.radius)):
+        parser.error('--radius must be more than 0')
 
     # Load waypoints
     wpt_data = read_wpt(args.wpt_file)
@@ -384,7 +404,7 @@ def main():
     # Determine center
     highlight = args.wpt
     if args.center:
-        cx, cy, cz = [float(v) for v in args.center.split(',')]
+        cx, cy, cz = args.center
     elif args.wpt is not None:
         w = waypoints[args.wpt]
         cx, cy, cz = w['x'], w['y'], w['z']
@@ -394,7 +414,7 @@ def main():
     view = 'side' if args.side else 'top'
 
     generate_svg(waypoints, matrix, bsp_data, (cx, cy, cz), args.radius,
-                 view, args.output, highlight_wpt=highlight)
+                 view, args.output, highlight_wpt=highlight, z_range=args.z_range)
 
 
 if __name__ == '__main__':
