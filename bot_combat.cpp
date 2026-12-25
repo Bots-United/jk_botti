@@ -2233,8 +2233,6 @@ static qboolean BotDetonateSatchel_HandleDetonating(bot_t &pBot)
 
 static qboolean BotDetonateSatchel_CheckAndCommit(bot_t &pBot)
 {
-   edict_t *pEdict = pBot.pEdict;
-
    // Phase 1: decide whether to detonate
    qboolean should_detonate = FALSE;
 
@@ -2254,24 +2252,10 @@ static qboolean BotDetonateSatchel_CheckAndCommit(bot_t &pBot)
       return FALSE;
 
    // Commit to detonation
-   if (pBot.current_weapon.iId == VALVE_WEAPON_SATCHEL)
-   {
-      // Already holding satchel - detonate immediately
-      pEdict->v.button |= IN_ATTACK;
-      pBot.f_satchel_detonate_time = 0;
-      pBot.f_shoot_time = gpGlobals->time + SATCHEL_RELOAD_TIME;
-      pBot.current_weapon_index = -1;
-   }
-   else
-   {
-      // Need to switch to satchel first, then detonate when weapon is ready
-      pBot.b_satchel_detonating = TRUE;
-      pBot.f_satchel_detonate_time = gpGlobals->time + SATCHEL_DETONATING_TIME;
-      UTIL_SelectItem(pEdict, "weapon_satchel");
-      pBot.f_shoot_time = gpGlobals->time + 0.3;
-   }
+   pBot.b_satchel_detonating = TRUE;
+   pBot.f_satchel_detonate_time = gpGlobals->time + SATCHEL_DETONATING_TIME;
 
-   return TRUE;
+   return BotDetonateSatchel_HandleDetonating(pBot);
 }
 
 static void BotWatchSatchelThrow(bot_t &pBot)
