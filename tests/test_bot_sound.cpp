@@ -27,6 +27,19 @@ static void setup_bot(int slot, edict_t *pEdict, const Vector &origin)
    bots[slot].pEdict = pEdict;
    pEdict->v.origin = origin;
    pEdict->v.flags = FL_CLIENT | FL_FAKECLIENT;
+   pEdict->v.deadflag = DEAD_NO;
+   pEdict->v.health = 100;
+   pEdict->v.takedamage = DAMAGE_AIM;
+   pEdict->v.solid = SOLID_SLIDEBOX;
+}
+
+static edict_t *alloc_non_player(const char *classname)
+{
+   edict_t *pEdict = mock_alloc_edict();
+   while (ENTINDEX(pEdict) <= (int)gpGlobals->maxClients)
+      pEdict = mock_alloc_edict();
+   mock_set_classname(pEdict, classname);
+   return pEdict;
 }
 
 // ============================================================
@@ -806,6 +819,29 @@ static int test_think_null_edict_cleared(void)
    return 0;
 }
 
+static int test_think_freed_rocket(void)
+{
+   TEST("Think: freed rpg_rocket -> origin kept, m_pEdict NULL");
+   mock_reset();
+
+   edict_t *rocket = alloc_non_player("rpg_rocket");
+   CSoundEnt::InsertSound(rocket, CHAN_VOICE, Vector(100, 200, 300), 1000, 5.0f, -1);
+
+   // engine keeps classname and zeroes origin
+   rocket->free = TRUE;
+   rocket->v.origin = Vector(0, 0, 0);
+   pSoundEnt->Think();
+
+   CSound *pSound = CSoundEnt::SoundPointerForIndex(CSoundEnt::ActiveList());
+   ASSERT_PTR_NOT_NULL(pSound);
+   ASSERT_PTR_NULL(pSound->m_pEdict);
+   ASSERT_FLOAT(pSound->m_vecOrigin.x, 100.0f);
+   ASSERT_FLOAT(pSound->m_vecOrigin.y, 200.0f);
+   ASSERT_FLOAT(pSound->m_vecOrigin.z, 300.0f);
+   PASS();
+   return 0;
+}
+
 static int test_think_mixed(void)
 {
    TEST("Think: mixed expired/non-expired -> only expired freed");
@@ -888,9 +924,7 @@ static int test_save_sound_bot_within_64(void)
    setup_bot(0, bot_edict, Vector(100, 100, 100));
 
    // Non-player entity far from player indices
-   edict_t *entity = mock_alloc_edict();
-   while (ENTINDEX(entity) <= (int)gpGlobals->maxClients)
-      entity = mock_alloc_edict();
+   edict_t *entity = alloc_non_player("ammo_9mmclip");
 
    // Sound origin within 64 units of bot (distance ~17.3)
    Vector org(110, 110, 110);
@@ -915,9 +949,7 @@ static int test_save_sound_bot_owner_match(void)
    setup_bot(0, bot_edict, Vector(9999, 9999, 9999));
 
    // Non-player entity owned by the bot
-   edict_t *entity = mock_alloc_edict();
-   while (ENTINDEX(entity) <= (int)gpGlobals->maxClients)
-      entity = mock_alloc_edict();
+   edict_t *entity = alloc_non_player("ammo_9mmclip");
    entity->v.owner = bot_edict; // bot is the owner
 
    Vector org(0, 0, 0);
@@ -943,9 +975,7 @@ static int test_save_sound_nearest_bot(void)
    edict_t *bot2_edict = mock_alloc_edict();
    setup_bot(1, bot2_edict, Vector(20, 0, 0)); // distance 20 (closer)
 
-   edict_t *entity = mock_alloc_edict();
-   while (ENTINDEX(entity) <= (int)gpGlobals->maxClients)
-      entity = mock_alloc_edict();
+   edict_t *entity = alloc_non_player("ammo_9mmclip");
 
    Vector org(0, 0, 0);
    SaveSound(entity, org, 50, 1, 1.0f);
@@ -966,9 +996,7 @@ static int test_save_sound_bot_at_exactly_64(void)
    edict_t *bot_edict = mock_alloc_edict();
    setup_bot(0, bot_edict, Vector(64, 0, 0)); // exactly 64 units away
 
-   edict_t *entity = mock_alloc_edict();
-   while (ENTINDEX(entity) <= (int)gpGlobals->maxClients)
-      entity = mock_alloc_edict();
+   edict_t *entity = alloc_non_player("ammo_9mmclip");
 
    Vector org(0, 0, 0);
    SaveSound(entity, org, 50, 1, 1.0f);
@@ -989,9 +1017,7 @@ static int test_save_sound_bot_at_63_9(void)
    edict_t *bot_edict = mock_alloc_edict();
    setup_bot(0, bot_edict, Vector(63.9f, 0, 0)); // just under 64
 
-   edict_t *entity = mock_alloc_edict();
-   while (ENTINDEX(entity) <= (int)gpGlobals->maxClients)
-      entity = mock_alloc_edict();
+   edict_t *entity = alloc_non_player("ammo_9mmclip");
 
    Vector org(0, 0, 0);
    SaveSound(entity, org, 50, 1, 1.0f);
@@ -1015,9 +1041,7 @@ static int test_save_sound_owner_match_priority(void)
    edict_t *bot2_edict = mock_alloc_edict();
    setup_bot(1, bot2_edict, Vector(9999, 9999, 9999)); // far away, but owner
 
-   edict_t *entity = mock_alloc_edict();
-   while (ENTINDEX(entity) <= (int)gpGlobals->maxClients)
-      entity = mock_alloc_edict();
+   edict_t *entity = alloc_non_player("ammo_9mmclip");
    entity->v.owner = bot2_edict; // bot2 is owner
 
    Vector org(0, 0, 0);
@@ -1028,6 +1052,142 @@ static int test_save_sound_owner_match_priority(void)
    ASSERT_PTR_EQ(pSound->m_pEdict, bot2_edict); // owner wins
    ASSERT_INT(pSound->m_iBotOwner, 1); // bot2's slot
    ASSERT_INT(pSound->m_iChannel, 1 | 0x1000);
+   PASS();
+   return 0;
+}
+
+static int test_save_sound_human_owned_near_bot(void)
+{
+   TEST("SaveSound: human-owned entity near bot -> stays human's");
+   mock_reset();
+
+   edict_t *human = mock_alloc_edict();
+   edict_t *bot_edict = mock_alloc_edict();
+   setup_bot(0, bot_edict, Vector(10, 0, 0));
+
+   edict_t *grenade = alloc_non_player("grenade");
+   grenade->v.owner = human;
+   SaveSound(grenade, Vector(0, 0, 0), 250, CHAN_VOICE, 5.0f);
+
+   CSound *pSound = CSoundEnt::SoundPointerForIndex(CSoundEnt::ActiveList());
+   ASSERT_PTR_NOT_NULL(pSound);
+   ASSERT_PTR_EQ(pSound->m_pEdict, grenade);
+   ASSERT_PTR_EQ(pSound->m_pOwner, human);
+   ASSERT_INT(pSound->m_iBotOwner, -1);
+   ASSERT_INT(pSound->m_iChannel, CHAN_VOICE);
+   PASS();
+   return 0;
+}
+
+static int test_save_sound_non_player_owner_near_bot(void)
+{
+   TEST("SaveSound: ammo owned by broken crate -> nearby bot");
+   mock_reset();
+
+   edict_t *bot_edict = mock_alloc_edict();
+   setup_bot(0, bot_edict, Vector(10, 0, 0));
+
+   edict_t *ammo = alloc_non_player("ammo_9mmclip");
+   ammo->v.owner = alloc_non_player("func_breakable");
+   SaveSound(ammo, Vector(0, 0, 0), 1000, CHAN_ITEM, 8.0f);
+
+   CSound *pSound = CSoundEnt::SoundPointerForIndex(CSoundEnt::ActiveList());
+   ASSERT_PTR_NOT_NULL(pSound);
+   ASSERT_PTR_EQ(pSound->m_pEdict, bot_edict);
+   ASSERT_INT(pSound->m_iBotOwner, 0);
+   PASS();
+   return 0;
+}
+
+static int test_save_sound_dead_bot(void)
+{
+   TEST("SaveSound: dead bot skipped as nearest, kept as owner");
+   mock_reset();
+
+   edict_t *dead_edict = mock_alloc_edict();
+   setup_bot(0, dead_edict, Vector(5, 0, 0));
+   dead_edict->v.deadflag = DEAD_DEAD;
+   dead_edict->v.health = 0;
+
+   edict_t *live_edict = mock_alloc_edict();
+   setup_bot(1, live_edict, Vector(40, 0, 0));
+
+   edict_t *ammo = alloc_non_player("ammo_9mmclip");
+   SaveSound(ammo, Vector(0, 0, 0), 1000, CHAN_ITEM, 8.0f);
+   CSound *pSound = CSoundEnt::SoundPointerForIndex(CSoundEnt::ActiveList());
+   ASSERT_PTR_NOT_NULL(pSound);
+   ASSERT_INT(pSound->m_iBotOwner, 1);
+
+   edict_t *grenade = alloc_non_player("grenade");
+   grenade->v.owner = dead_edict;
+   SaveSound(grenade, Vector(0, 0, 0), 250, CHAN_VOICE, 5.0f);
+   pSound = CSoundEnt::SoundPointerForIndex(CSoundEnt::ActiveList());
+   ASSERT_PTR_NOT_NULL(pSound);
+   ASSERT_INT(pSound->m_iBotOwner, 0);
+   PASS();
+   return 0;
+}
+
+static int test_save_sound_bot_rocket_moves(void)
+{
+   TEST("SaveSound: bot's rocket sound follows the rocket");
+   mock_reset();
+
+   edict_t *bot_edict = mock_alloc_edict();
+   setup_bot(0, bot_edict, Vector(0, 0, 0));
+
+   edict_t *rocket = alloc_non_player("rpg_rocket");
+   rocket->v.owner = bot_edict;
+   rocket->v.origin = Vector(16, 0, 0);
+   SaveSound(rocket, rocket->v.origin, 1000, CHAN_VOICE, 5.0f);
+
+   CSound *pSound = CSoundEnt::SoundPointerForIndex(CSoundEnt::ActiveList());
+   ASSERT_PTR_NOT_NULL(pSound);
+   ASSERT_PTR_EQ(pSound->m_pEdict, rocket);
+   ASSERT_PTR_EQ(pSound->m_pOwner, bot_edict);
+   ASSERT_INT(pSound->m_iBotOwner, 0);
+
+   rocket->v.origin = Vector(1500, 0, 0);
+   pSoundEnt->Think();
+   ASSERT_FLOAT(pSound->m_vecOrigin.x, 1500.0f);
+
+   // STOP_SOUND at impact silences the same entry
+   SaveSound(rocket, rocket->v.origin, 0, CHAN_VOICE, 5.0f);
+   ASSERT_INT(pSoundEnt->ISoundsInList(SOUNDLISTTYPE_ACTIVE), 1);
+   ASSERT_INT(pSound->m_iVolume, 0);
+   PASS();
+   return 0;
+}
+
+static int test_release_player_sounds(void)
+{
+   TEST("ReleasePlayerSounds: only sounds of that player lose owner");
+   mock_reset();
+
+   edict_t *leaving = mock_alloc_edict();
+   setup_bot(2, leaving, Vector(0, 0, 0));
+   edict_t *staying = mock_alloc_edict();
+   setup_bot(3, staying, Vector(500, 0, 0));
+
+   SaveSound(staying, Vector(500, 0, 0), 1000, CHAN_WEAPON, 5.0f, SOUND_TYPE_GUNFIRE);
+   CSound *pOther = CSoundEnt::SoundPointerForIndex(CSoundEnt::ActiveList());
+   SaveSound(leaving, Vector(0, 0, 0), 1000, CHAN_WEAPON, 5.0f, SOUND_TYPE_GUNFIRE);
+   CSound *pShot = CSoundEnt::SoundPointerForIndex(CSoundEnt::ActiveList());
+   SaveSound(NULL, Vector(9, 9, 9), 1000, CHAN_AUTO, 5.0f, SOUND_TYPE_EXPLOSION, ATTN_NORM, leaving);
+   CSound *pBlast = CSoundEnt::SoundPointerForIndex(CSoundEnt::ActiveList());
+
+   ReleasePlayerSounds(leaving);
+
+   ASSERT_INT(pSoundEnt->ISoundsInList(SOUNDLISTTYPE_ACTIVE), 3);
+   ASSERT_PTR_NULL(pShot->m_pEdict);
+   ASSERT_PTR_NULL(pShot->m_pOwner);
+   ASSERT_INT(pShot->m_iBotOwner, -1);
+   ASSERT_INT(pShot->m_iVolume, 1000);
+   ASSERT_PTR_NULL(pBlast->m_pOwner);
+   ASSERT_INT(pBlast->m_iBotOwner, -1);
+   ASSERT_PTR_EQ(pOther->m_pEdict, staying);
+   ASSERT_PTR_EQ(pOther->m_pOwner, staying);
+   ASSERT_INT(pOther->m_iBotOwner, 3);
    PASS();
    return 0;
 }
@@ -1291,6 +1451,7 @@ int main(void)
    failures += test_think_non_expired_stays();
    failures += test_think_rpg_rocket_origin_update();
    failures += test_think_null_edict_cleared();
+   failures += test_think_freed_rocket();
    failures += test_think_mixed();
 
    printf("=== SaveSound tests ===\n");
@@ -1302,6 +1463,11 @@ int main(void)
    failures += test_save_sound_bot_at_exactly_64();
    failures += test_save_sound_bot_at_63_9();
    failures += test_save_sound_owner_match_priority();
+   failures += test_save_sound_human_owned_near_bot();
+   failures += test_save_sound_non_player_owner_near_bot();
+   failures += test_save_sound_dead_bot();
+   failures += test_save_sound_bot_rocket_moves();
+   failures += test_release_player_sounds();
    failures += test_save_sound_null_edict();
    failures += test_sound_hear_distance();
 

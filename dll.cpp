@@ -489,6 +489,8 @@ static FORCE_STACK_ALIGN void ClientDisconnect( edict_t *pEntity )
       if (idx < gpGlobals->maxClients && idx >= 0)
          players[idx].pEdict = NULL;
 
+      ReleasePlayerSounds(pEntity);
+
       for (i=0; i < 32; i++)
       {
          if (bots[i].is_used && bots[i].pEdict == pEntity)

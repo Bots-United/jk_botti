@@ -82,6 +82,7 @@ private:
 extern CSoundEnt *pSoundEnt;
 
 extern void SaveSound(edict_t * pEdict, const Vector & origin, int volume, int channel, float flDuration, int type = SOUND_TYPE_WORLD, float attenuation = ATTN_NORM, edict_t *pOwner = NULL);
+extern void ReleasePlayerSounds(edict_t *pPlayer);
 
 inline qboolean IsCombatSoundType(int type)
 {

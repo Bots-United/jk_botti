@@ -1606,6 +1606,31 @@ static int test_client_disconnect_removes_bot(void)
    return 0;
 }
 
+static int test_client_disconnect_releases_sounds(void)
+{
+   TEST("ClientDisconnect: lingering sound loses its owner");
+
+   reset_test_state();
+   *pSoundEnt = CSoundEnt();
+   pSoundEnt->Spawn();
+
+   edict_t *pBot = mock_alloc_edict();
+   bots[5].is_used = TRUE;
+   bots[5].pEdict = pBot;
+   SaveSound(pBot, Vector(0, 0, 0), 1000, CHAN_WEAPON, 5.0f, SOUND_TYPE_GUNFIRE);
+
+   api_table.pfnClientDisconnect(pBot);
+
+   CSound *pSound = CSoundEnt::SoundPointerForIndex(CSoundEnt::ActiveList());
+   ASSERT_PTR_NOT_NULL(pSound);
+   ASSERT_PTR_NULL(pSound->m_pEdict);
+   ASSERT_PTR_NULL(pSound->m_pOwner);
+   ASSERT_INT(pSound->m_iBotOwner, -1);
+
+   PASS();
+   return 0;
+}
+
 static int test_client_disconnect_ignores_unused_slot(void)
 {
    TEST("ClientDisconnect: unused slot with stale edict -> untouched");
@@ -3087,6 +3112,7 @@ int main(void)
    printf("=== ClientDisconnect tests ===\n");
    fail |= test_client_disconnect_removes_player();
    fail |= test_client_disconnect_removes_bot();
+   fail |= test_client_disconnect_releases_sounds();
    fail |= test_client_disconnect_ignores_unused_slot();
    fail |= test_client_disconnect_no_matching_bot();
    fail |= test_client_disconnect_deathmatch_0();
