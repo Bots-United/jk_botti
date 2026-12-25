@@ -197,7 +197,9 @@ qboolean BotUseLiftRoute(bot_t &pBot, qboolean)
    return mock_lift_hold;
 }
 void BotUseLift(bot_t &pBot, float moved_distance) { (void)pBot; (void)moved_distance; }
-void BotTurnAtWall(bot_t &pBot, TraceResult *tr, qboolean negative) { (void)pBot; (void)tr; (void)negative; }
+static int mock_BotTurnAtWall_count = 0;
+static qboolean mock_BotTurnAtWall_negative = FALSE;
+void BotTurnAtWall(bot_t &pBot, TraceResult *tr, qboolean negative) { (void)pBot; (void)tr; mock_BotTurnAtWall_count++; mock_BotTurnAtWall_negative = negative; }
 static int mock_BotRandomTurn_count = 0;
 void BotRandomTurn(bot_t &pBot) { (void)pBot; mock_BotRandomTurn_count++; }
 
@@ -211,7 +213,8 @@ void WaypointInit(void) {}
 static int num_turns_to_item = 0;
 void BotTurnToItem(bot_t &pBot) { (void)pBot; num_turns_to_item++; }
 static qboolean mock_BotHeadTowardWaypoint_ret = FALSE;
-qboolean BotHeadTowardWaypoint(bot_t &pBot) { (void)pBot; return mock_BotHeadTowardWaypoint_ret; }
+static int mock_BotHeadTowardWaypoint_count = 0;
+qboolean BotHeadTowardWaypoint(bot_t &pBot) { (void)pBot; mock_BotHeadTowardWaypoint_count++; return mock_BotHeadTowardWaypoint_ret; }
 
 static qboolean mock_BotStuckInCorner_ret = FALSE;
 qboolean BotStuckInCorner(bot_t &pBot) { (void)pBot; return mock_BotStuckInCorner_ret; }
@@ -298,10 +301,12 @@ static void mock_pfnServerExecute(void)
 }
 
 static edict_t *mock_create_fake_client_result = NULL;
+static int mock_create_fake_client_count = 0;
 
 static edict_t *mock_pfnCreateFakeClient(const char *netname)
 {
    (void)netname;
+   mock_create_fake_client_count++;
    return mock_create_fake_client_result;
 }
 
@@ -448,6 +453,7 @@ static void setup_engine_funcs(void)
    mock_message_type = 0;
    mock_message_byte_count = 0;
    mock_create_fake_client_result = NULL;
+   mock_create_fake_client_count = 0;
    mock_cvar_mp_teamplay = 0.0f;
    mock_cvar_mp_teamoverride = 0.0f;
    mock_cvar_mp_teamlist = "";
@@ -473,6 +479,9 @@ static void setup_engine_funcs(void)
    mock_WaypointFindRunawayPath_ret = -1;
    mock_BotShootTripmine_ret_early = FALSE;
    mock_BotRandomTurn_count = 0;
+   mock_BotTurnAtWall_count = 0;
+   mock_BotTurnAtWall_negative = FALSE;
+   mock_BotHeadTowardWaypoint_count = 0;
 
    // Reset globals that bot.cpp uses
    free(team_blockedlist);
@@ -3112,8 +3121,13 @@ static int test_BotThink_crouch_waypoint(void)
 
    BotThink(bot);
 
-   // With pause active, button gets cleared before crouch logic
-   // But no crash means success
+   ASSERT_TRUE(FBitSet(e->v.button, IN_DUCK));
+
+   // crouch waypoint above can be for duck-jump
+   waypoints[0].origin = Vector(100, 0, 150);
+   BotThink(bot);
+   ASSERT_FALSE(FBitSet(e->v.button, IN_DUCK));
+
    PASS();
    return 0;
 }
@@ -4012,30 +4026,30 @@ static int test_BotCheckLogoSpraying_floor(void)
    bot.b_in_water = FALSE;
    strcpy(bot.logo_name, "lambda");
 
-   static int trace_count2;
-   trace_count2 = 0;
-   mock_trace_hull_fn = [](const float *, const float *v2,
+   // floor is 64 units below the eyes, no walls
+   mock_trace_hull_fn = [](const float *v1, const float *v2,
                            int, int, edict_t *, TraceResult *ptr) {
-      trace_count2++;
-      if (trace_count2 <= 4) {
-         // Forward, right, left, behind: all miss
-         ptr->flFraction = 1.0f;
-         ptr->pHit = NULL;
-      } else {
-         // Floor: hit
-         ptr->flFraction = 0.5f;
-         ptr->pHit = &mock_edicts[0];
-      }
-      ptr->vecEndPos[0] = v2[0]; ptr->vecEndPos[1] = v2[1]; ptr->vecEndPos[2] = v2[2];
+      float drop = v1[2] - v2[2];
+
+      ptr->flFraction = (drop > 64.0f) ? 64.0f / drop : 1.0f;
+      ptr->pHit = (drop > 64.0f) ? &mock_edicts[0] : NULL;
+      for (int i = 0; i < 3; i++)
+         ptr->vecEndPos[i] = v1[i] + (v2[i] - v1[i]) * ptr->flFraction;
    };
+   mock_edicts[0].v.solid = SOLID_BSP;
 
+   // bot turns its view to the floor first
    BotCheckLogoSpraying(bot);
+   ASSERT_FLOAT(e->v.idealpitch, 85.0f);
+   ASSERT_INT(bot.b_spray_logo, TRUE);
+   ASSERT_INT(mock_message_type, 0);
 
-   // Floor found -> idealpitch should be 85
-   // But the spray check after (close wall check) might not find wall -> no spray yet
-   // Actually the spray is done after the pitch is set only when wall check succeeds
-   // With floor hit but final wall-check miss, b_spray_logo remains TRUE
-   // Let's just verify no crash
+   e->v.v_angle.x = e->v.idealpitch;
+   BotCheckLogoSpraying(bot);
+   ASSERT_INT(bot.b_spray_logo, FALSE);
+   ASSERT_INT(mock_message_type, SVC_TEMPENTITY);
+   ASSERT_INT(mock_message_bytes[0], TE_WORLDDECAL);
+
    PASS();
    return 0;
 }
@@ -4622,7 +4636,6 @@ static int test_BotThink_pause_look_idealpitch(void)
    bot.v_prev_origin = e->v.origin;
    bot.f_pause_time = gpGlobals->time + 5.0f;
 
-   // Set idealpitch > 30 to exercise the branch
    e->v.idealpitch = 45.0f;
 
    for (int i = 0; i < 5; i++)
@@ -4636,8 +4649,16 @@ static int test_BotThink_pause_look_idealpitch(void)
 
    BotThink(bot);
 
-   // idealpitch should still be > 0 (not reset to 0 during pause with high pitch)
-   // Main assertion: no crash
+   // looks to the side and higher by smallest random steps
+   ASSERT_FLOAT(e->v.ideal_yaw, 30.0f);
+   ASSERT_FLOAT(e->v.idealpitch, 35.0f);
+   ASSERT_TRUE(bot.f_pause_look_time > gpGlobals->time);
+
+   // and waits there before the next look
+   BotThink(bot);
+   ASSERT_FLOAT(e->v.ideal_yaw, 30.0f);
+   ASSERT_FLOAT(e->v.idealpitch, 35.0f);
+
    PASS();
    return 0;
 }
@@ -4750,9 +4771,16 @@ static int test_BotCreate_max_bots_reached(void)
       bots[i].pEdict = mock_alloc_edict();
    }
 
-   // BotCreate should see all 32 used and not create
+   mock_create_fake_client_result = mock_alloc_edict();
+
    BotCreate("gordon", "TestBot", 3, -1, -1, -1);
-   // No crash = success (pfnCreateFakeClient not called, or returns NULL)
+   ASSERT_INT(mock_create_fake_client_count, 0);
+
+   // client is created when a slot is free
+   bots[31].is_used = FALSE;
+   BotCreate("gordon", "TestBot", 3, -1, -1, -1);
+   ASSERT_INT(mock_create_fake_client_count, 1);
+   ASSERT_PTR_EQ(bots[31].pEdict, mock_create_fake_client_result);
 
    PASS();
    return 0;
@@ -4890,11 +4918,21 @@ static int test_BotJustWanderAround_waypoint_found(void)
    waypoints[0].flags = 0;
    waypoints[0].origin = Vector(100, 0, 0);
    mock_BotHeadTowardWaypoint_ret = TRUE;
+   mock_BotStuckInCorner_ret = TRUE;
+   mock_BotCantMoveForward_ret = TRUE;
 
    BotJustWanderAround(bot, 10.0f);
 
-   // Waypoint found, so wall avoidance should be skipped
-   // No crash = success
+   // walls are not avoided on the way to a waypoint
+   ASSERT_INT(mock_BotHeadTowardWaypoint_count, 1);
+   ASSERT_FLOAT(e->v.ideal_yaw, 0.0f);
+   ASSERT_INT(mock_BotTurnAtWall_count, 0);
+
+   mock_BotHeadTowardWaypoint_ret = FALSE;
+   BotJustWanderAround(bot, 10.0f);
+   ASSERT_INT(mock_BotHeadTowardWaypoint_count, 2);
+   ASSERT_FLOAT(fabs(e->v.ideal_yaw), 180.0f);
+
    PASS();
    return 0;
 }
@@ -4956,13 +4994,18 @@ static int test_BotJustWanderAround_wall_left_first(void)
    bot_t bot;
    setup_alive_bot(bot, e);
    bot.f_dont_avoid_wall_time = 0;
+   bot.f_wall_on_left = bot.f_wall_on_right = gpGlobals->time - 1.0f;
    mock_BotCheckWallOnLeft_ret = TRUE;
+   mock_BotCheckWallOnRight_ret = TRUE;
    mock_random_long_ret = 1; // RANDOM_LONG2(0,1) = 1 -> check left first
 
    BotJustWanderAround(bot, 10.0f);
 
-   // HandleWallOnLeft was called, f_wall_on_left should be set or updated
-   // No crash = success
+   // turns away from the first wall only
+   ASSERT_FLOAT(e->v.ideal_yaw, 45.0f);
+   ASSERT_FLOAT(bot.f_wall_on_left, 0.0f);
+   ASSERT_TRUE(bot.f_wall_on_right != 0.0f);
+
    PASS();
    return 0;
 }
@@ -4976,13 +5019,18 @@ static int test_BotJustWanderAround_wall_right_first(void)
    bot_t bot;
    setup_alive_bot(bot, e);
    bot.f_dont_avoid_wall_time = 0;
+   bot.f_wall_on_left = bot.f_wall_on_right = gpGlobals->time - 1.0f;
+   mock_BotCheckWallOnLeft_ret = TRUE;
    mock_BotCheckWallOnRight_ret = TRUE;
    mock_random_long_ret = 0; // RANDOM_LONG2(0,1) = 0 -> check right first
 
    BotJustWanderAround(bot, 10.0f);
 
-   // HandleWallOnRight was called
-   // No crash = success
+   // turns away from the first wall only
+   ASSERT_FLOAT(e->v.ideal_yaw, -45.0f);
+   ASSERT_FLOAT(bot.f_wall_on_right, 0.0f);
+   ASSERT_TRUE(bot.f_wall_on_left != 0.0f);
+
    PASS();
    return 0;
 }
@@ -5000,8 +5048,14 @@ static int test_BotJustWanderAround_cant_move_forward(void)
 
    BotJustWanderAround(bot, 10.0f);
 
-   // BotTurnAtWall was called (it's a stub, no-op)
-   // No crash = success
+   ASSERT_INT(mock_BotTurnAtWall_count, 1);
+   ASSERT_INT(mock_BotTurnAtWall_negative, TRUE);
+
+   // walls are not avoided for a while
+   bot.f_dont_avoid_wall_time = gpGlobals->time + 1.0f;
+   BotJustWanderAround(bot, 10.0f);
+   ASSERT_INT(mock_BotTurnAtWall_count, 1);
+
    PASS();
    return 0;
 }
@@ -5237,15 +5291,15 @@ static int test_BotDoStrafe_combat_wall_checks(void)
 
    // First call: set strafe direction to +1.0
    bot.f_strafe_time = 0;
-   mock_random_long_ret = 75; // > 50 -> +1.0
+   mock_random_long_ret = 1; // <= 50 -> +1.0
    BotDoStrafe(bot);
+   ASSERT_FLOAT(bot.f_strafe_direction, 1.0f);
 
    // Now make wall on right, and call again with strafe_time expired
    bot.f_strafe_time = 0;
    mock_BotCheckWallOnRight_ret = TRUE;
    BotDoStrafe(bot);
-   // Strafe direction should have flipped due to wall on right
-   // (only flips if strafe was positive, i.e. strafing right into wall)
+   ASSERT_FLOAT(bot.f_strafe_direction, -1.0f);
 
    PASS();
    return 0;

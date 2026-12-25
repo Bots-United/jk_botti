@@ -323,6 +323,15 @@ static int test_box_traces(void)
    ASSERT_TRUE(tr.fStartSolid && !tr.fAllSolid);
    ASSERT_FLOAT_NEAR(tr.vecEndPos.x, 200, 0.1f);
 
+   // surface that was hit before the solid is forgotten
+   sim_reset();
+   add_box(-30, -100, -100, -20, 100, 100);
+   add_box(-100, -100, -100, 0, 100, 100);
+   UTIL_TraceLine(Vector(-50, 0, 0), Vector(-10, 0, 0), ignore_monsters, NULL, &tr);
+   ASSERT_TRUE(tr.fStartSolid && tr.fAllSolid);
+   ASSERT_FLOAT(tr.flFraction, 1);
+   ASSERT_VEC(tr.vecPlaneNormal, 0, 0, 0);
+
    // movement of player stays there
    sim_trace_player(bot_edict, Vector(-50, 0, 0), Vector(50, 0, 0), tr);
    ASSERT_FLOAT(tr.flFraction, 0);
@@ -890,6 +899,7 @@ static int test_drop(void)
             ASSERT_INT(bot.stats.drops, 1);
             ASSERT_INT(bot.stats.drops_failed, 0);
             ASSERT_FLOAT(bot_edict->v.health, health);
+            ASSERT_INT(sim_player(bot_edict).spawns, 1);
             PASS();
          }
       }
@@ -1021,6 +1031,7 @@ static int test_path_down(void)
       const float health = bot_edict->v.health;
       ASSERT_TRUE(run_until(is_at_goal, 12));
       ASSERT_FLOAT(bot_edict->v.health, health);
+      ASSERT_INT(sim_player(bot_edict).spawns, 1);
       PASS();
 
       TEST("path over a gap to a much lower floor: bot jumps");
