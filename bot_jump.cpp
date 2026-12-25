@@ -115,7 +115,9 @@ float JumpFlightTime(float up_speed, float height)
 
 static void JumpFindHazards(void)
 {
-   static const char *names[] = { "trigger_hurt", "trigger_teleport", "trigger_push" };
+   // player who falls through a ladder is caught by it
+   static const char *names[] = { "trigger_hurt", "trigger_teleport", "trigger_push", "func_ladder" };
+   qboolean is_full = FALSE;
 
    num_jump_hazards = 0;
 
@@ -123,17 +125,26 @@ static void JumpFindHazards(void)
    {
       edict_t *pent = NULL;
 
-      while (num_jump_hazards < MAX_JUMP_HAZARDS && (pent = UTIL_FindEntityByClassname(pent, names[i])) != NULL)
+      while ((pent = UTIL_FindEntityByClassname(pent, names[i])) != NULL)
       {
-         // switched off, like the air strike of crossfire
-         if (pent->v.solid == SOLID_NOT)
+         // trigger is switched off, like the air strike of crossfire
+         if (pent->v.solid == SOLID_NOT && strcmp(names[i], "func_ladder") != 0)
             continue;
+
+         if (num_jump_hazards >= MAX_JUMP_HAZARDS)
+         {
+            is_full = TRUE;
+            break;
+         }
 
          jump_hazards[num_jump_hazards].absmin = pent->v.absmin;
          jump_hazards[num_jump_hazards].absmax = pent->v.absmax;
          num_jump_hazards++;
       }
    }
+
+   if (is_full)
+      UTIL_ConsolePrintf("Map has more than %d places to avoid in jumps, the rest are ignored.\n", MAX_JUMP_HAZARDS);
 }
 
 
@@ -181,14 +192,33 @@ qboolean JumpFlightIsClear(const Vector &v_start, const Vector &v_velocity, floa
 }
 
 
+// Floor that moves or breaks can be missing when bot gets there.
+static qboolean JumpFloorStays(const edict_t *pFloor)
+{
+   static const char *names[] = {
+      "func_door", "func_door_rotating", "momentary_door", "func_plat", "func_platrot", "func_train", "func_tracktrain",
+      "func_trackchange", "func_trackautochange", "func_rotating", "func_pendulum", "func_conveyor", "func_wall_toggle",
+      "func_breakable", "func_pushable" };
+
+   if (FNullEnt(pFloor))
+      return TRUE;
+
+   for (unsigned int i = 0; i < ARRAYSIZE(names); i++)
+      if (strcmp(STRING(pFloor->v.classname), names[i]) == 0)
+         return FALSE;
+
+   return TRUE;
+}
+
+
 // Find origin of player standing on dry and safe floor below v_origin.
-static qboolean JumpFindFloor(const Vector &v_origin, float depth, Vector &v_floor)
+static qboolean JumpFindFloor(const Vector &v_origin, float depth, Vector &v_floor, qboolean must_stay = FALSE)
 {
    TraceResult tr;
 
    UTIL_TraceHull(v_origin, v_origin - Vector(0, 0, depth), ignore_monsters, human_hull, NULL, &tr);
 
-   if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z < 0.7f)
+   if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z < 0.7f || (must_stay && !JumpFloorStays(tr.pHit)))
       return FALSE;
 
    v_floor = tr.vecEndPos;
@@ -310,8 +340,8 @@ static qboolean JumpFindLongjump(const Vector &v_src, const Vector &v_dst, jump_
    float margin_up = MIN(MIN(spare * 0.5f, JUMP_MAX_MARGIN), run_up);
    float margin_out = MIN(MIN(spare - margin_up, JUMP_MAX_MARGIN), run_out);
 
-   if (!JumpFindFloor(v_src + v_dir * (run_up - margin_up) + Vector(0, 0, 40), 80.0f, link.v_launch) ||
-       !JumpFindFloor(v_dst - v_dir * (run_out - margin_out) + Vector(0, 0, 40), 80.0f, link.v_land))
+   if (!JumpFindFloor(v_src + v_dir * (run_up - margin_up) + Vector(0, 0, 40), 80.0f, link.v_launch, TRUE) ||
+       !JumpFindFloor(v_dst - v_dir * (run_out - margin_out) + Vector(0, 0, 40), 80.0f, link.v_land, TRUE))
       return FALSE;
 
    float speed = JumpLongjumpSpeed(link.v_launch, link.v_land, time);
@@ -473,8 +503,8 @@ static qboolean JumpFindLinkBetween(int src, int dst)
       return FALSE;
 
    Vector v_src, v_dst;
-   if (!JumpFindFloor(waypoints[src].origin + Vector(0, 0, 2), 64.0f, v_src) ||
-       !JumpFindFloor(waypoints[dst].origin + Vector(0, 0, 2), 64.0f, v_dst))
+   if (!JumpFindFloor(waypoints[src].origin + Vector(0, 0, 2), 64.0f, v_src, TRUE) ||
+       !JumpFindFloor(waypoints[dst].origin + Vector(0, 0, 2), 64.0f, v_dst, TRUE))
       return TRUE;
 
    if (is_gauss ? JumpFindGaussjump(v_src, v_dst, link) : JumpFindLongjump(v_src, v_dst, link))

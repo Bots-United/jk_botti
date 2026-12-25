@@ -421,6 +421,73 @@ static int test_links_hazards(void)
    return 0;
 }
 
+static int console_lines = 0;
+static void count_console_lines(const char *) { console_lines++; }
+
+static int test_links_ladders(void)
+{
+   TEST("JumpLinksThink: no jump through a ladder");
+   setup_platforms(300, 0);
+   mock_alloc_ladder(Vector(140, -50, 0), Vector(150, 50, 200));
+   find_links();
+   ASSERT_INT(num_jump_links, 0);
+
+   setup_platforms(300, 0);
+   mock_alloc_ladder(Vector(140, 64, 0), Vector(150, 100, 200));
+   find_links();
+   ASSERT_TRUE(has_link(0, 1));
+   PASS();
+
+   TEST("JumpFindHazards: too many hazards are reported");
+   setup_platforms(300, 0);
+   for (int i = 0; i < MAX_JUMP_HAZARDS - 2; i++)
+      mock_alloc_ladder(Vector(140, 64, 0), Vector(150, 100, 200));
+   g_engfuncs.pfnServerPrint = count_console_lines;
+   console_lines = 0;
+   JumpFindHazards();
+   ASSERT_INT(num_jump_hazards, MAX_JUMP_HAZARDS - 2);
+   ASSERT_INT(console_lines, 0);
+
+   // the first one is found again and again
+   g_engfuncs.pfnFindEntityByString = [](edict_t *, const char *, const char *name) {
+      return strcmp(name, "func_ladder") == 0 ? &mock_edicts[2] : (edict_t *)NULL;
+   };
+   JumpFindHazards();
+   ASSERT_INT(num_jump_hazards, MAX_JUMP_HAZARDS);
+   ASSERT_INT(console_lines, 1);
+
+   PASS();
+   return 0;
+}
+
+static int test_links_moving_floor(void)
+{
+   TEST("JumpLinksThink: no jump from or to a floor that can move");
+   static const struct { const char *name; qboolean is_floor; } floors[] = {
+      { "func_wall", TRUE }, { "func_plat", FALSE }, { "func_door", FALSE }, { "func_breakable", FALSE } };
+
+   for (unsigned int i = 0; i < ARRAYSIZE(floors); i++)
+   {
+      setup_platforms(300, 0);
+      box_edicts[1] = mock_alloc_edict();
+      mock_set_classname(box_edicts[1], floors[i].name);
+      find_links();
+      ASSERT_INT(has_link(0, 1), floors[i].is_floor);
+      ASSERT_INT(has_link(1, 0), floors[i].is_floor);
+   }
+
+   // bot can walk over it, so there is no gap to jump over
+   setup_platforms(300, 0);
+   box_edicts[num_boxes] = mock_alloc_edict();
+   mock_set_classname(box_edicts[num_boxes], "func_breakable");
+   add_box(0, -300, -64, 300, 300, 0);
+   find_links();
+   ASSERT_INT(num_jump_links, 0);
+
+   PASS();
+   return 0;
+}
+
 static int test_links_wait_for_matrix(void)
 {
    TEST("JumpLinksThink: waits for route matrix, runs once");
@@ -1773,6 +1840,8 @@ int main(void)
    fail |= test_links_rejected();
    fail |= test_links_waypoint_types();
    fail |= test_links_hazards();
+   fail |= test_links_ladders();
+   fail |= test_links_moving_floor();
    fail |= test_links_wait_for_matrix();
    fail |= test_links_slow_steps();
    fail |= test_links_gravity_change();
