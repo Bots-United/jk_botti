@@ -1203,6 +1203,52 @@ static int test_dispatch_keyvalue_func_pushable(void)
    return 0;
 }
 
+static int test_dispatch_keyvalue_breakable_key_order(void)
+{
+   TEST("DispatchKeyValue_Post: spawnflags after or before material");
+
+   static const struct { const char *classname; int spawnflags; qboolean is_breakable; } cases[] = {
+      { "func_breakable", 0, TRUE },
+      { "func_breakable", SF_BREAK_TRIGGER_ONLY, FALSE },
+      { "func_pushable", 0, FALSE },
+      { "func_pushable", SF_PUSH_BREAKABLE, TRUE },
+      { "func_pushable", SF_PUSH_BREAKABLE | SF_BREAK_TRIGGER_ONLY, FALSE },
+   };
+
+   for (unsigned int i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+   {
+      for (int flags_pos = 0; flags_pos < 2; flags_pos++)
+      {
+         reset_test_state();
+
+         edict_t *pBreak = mock_alloc_edict();
+         mock_set_classname(pBreak, cases[i].classname);
+         pBreak->v.health = 100;
+
+         for (int k = 0; k < 2; k++)
+         {
+            KeyValueData kvd;
+            kvd.szClassName = (char*)cases[i].classname;
+            kvd.szKeyName = (char*)(k == flags_pos ? "spawnflags" : "material");
+            kvd.szValue = (char*)"0";
+            kvd.fHandled = 0;
+
+            // game dll has already stored the flags in post hook
+            if (k == flags_pos)
+               pBreak->v.spawnflags = cases[i].spawnflags;
+
+            api_post_table.pfnKeyValue(pBreak, &kvd);
+         }
+
+         ASSERT_INT(UTIL_LookupBreakable(pBreak) != NULL, cases[i].is_breakable);
+         ASSERT_INT(UTIL_FindBreakable(NULL) != NULL, cases[i].is_breakable);
+      }
+   }
+
+   PASS();
+   return 0;
+}
+
 static int test_dispatch_keyvalue_func_plat_height(void)
 {
    TEST("DispatchKeyValue_Post func_plat: height key");
@@ -3061,6 +3107,7 @@ int main(void)
    fail |= test_dispatch_keyvalue_func_breakable();
    fail |= test_dispatch_keyvalue_func_breakable_trigger_only();
    fail |= test_dispatch_keyvalue_func_pushable();
+   fail |= test_dispatch_keyvalue_breakable_key_order();
    fail |= test_dispatch_keyvalue_func_plat_height();
    fail |= test_dispatch_keyvalue_func_door_lip();
    fail |= test_dispatch_keyvalue_multi_manager();

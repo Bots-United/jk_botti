@@ -1072,6 +1072,7 @@ static int test_find_breakable(void)
 
    edict_t *e2 = mock_alloc_edict();
    mock_set_classname(e2, "func_pushable");
+   e2->v.spawnflags = SF_PUSH_BREAKABLE;
    e2->v.health = 50;
    mock_add_breakable(e2, TRUE);
 

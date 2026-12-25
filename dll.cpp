@@ -362,10 +362,8 @@ static FORCE_STACK_ALIGN void DispatchKeyValue_Post( edict_t *pentKeyvalue, KeyV
 
    if(pkvd && pkvd->szKeyName && pkvd->szValue)
    {
-      if(FIsClassname(pentKeyvalue, "func_breakable") && !(pentKeyvalue->v.spawnflags & SF_BREAK_TRIGGER_ONLY))
-          UTIL_UpdateFuncBreakable(pentKeyvalue, pkvd->szKeyName, pkvd->szValue);
-
-      else if(FIsClassname(pentKeyvalue, "func_pushable") && pentKeyvalue->v.spawnflags & SF_PUSH_BREAKABLE && !(pentKeyvalue->v.spawnflags & SF_BREAK_TRIGGER_ONLY))
+      // spawnflags may come after the other keys, they are checked when breakable is looked up
+      if(FIsClassname(pentKeyvalue, "func_breakable") || FIsClassname(pentKeyvalue, "func_pushable"))
          UTIL_UpdateFuncBreakable(pentKeyvalue, pkvd->szKeyName, pkvd->szValue);
 
       else if(FIsClassname(pentKeyvalue, "func_plat"))
