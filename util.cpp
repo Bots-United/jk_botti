@@ -596,7 +596,7 @@ static breakable_list_t * UTIL_AddFuncBreakable(edict_t *pEdict)
 
    // fill in data
    next->next = NULL;
-   next->material_breakable = FALSE;
+   next->material_breakable = TRUE; // game uses glass when map does not set material
    next->pEdict = pEdict;
 
    //link end of list next
@@ -849,7 +849,7 @@ void UTIL_HostSay( edict_t *pEntity, int teamonly, char *message )
    // make sure the text has content
    for ( pc = message; pc != NULL && *pc != 0; pc++ )
    {
-      if ( isprint( *pc ) && !isspace( *pc ) )
+      if ( isprint( (unsigned char)*pc ) && !isspace( (unsigned char)*pc ) )
       {
          pc = NULL;   // we've found an alphanumeric character,  so text is valid
          break;
@@ -872,7 +872,7 @@ void UTIL_HostSay( edict_t *pEntity, int teamonly, char *message )
       message[j] = 0;
 
    strcat( text, message );
-   if ( strlen(text) < sizeof(text) - 2 )
+   if ( strlen(text) <= sizeof(text) - 2 )
       strcat( text, "\n" );
 
    // loop through all players
@@ -1263,7 +1263,7 @@ void UTIL_ConsolePrintf( const char *fmt, ... )
    len = strlen(string);
    if (string[len-1] != '\n')
    {
-      if (len < sizeof(string)-2)// -1 null, -1 for newline
+      if (len <= sizeof(string)-2)// -1 null, -1 for newline
          strcat(string, "\n");
       else
          string[len-1] = '\n';
@@ -1327,16 +1327,7 @@ void GetGameDir (char *game_dir)
 
 Vector VecBModelOrigin(edict_t *pEdict)
 {
-   Vector v_origin = pEdict->v.absmin + (pEdict->v.size * 0.5);
-
-   if (likely(pEdict->v.solid == SOLID_BSP)) {
-      if (unlikely((v_origin.x > pEdict->v.maxs.x || v_origin.x < pEdict->v.mins.x) ||
-                   (v_origin.y > pEdict->v.maxs.y || v_origin.y < pEdict->v.mins.y) ||
-                   (v_origin.z > pEdict->v.maxs.z || v_origin.z < pEdict->v.mins.z)))
-         v_origin = (pEdict->v.maxs + pEdict->v.mins) / 2;
-   }
-
-   return v_origin;
+   return pEdict->v.absmin + (pEdict->v.size * 0.5);
 }
 
 qboolean IsAlive(const edict_t *pEdict)
@@ -1350,5 +1341,5 @@ qboolean FInViewCone(const Vector & Origin, edict_t *pEdict)
 {
    const float fov_angle = 80;
 
-   return(DotProduct((Origin - pEdict->v.origin).Normalize(), UTIL_AnglesToForward(pEdict->v.v_angle)) > fcos(deg2rad(fov_angle)));
+   return(DotProduct((Origin - GetGunPosition(pEdict)).Normalize(), UTIL_AnglesToForward(pEdict->v.v_angle)) > fcos(deg2rad(fov_angle)));
 }

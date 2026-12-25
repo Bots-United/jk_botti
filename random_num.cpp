@@ -58,7 +58,7 @@ int RANDOM_LONG2(int lLow, int lHigh)
    rnd *= (double)lHigh - (double)lLow + 1.0;
    rnd /= c_divider; // div by (1<<32)
 
-   result = (int)(rnd + (double)lLow);
+   result = (int)__builtin_floor(rnd + (double)lLow);
 
    // clamp: floating point rounding can produce lHigh+1 at the edge
    if (unlikely(result > lHigh))

@@ -797,16 +797,25 @@ static int test_vec_bmodel_origin(void)
    ASSERT_VEC(result, 50, 50, 50);
    PASS();
 
-   // BSP out-of-bounds: entity moved far, fallback to (maxs+mins)/2
-   TEST("BSP out-of-bounds: fallback to (maxs+mins)/2");
-   ent.v.solid = SOLID_BSP;
-   ent.v.absmin = Vector(500, 500, 500);
-   ent.v.size = Vector(100, 100, 100);
-   ent.v.mins = Vector(0, 0, 0);
-   ent.v.maxs = Vector(100, 100, 100);
+   // mins/maxs are world coordinates when there is no origin brush
+   TEST("BSP moved door: center follows origin");
+   ent.v.origin = Vector(0, 0, 120);
+   ent.v.mins = Vector(500, 500, 0);
+   ent.v.maxs = Vector(600, 510, 100);
+   ent.v.size = ent.v.maxs - ent.v.mins;
+   ent.v.absmin = ent.v.origin + ent.v.mins;
    result = VecBModelOrigin(&ent);
-   // absmin+size*0.5 = (550,550,550), out of [0..100], fallback
-   ASSERT_VEC(result, 50, 50, 50);
+   ASSERT_VEC(result, 550, 505, 170);
+   PASS();
+
+   TEST("BSP with origin brush: center is around origin");
+   ent.v.origin = Vector(-2016, 2040, -344);
+   ent.v.mins = Vector(-32, -32, -8);
+   ent.v.maxs = Vector(32, 32, 8);
+   ent.v.size = ent.v.maxs - ent.v.mins;
+   ent.v.absmin = ent.v.origin + ent.v.mins;
+   result = VecBModelOrigin(&ent);
+   ASSERT_VEC(result, -2016, 2040, -344);
    PASS();
 
    return 0;
@@ -840,6 +849,16 @@ static int test_fin_view_cone(void)
 
    TEST("behind -> outside cone");
    ASSERT_TRUE(FInViewCone(Vector(-100, 0, 0), &ent) == FALSE);
+   PASS();
+
+   ent.v.view_ofs = Vector(0, 0, 28);
+
+   TEST("close at eye level -> inside cone");
+   ASSERT_TRUE(FInViewCone(Vector(3, 0, 28), &ent) == TRUE);
+   PASS();
+
+   TEST("close at body level, below eyes -> outside cone");
+   ASSERT_TRUE(FInViewCone(Vector(3, 0, 0), &ent) == FALSE);
    PASS();
 
    return 0;
@@ -1046,6 +1065,20 @@ static int test_update_func_breakable(void)
    UTIL_UpdateFuncBreakable(e1, "rendermode", "1");
    // Still findable (material wasn't changed)
    ASSERT_PTR_NOT_NULL(UTIL_LookupBreakable(e1));
+   PASS();
+
+   edict_t *e2 = mock_alloc_edict();
+   mock_set_classname(e2, "func_breakable");
+   e2->v.health = 100;
+
+   TEST("no material setting -> breakable glass");
+   UTIL_UpdateFuncBreakable(e2, "health", "100");
+   ASSERT_PTR_NOT_NULL(UTIL_LookupBreakable(e2));
+   PASS();
+
+   TEST("unbreakable glass after other settings");
+   UTIL_UpdateFuncBreakable(e2, "material", "7");
+   ASSERT_PTR_NULL(UTIL_LookupBreakable(e2));
    PASS();
 
    return 0;
@@ -1824,6 +1857,13 @@ static int test_log_printf(void)
 // UTIL_ConsolePrintf tests
 // ============================================================
 
+static char server_print_text[1024];
+
+static void mock_pfnServerPrint_capture(const char *msg)
+{
+   snprintf(server_print_text, sizeof(server_print_text), "%s", msg);
+}
+
 static int test_console_printf(void)
 {
    printf("UTIL_ConsolePrintf:\n");
@@ -1842,6 +1882,21 @@ static int test_console_printf(void)
    memset(longmsg, 'A', sizeof(longmsg) - 1);
    longmsg[sizeof(longmsg) - 1] = '\0';
    UTIL_ConsolePrintf("%s", longmsg);
+   PASS();
+
+   TEST("newline is added when there is just enough room");
+   g_engfuncs.pfnServerPrint = mock_pfnServerPrint_capture;
+   longmsg[512 - 2 - strlen("[jk_botti] ")] = '\0';
+   UTIL_ConsolePrintf("%s", longmsg);
+   ASSERT_INT((int)strlen(server_print_text), 511);
+   ASSERT_STR(server_print_text + 509, "A\n");
+   PASS();
+
+   TEST("newline replaces last character when there is no room");
+   longmsg[512 - 2 - strlen("[jk_botti] ")] = 'A';
+   UTIL_ConsolePrintf("%s", longmsg);
+   ASSERT_INT((int)strlen(server_print_text), 511);
+   ASSERT_STR(server_print_text + 509, "A\n");
    PASS();
 
    return 0;
@@ -2195,7 +2250,10 @@ static int test_host_say(void)
    char long_msg[256];
    memset(long_msg, 'X', sizeof(long_msg) - 1);
    long_msg[sizeof(long_msg) - 1] = '\0';
+   g_engfuncs.pfnServerPrint = mock_pfnServerPrint_capture;
    UTIL_HostSay(sender, 0, long_msg);
+   ASSERT_INT((int)strlen(server_print_text), 127);
+   ASSERT_STR(server_print_text + 125, "X\n");
    PASS();
 
    TEST("GET_USER_MSG_ID returns 0 -> REG_USER_MSG fallback");
