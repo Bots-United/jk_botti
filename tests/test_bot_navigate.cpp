@@ -5196,6 +5196,53 @@ static int test_set_waypoint(void)
 }
 
 // BotHeadTowardWaypoint: LIFT_END waypoint → min_distance=20 (line 874)
+static int test_new_waypoint_state(void)
+{
+   enum { INITIAL, HIDDEN, UNDERWATER };
+   static const struct { const char *name; int how, old_wpt; qboolean is_new; } cases[] = {
+      { "first waypoint: path from old waypoint is not followed", INITIAL, -1, TRUE },
+      { "hidden waypoint: path to it is not used for new one", HIDDEN, 0, TRUE },
+      { "hidden waypoint: found again, path to it is kept", HIDDEN, 1, FALSE },
+      { "way to surface: path to old waypoint is not used", UNDERWATER, 0, TRUE },
+   };
+
+   for (const auto &c : cases)
+   {
+      TEST(c.name);
+      mock_reset();
+      reset_navigate_mocks();
+
+      edict_t *pEdict = mock_alloc_edict();
+      bot_t bot;
+      setup_bot_for_test(bot, pEdict);
+      setup_waypoint(0, Vector(500, 0, 0), W_FL_LADDER);
+      setup_waypoint(1, Vector(0, 300, 50), W_FL_LADDER);
+      bot.curr_waypoint_index = c.old_wpt;
+      bot.f_waypoint_time = gpGlobals->time - 3;
+      bot.v_prev_waypoint_origin = Vector(-1000, 0, 0);
+      bot.prev_distance_waypoint = 0;
+      bot.waypoint_top_of_ladder = TRUE;
+      bot.b_in_water = (c.how == UNDERWATER);
+      mock_WaypointFindNearest_result = mock_WaypointFindReachable_result = 1;
+      mock_trace_hull_fn = (c.how == HIDDEN) ? trace_all_hit : trace_all_clear;
+
+      if (c.how == INITIAL)
+         ASSERT_TRUE(BotHeadTowardWaypointFindInitial(bot));
+      else if (c.how == HIDDEN)
+         ASSERT_TRUE(BotHeadTowardWaypointCheckVisibility(bot));
+      else
+         ASSERT_TRUE(BotHeadTowardWaypointCheckUnderwaterExit(bot));
+
+      ASSERT_INT(bot.curr_waypoint_index, 1);
+      ASSERT_FLOAT(bot.f_waypoint_time, gpGlobals->time);
+      ASSERT_INT(bot.v_prev_waypoint_origin.is_zero_vector(), c.is_new);
+      ASSERT_INT(bot.waypoint_top_of_ladder, !c.is_new);
+      ASSERT_INT(bot.prev_distance_waypoint, c.is_new ? -1 : 0);
+      PASS();
+   }
+   return 0;
+}
+
 static int test_head_toward_lift_end_min_distance(void)
 {
    TEST("BotHeadTowardWaypoint: LIFT_END wp -> min_distance=20");
@@ -8281,6 +8328,7 @@ int main(void)
    failures += test_find_waypoint_goal_longjump_random_fallback();
    failures += test_head_toward_visibility_after_ladder();
    failures += test_set_waypoint();
+   failures += test_new_waypoint_state();
    failures += test_head_toward_lift_end_min_distance();
    failures += test_head_toward_lift_run_past();
    failures += test_avoided_lift();

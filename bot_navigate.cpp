@@ -1075,7 +1075,7 @@ static qboolean BotHeadTowardWaypointFindInitial(bot_t &pBot)
       return FALSE;
    }
 
-   pBot.curr_waypoint_index = i;
+   BotSetWaypoint(pBot, i);
 
    pBot.f_waypoint_time = gpGlobals->time;
 
@@ -1349,7 +1349,7 @@ static qboolean BotHeadTowardWaypointCheckVisibility(bot_t &pBot)
       return FALSE;
    }
 
-   pBot.curr_waypoint_index = i;
+   BotSetWaypoint(pBot, i);
 
    pBot.f_waypoint_time = gpGlobals->time;
 
@@ -1564,7 +1564,7 @@ static qboolean BotHeadTowardWaypointCheckUnderwaterExit(bot_t &pBot)
    if (i == -1)
       return FALSE;
 
-   pBot.curr_waypoint_index = i;
+   BotSetWaypoint(pBot, i);
 
    pBot.f_waypoint_time = gpGlobals->time;
 
