@@ -721,13 +721,13 @@ static qboolean ProcessCommand(const int cmdtype, const printfunc_t printfunc, v
          printfunc(PRINTFUNC_INFO, arg, "bot_conntimes is not supported on listenserver!");
       }
 
-      safevoid_snprintf(msg, sizeof(msg), "bot_conntimes is %d (%s)\n", bot_conntimes, (bot_conntimes==0?"disabled":"enabled"));
-      printfunc(PRINTFUNC_INFO, arg, msg);
-
       if(bot_conntimes == 0)
          unhook_sendto_function();
-      else
-         hook_sendto_function();
+      else if(!hook_sendto_function())
+         bot_conntimes = 0;
+
+      safevoid_snprintf(msg, sizeof(msg), "bot_conntimes is %d (%s)\n", bot_conntimes, (bot_conntimes==0?"disabled":"enabled"));
+      printfunc(PRINTFUNC_INFO, arg, msg);
 
       return TRUE;
    }

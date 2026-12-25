@@ -72,7 +72,8 @@ float wp_display_time[MAX_WAYPOINTS];
 BOOL wp_matrix_save_on_mapend = FALSE;
 
 // bot_query_hook
-bool hook_sendto_function(void) { return true; }
+static bool mock_hook_sendto_result = true;
+bool hook_sendto_function(void) { return mock_hook_sendto_result; }
 bool unhook_sendto_function(void) { return true; }
 
 // waypoint.cpp functions
@@ -262,6 +263,7 @@ static void reset_test_state(void)
    mock_server_cmd_buf[0] = 0;
    mock_server_execute_count = 0;
    mock_dedicated_server_value = 1; // default: dedicated
+   mock_hook_sendto_result = true;
 
    mock_bot_create_count = 0;
    mock_bot_create_last_skin[0] = 0;
@@ -796,6 +798,24 @@ static int test_srv_bot_conntimes_invalid(void)
    setup_mock_argv("jk_botti", "bot_conntimes", "2", NULL, NULL, NULL, NULL);
    jk_botti_ServerCommand();
    ASSERT_INT(bot_conntimes, 0);
+   PASS();
+   return 0;
+}
+
+static int test_srv_bot_conntimes_hook_fail(void)
+{
+   TEST("ProcessCommand: bot_conntimes disabled when hook fails");
+   reset_test_state();
+   g_engfuncs.pfnServerPrint = capture_server_print;
+   setup_mock_argv("jk_botti", "bot_conntimes", "1", NULL, NULL, NULL, NULL);
+   jk_botti_ServerCommand();
+   ASSERT_INT(bot_conntimes, 1);
+   ASSERT_STR(stats_print_buf, "[jk_botti] bot_conntimes is 1 (enabled)\n");
+
+   mock_hook_sendto_result = false;
+   jk_botti_ServerCommand();
+   ASSERT_INT(bot_conntimes, 0);
+   ASSERT_STR(stats_print_buf, "[jk_botti] bot_conntimes is 0 (disabled)\n");
    PASS();
    return 0;
 }
@@ -2194,6 +2214,7 @@ int main(void)
    fail |= test_srv_bot_conntimes_off();
    fail |= test_srv_bot_conntimes_listenserver();
    fail |= test_srv_bot_conntimes_invalid();
+   fail |= test_srv_bot_conntimes_hook_fail();
    fail |= test_srv_botdontshoot_on();
    fail |= test_srv_botdontshoot_off();
    fail |= test_srv_observer_on();
