@@ -28,9 +28,12 @@ enum { REAL_SPEED, FAST, FINISHED };
 static int state = REAL_SPEED;
 static int64_t start[2];   /* realtime and monotonic clock */
 static int64_t forward;    /* from start */
-static int64_t ahead;      /* of the real clock after finishing, from start */
+static int64_t finished;   /* real monotonic clock when limit was reached */
 static int64_t limit;
 static const char *done_path;
+
+typedef int (*select_t)(int, fd_set *, fd_set *, fd_set *, struct timeval *);
+static select_t next_select;
 
 static int64_t real_clock(clockid_t id)
 {
@@ -59,17 +62,26 @@ static int is_fast(void)
    return __atomic_load_n(&state, __ATOMIC_ACQUIRE) == FAST && is_main_thread();
 }
 
-/* Only the main thread calls this. */
+static select_t find_select(void)
+{
+   select_t found = (select_t)dlsym(RTLD_NEXT, "select");
+
+   __atomic_store_n(&next_select, found, __ATOMIC_RELAXED);
+   return found;
+}
+
+/* Only the main thread calls this, but its signal handler can interrupt this and call it too. */
 static void move_forward(int64_t ns)
 {
    int64_t moved = __atomic_add_fetch(&forward, ns, __ATOMIC_RELAXED);
+   int64_t not_set = 0;
    int saved_errno = errno;
    int fd;
 
    if (moved < limit)
       return;
 
-   ahead = moved - real_clock(CLOCK_MONOTONIC);
+   __atomic_compare_exchange_n(&finished, &not_set, real_clock(CLOCK_MONOTONIC), 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
    __atomic_store_n(&state, FINISHED, __ATOMIC_RELEASE);
 
    if (done_path && (fd = open(done_path, O_CREAT | O_WRONLY, 0644)) >= 0)
@@ -80,6 +92,9 @@ static void move_forward(int64_t ns)
 __attribute__((constructor)) static void fast_clock_init(void)
 {
    const char *seconds = getenv("FAST_CLOCK_SECONDS");
+
+   /* here because dlsym() is not safe in a signal handler, select() is */
+   find_select();
 
    if (!seconds || atoll(seconds) <= 0)
       return;
@@ -103,11 +118,10 @@ int clock_gettime(clockid_t id, struct timespec *ts)
    if (is_fast())
       move_forward(1000);
 
+   ns = start[is_monotonic];
    if (__atomic_load_n(&state, __ATOMIC_ACQUIRE) == FINISHED)
-      ns = ahead + real_clock(CLOCK_MONOTONIC);
-   else
-      ns = __atomic_load_n(&forward, __ATOMIC_RELAXED);
-   ns += start[is_monotonic];
+      ns += real_clock(CLOCK_MONOTONIC) - finished;
+   ns += __atomic_load_n(&forward, __ATOMIC_RELAXED);
 
    ts->tv_sec = ns / SECOND;
    ts->tv_nsec = ns % SECOND;
@@ -162,18 +176,13 @@ unsigned int sleep(unsigned int seconds)
 
 int select(int count, fd_set *restrict readable, fd_set *restrict writable, fd_set *restrict failed, struct timeval *restrict timeout)
 {
-   typedef int (*select_t)(int, fd_set *, fd_set *, fd_set *, struct timeval *);
-   static select_t next_select;
    select_t real_select = __atomic_load_n(&next_select, __ATOMIC_RELAXED);
    struct timeval now = { 0, 0 };
    int ready;
 
    /* other libraries can call this before our constructor is run */
    if (!real_select)
-   {
-      real_select = (select_t)dlsym(RTLD_NEXT, "select");
-      __atomic_store_n(&next_select, real_select, __ATOMIC_RELAXED);
-   }
+      real_select = find_select();
 
    if (!timeout || timeout->tv_sec < 0 || timeout->tv_usec < 0 || !is_fast())
       return real_select(count, readable, writable, failed, timeout);

@@ -417,16 +417,67 @@ int main(int argc, char **argv)
 '''
 
 
-# Prints how much the clock moved in one test, and result of the test.
+# Prints how much the clock moved in one test, and result of the test. Has syscall() and dlsym() for the library.
 CLOCK_EDGES = r'''
+#define _GNU_SOURCE
+#include <dlfcn.h>
 #include <limits.h>
+#include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/select.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
+static int symbols_searched, interrupt;
+static double in_handler;
+
 static double seconds(clockid_t id) { struct timespec t; clock_gettime(id, &t); return t.tv_sec + t.tv_nsec / 1e9; }
+
+long syscall(long number, ...)
+{
+   static long (*next)(long, ...);
+   struct timespec *ts;
+   long id, result;
+   va_list list;
+
+   /* library uses at most two arguments */
+   va_start(list, number);
+   id = va_arg(list, long);
+   ts = va_arg(list, struct timespec *);
+   va_end(list);
+   if (!next)
+      next = (long (*)(long, ...))dlvsym(RTLD_NEXT, "syscall", sizeof(long) == 8 ? "GLIBC_2.2.5" : "GLIBC_2.0");
+   result = next(number, id, ts);
+   if (number == SYS_clock_gettime && interrupt)
+   {
+      interrupt = 0;
+      raise(SIGALRM);
+   }
+   return result;
+}
+
+static int no_select(int count, fd_set *r, fd_set *w, fd_set *f, struct timeval *t)
+{
+   (void)count, (void)r, (void)w, (void)f, (void)t;
+   return 0;
+}
+
+void *dlsym(void *restrict handle, const char *restrict name)
+{
+   (void)handle, (void)name;
+   symbols_searched++;
+   return (void *)no_select;
+}
+
+static void handler(int number)
+{
+   (void)number;
+   sleep(100);
+   in_handler = seconds(CLOCK_MONOTONIC);
+}
 
 int main(int argc, char **argv)
 {
@@ -443,7 +494,18 @@ int main(int argc, char **argv)
    else if (!strcmp(argv[1], "sleep"))
       sleep(UINT_MAX);
    else if (!strcmp(argv[1], "select"))
+   {
+      result = symbols_searched;
       select(0, NULL, NULL, NULL, &longest_timeout);
+      result = symbols_searched - result;
+   }
+   else if (!strcmp(argv[1], "signal"))
+   {
+      signal(SIGALRM, handler);
+      interrupt = 1;
+      sleep(10);
+      result = in_handler > start && seconds(CLOCK_MONOTONIC) >= in_handler;
+   }
    printf("%.0f %d\n", seconds(CLOCK_MONOTONIC) - start, result);
    return 0;
 }
@@ -467,7 +529,7 @@ class FastClockTests:
     def build_program(self, source):
         with open(self.program + '.c', 'w') as file:
             file.write(source)
-        subprocess.run([self.compiler, '-o', self.program, self.program + '.c', '-pthread'], check=True)
+        subprocess.run([self.compiler, '-rdynamic', '-o', self.program, self.program + '.c', '-pthread', '-ldl'], check=True)
 
     def run_program(self, seconds, **environment):
         begin = time.monotonic()
@@ -512,6 +574,12 @@ class FastClockTests:
         for name in ('nanosleep', 'sleep', 'select'):
             with self.subTest(name):
                 self.assertGreaterEqual(self.run_edge(name, '1000')[0], 100000000)
+
+    def test_select_does_not_search_symbols(self):
+        self.assertEqual(self.run_edge('select', '1000')[1], 0)
+
+    def test_signal_at_limit(self):
+        self.assertEqual(self.run_edge('signal', '10'), [110, 1])
 
 
 @unittest.skipUnless(shutil.which('gcc'), 'needs gcc')
