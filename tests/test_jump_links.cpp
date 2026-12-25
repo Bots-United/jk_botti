@@ -389,6 +389,76 @@ static int test_traces(void)
    }
    PASS();
 
+   TEST("jump_links: direction of doors that start open");
+   {
+      static const struct { const char *keyvalues; float x, y, z; } doors[] = {
+         { "", 30, 0, 0 },
+         { "\"angle\" \"90\"\n", 0, 30, 0 },
+         { "\"angle\" \"-1\"\n", 0, 0, 30 },
+         { "\"angle\" \"-2\"\n", 0, 0, -30 },
+         { "\"angle\" \"-90\"\n", 0, 0, -30 },
+         { "\"angles\" \"0 90 0\"\n", 0, 30, 0 },
+         { "\"angles\" \"0 180 0\"\n", -30, 0, 0 },
+         { "\"angles\" \"-90 0 0\"\n", 0, 0, 30 },
+         { "\"angles\" \"90 0 0\"\n", 0, 0, -30 },
+         { "\"angles\" \"0 -1 0\"\n", 0, 0, 30 },
+         { "\"angles\" \"0 -2 0\"\n", 0, 0, -30 },
+      };
+      const map_box_t box = { { -120, -20, 40 }, { -80, 20, 80 } };
+
+      for (unsigned int i = 0; i < ARRAYSIZE(doors); i++)
+      {
+         setup_map(300);
+         add_entity("func_door", (std::string("\"spawnflags\" \"1\"\n\"lip\" \"8\"\n") + doors[i].keyvalues).c_str(), box);
+         ASSERT_INT(run_map(), 0);
+         ASSERT_FLOAT_NEAR(map_edicts[1].v.origin.x, doors[i].x, 0.01f);
+         ASSERT_FLOAT_NEAR(map_edicts[1].v.origin.y, doors[i].y, 0.01f);
+         ASSERT_FLOAT_NEAR(map_edicts[1].v.origin.z, doors[i].z, 0.01f);
+      }
+   }
+   PASS();
+
+   TEST("jump_links: names of brush models");
+   {
+      static const struct { const char *name; int index; } models[] = {
+         { "*1", 1 }, { "*0", -1 }, { "*2", -1 }, { "*-1", -1 }, { "*", -1 }, { "*foo", -1 }, { "*1foo", -1 }, { "models/w_crowbar.mdl", -1 } };
+      const map_box_t box = { { -120, -20, 40 }, { -80, 20, 80 } };
+
+      for (unsigned int i = 0; i < ARRAYSIZE(models); i++)
+      {
+         setup_map(300);
+         add_model(std::vector<map_box_t>(1, box));
+         map_file.entities += std::string("{\n\"classname\" \"func_wall\"\n\"model\" \"") + models[i].name + "\"\n}\n";
+         ASSERT_INT(run_map(), 0);
+         ASSERT_INT(map_model_of[1], models[i].index);
+      }
+   }
+   PASS();
+
+   TEST("jump_links: ladder without brush model");
+   {
+      static const char *const models[] = { "", "\"model\" \"models/ladder.mdl\"\n", "\"model\" \"*99\"\n" };
+
+      for (unsigned int i = 0; i < ARRAYSIZE(models); i++)
+      {
+         setup_map(300);
+         map_file.entities += std::string("{\n\"classname\" \"func_ladder\"\n\"origin\" \"-300 200 40\"\n") + models[i] + "}\n";
+         ASSERT_INT(run_map(), 0);
+         ASSERT_TRUE(has_output("jump 0 -> 1"));
+         for (int hull = 0; hull < 4; hull++)
+         {
+            TraceResult tr;
+
+            g_engfuncs.pfnTraceModel(Vector(-400, 200, 240), Vector(-400, 200, -60), hull, &map_edicts[1], &tr);
+            ASSERT_FLOAT(tr.flFraction, 1);
+            ASSERT_INT(tr.fStartSolid, FALSE);
+            ASSERT_PTR_NULL(tr.pHit);
+            ASSERT_VEC(tr.vecEndPos, -400, 200, -60);
+         }
+      }
+   }
+   PASS();
+
    TEST("jump_links: trace skips entity and traces only model");
    setup_map(300);
    {

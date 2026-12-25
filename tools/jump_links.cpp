@@ -154,6 +154,25 @@ static int MapSolid(const edict_t &e)
 }
 
 
+// Engine turns key "angle" to angles: -1 is up, other negative ones are down. Game dll has own values for the same.
+static Vector MapMoveDirection(const keyvalues_t &keyvalues)
+{
+   const float angle = atof(MapKey(keyvalues, "angle"));
+   Vector v_angles(0, 0, 0);
+
+   sscanf(MapKey(keyvalues, "angles"), "%f %f %f", &v_angles.x, &v_angles.y, &v_angles.z);
+   if (*MapKey(keyvalues, "angle"))
+      v_angles = (angle >= 0.0f) ? Vector(v_angles.x, angle, v_angles.z) : Vector(((int)angle == -1) ? -90 : 90, 0, 0);
+
+   if (v_angles == Vector(0, -1, 0))
+      return Vector(0, 0, 1);
+   if (v_angles == Vector(0, -2, 0))
+      return Vector(0, 0, -1);
+
+   return UTIL_AnglesToForward(v_angles);
+}
+
+
 static Vector MapStartOrigin(const keyvalues_t &keyvalues, const edict_t &e)
 {
    const Vector size = e.v.maxs - e.v.mins;
@@ -168,15 +187,10 @@ static Vector MapStartOrigin(const keyvalues_t &keyvalues, const edict_t &e)
       origin.z -= (height != 0.0f) ? height : size.z - 8.0f;
    }
 
-   // door that starts open, angles -1 and -2 are up and down
+   // door that starts open
    if (strcmp(STRING(e.v.classname), "func_door") == 0 && (e.v.spawnflags & 1))
    {
-      float angle = atof(MapKey(keyvalues, "angle"));
-      Vector v_dir(cosf(deg2rad(angle)), sinf(deg2rad(angle)), 0);
-
-      if (angle == -1.0f || angle == -2.0f)
-         v_dir = Vector(0, 0, (angle == -1.0f) ? 1.0f : -1.0f);
-
+      const Vector v_dir = MapMoveDirection(keyvalues);
       float distance = fabsf(v_dir.x * (size.x - 2.0f)) + fabsf(v_dir.y * (size.y - 2.0f)) + fabsf(v_dir.z * (size.z - 2.0f));
       return origin + v_dir * (distance - atof(MapKey(keyvalues, "lip")));
    }
@@ -193,6 +207,17 @@ static Vector MapStartOrigin(const keyvalues_t &keyvalues, const edict_t &e)
          }
 
    return origin;
+}
+
+
+// Number of brush model, -1 when name is not one. World is not a model for other entities.
+static int MapBrushModel(const char *model)
+{
+   const int index = (*model == '*') ? atoi(model + 1) : 0;
+   char name[16];
+
+   safevoid_snprintf(name, sizeof(name), "*%d", index);
+   return (index > 0 && index < (int)bsp_models.size() && strcmp(model, name) == 0) ? index : -1;
 }
 
 
@@ -220,8 +245,7 @@ static void MapSpawnEntities(void)
    {
       const keyvalues_t &keyvalues = map_keyvalues[i];
       edict_t &e = map_edicts[i];
-      const char *model = MapKey(keyvalues, "model");
-      int index = (i == 0) ? 0 : (*model == '*') ? atoi(model + 1) : -1;
+      const int index = (i == 0) ? 0 : MapBrushModel(MapKey(keyvalues, "model"));
 
       e.v.pContainingEntity = &e;
       e.v.classname = MapString(MapKey(keyvalues, "classname"));
@@ -232,7 +256,7 @@ static void MapSpawnEntities(void)
       if (!e.v.classname)
          continue;
 
-      if (index >= 0 && index < (int)bsp_models.size())
+      if (index >= 0)
       {
          map_model_of[i] = index;
          e.v.mins = Vector(bsp_models[index].mins);
@@ -429,7 +453,8 @@ static bool HullTrace(const std::vector<hull_node_t> &hull, int first, int num, 
 static void TraceEntity(int index, const Vector &v1, const Vector &v2, int hull, TraceResult &tr)
 {
    const edict_t &e = map_edicts[index];
-   const int first = bsp_models[map_model_of[index]].headnode[hull];
+   const int model = map_model_of[index];
+   const int first = (model < 0) ? CONTENTS_EMPTY : bsp_models[model].headnode[hull]; // ladders can be without model
 
    memset(&tr, 0, sizeof(tr));
    tr.fAllSolid = TRUE;
