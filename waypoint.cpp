@@ -310,7 +310,7 @@ void WaypointInit(void)
 // Returns TRUE when path was not there already.
 static qboolean WaypointAddPath(short int add_index, short int path_index)
 {
-   int i;
+   int i, free_index = -1;
 
    if((waypoints[add_index].flags | waypoints[path_index].flags) & W_FL_DELETED)
    {
@@ -322,12 +322,17 @@ static qboolean WaypointAddPath(short int add_index, short int path_index)
 
    for(i = 0; i < p.last_idx_used; i++)
    {
-      if(p.index[i] == -1 || p.index[i] == path_index)
-      {
-         qboolean is_new = p.index[i] != path_index;
-         p.index[i] = path_index;
-         return is_new;
-      }
+      if(p.index[i] == path_index)
+         return FALSE;
+
+      if(p.index[i] == -1 && free_index == -1)
+         free_index = i;
+   }
+
+   if(free_index != -1)
+   {
+      p.index[free_index] = path_index;
+      return TRUE;
    }
 
    if(i >= MAX_PATH_INDEX)
@@ -3091,7 +3096,8 @@ qboolean WaypointLoad(edict_t *pEntity)
    // if file exists, read the waypoint structure from it
    if (bfp != NULL)
    {
-      gzread(bfp, &header, sizeof(header));
+      if (gzread(bfp, &header, sizeof(header)) != (int)sizeof(header))
+         header.filetype[0] = 0;
 
       header.filetype[7] = 0;
       if (strcmp(header.filetype, WAYPOINT_MAGIC) == 0)
@@ -3113,19 +3119,20 @@ qboolean WaypointLoad(edict_t *pEntity)
          {
             WaypointInit();  // remove any existing waypoints
 
-            if (header.number_of_waypoints > MAX_WAYPOINTS)
+            if (header.number_of_waypoints < 0 || header.number_of_waypoints > MAX_WAYPOINTS)
             {
-               UTIL_ConsolePrintf("Waypoint file has too many waypoints (%d > %d)!\n",
+               UTIL_ConsolePrintf("Waypoint file has bad number of waypoints (%d, max %d)!\n",
                   header.number_of_waypoints, MAX_WAYPOINTS);
                gzclose(bfp);
                return FALSE;
             }
 
             int count_wp = 0, count_paths = 0;
+            qboolean is_complete = TRUE;
 
-            for (i=0; i < header.number_of_waypoints; i++)
+            for (i=0; i < header.number_of_waypoints && is_complete; i++)
             {
-               gzread(bfp, &waypoints[i], sizeof(waypoints[0]));
+               is_complete = gzread(bfp, &waypoints[i], sizeof(waypoints[0])) == (int)sizeof(waypoints[0]);
                num_waypoints++;
 
                if(!(waypoints[i].flags & W_FL_DELETED))
@@ -3133,19 +3140,31 @@ qboolean WaypointLoad(edict_t *pEntity)
             }
 
             // read and add waypoint paths...
-            for (index=0; index < num_waypoints; index++)
+            for (index=0; index < num_waypoints && is_complete; index++)
             {
                // read the number of paths from this node...
-               gzread(bfp, &num, sizeof(num));
+               is_complete = gzread(bfp, &num, sizeof(num)) == (int)sizeof(num) && num >= 0;
+               if (!is_complete)
+                  break;
+
                count_paths += num;
 
-               for (i=0; i < num; i++)
+               for (i=0; i < num && is_complete; i++)
                {
-                  gzread(bfp, &path_index, sizeof(path_index));
+                  is_complete = gzread(bfp, &path_index, sizeof(path_index)) == (int)sizeof(path_index);
 
-                  if (path_index >= 0 && path_index < MAX_WAYPOINTS)
+                  if (is_complete && path_index >= 0 && path_index < num_waypoints)
                      WaypointAddPath(index, path_index);
                }
+            }
+
+            if (!is_complete)
+            {
+               UTIL_ConsolePrintf("Waypoint file is corrupt! Waypoints not loaded!\n");
+
+               WaypointInit();
+               gzclose(bfp);
+               return FALSE;
             }
 
             g_waypoint_paths = TRUE;  // keep track so path can be freed
@@ -4473,9 +4492,11 @@ static qboolean WaypointRouteInitLoadCached(qboolean ForceRebuild, unsigned int 
                   shortest_path = NULL;
                   from_to = NULL;
                }
-
-               wp_matrix_initialized = TRUE;
-               wp_matrix_save_on_mapend = FALSE;
+               else
+               {
+                  wp_matrix_initialized = TRUE;
+                  wp_matrix_save_on_mapend = FALSE;
+               }
             }
          }
       }

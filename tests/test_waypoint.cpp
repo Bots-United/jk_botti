@@ -345,6 +345,23 @@ static int test_WaypointAddDeletePath(void)
    ASSERT_INT(paths[0].index[1], 2);
    PASS();
 
+   TEST("path that exists after free slot is not added again");
+   reset_waypoint_state();
+   for (int i = 0; i < 4; i++)
+      setup_waypoint(i, Vector(100 * i, 0, 0), 0, 0);
+   for (int i = 1; i < 4; i++)
+      setup_path(0, i);
+   WaypointDeletePath(0, 1);
+   ASSERT_INT(WaypointAddPath(0, 3), FALSE);
+   ASSERT_INT(WaypointNumberOfPaths(0), 2);
+   ASSERT_INT(paths[0].index[0], -1);
+   WaypointDeletePath(0, 2);
+   ASSERT_INT(WaypointAddPath(0, 1), TRUE);
+   ASSERT_INT(paths[0].index[0], 1);
+   ASSERT_INT(paths[0].index[1], -1);
+   ASSERT_INT(paths[0].last_idx_used, 3);
+   PASS();
+
    TEST("skip duplicate add");
    reset_waypoint_state();
    setup_waypoint(0, Vector(0,0,0), 0, 0);
@@ -1136,6 +1153,108 @@ static int test_WaypointSaveLoad(void)
    leave_temp_dir();
    PASS();
 
+   return 0;
+}
+
+// ============================================================
+// Tests: WaypointLoad with corrupt files
+// ============================================================
+
+// Writes file with two waypoints, only first 'max_size' bytes of it.
+static void write_waypoint_file(int count, const short int *path_data, int path_data_size, int max_size)
+{
+   unsigned char data[1024];
+   int size = 0;
+   WAYPOINT_HDR hdr;
+   WAYPOINT wpts[2];
+
+   memset(&hdr, 0, sizeof(hdr));
+   memcpy(hdr.filetype, WAYPOINT_MAGIC, sizeof(hdr.filetype));
+   hdr.waypoint_file_version = WAYPOINT_VERSION;
+   hdr.waypoint_file_subversion = WPF_SUBVERSION_1_10;
+   hdr.number_of_waypoints = count;
+
+   memset(wpts, 0, sizeof(wpts));
+   wpts[1].origin = Vector(100, 0, 0);
+
+   memcpy(data, &hdr, sizeof(hdr));
+   size += sizeof(hdr);
+   memcpy(data + size, wpts, sizeof(wpts));
+   size += sizeof(wpts);
+   memcpy(data + size, path_data, path_data_size);
+   size += path_data_size;
+
+   gzFile fp = gzopen("valve/addons/jk_botti/waypoints/testmap.wpt", "wb");
+   gzwrite(fp, data, (size < max_size) ? size : max_size);
+   gzclose(fp);
+}
+
+static int test_WaypointLoadCorrupt(void)
+{
+   printf("WaypointLoad with corrupt files:\n");
+
+   // number of paths and their destinations for both waypoints
+   const short int good_paths[] = { 1, 1, 1, 0 };
+   const int full_size = sizeof(WAYPOINT_HDR) + 2 * sizeof(WAYPOINT) + sizeof(good_paths);
+
+   reset_waypoint_state();
+   enter_temp_dir();
+   gpGlobals->mapname = (string_t)(long)"testmap";
+
+   TEST("file cut at any place is not loaded");
+   write_waypoint_file(2, good_paths, sizeof(good_paths), full_size);
+   ASSERT_TRUE(WaypointLoad(NULL));
+   for (int size = 0; size < full_size; size++)
+   {
+      // loading from this must not depend on what is left in the memory
+      memset(paths, 0, sizeof(paths));
+      num_waypoints = 0;
+      write_waypoint_file(2, good_paths, sizeof(good_paths), size);
+      ASSERT_FALSE(WaypointLoad(NULL));
+      ASSERT_INT(num_waypoints, 0);
+      ASSERT_INT(paths[0].last_idx_used, 0);
+      ASSERT_INT(paths[1].last_idx_used, 0);
+   }
+   PASS();
+
+   TEST("file without complete header does not clear waypoints");
+   write_waypoint_file(2, good_paths, sizeof(good_paths), sizeof(WAYPOINT_HDR) - 1);
+   num_waypoints = 2;
+   ASSERT_FALSE(WaypointLoad(NULL));
+   ASSERT_INT(num_waypoints, 2);
+   PASS();
+
+   TEST("bad number of waypoints is not loaded");
+   write_waypoint_file(-1, good_paths, sizeof(good_paths), full_size);
+   ASSERT_FALSE(WaypointLoad(NULL));
+   write_waypoint_file(MAX_WAYPOINTS + 1, good_paths, sizeof(good_paths), full_size);
+   ASSERT_FALSE(WaypointLoad(NULL));
+   PASS();
+
+   TEST("negative number of paths is not loaded");
+   {
+      const short int bad_paths[] = { -1, 1, 0 };
+      write_waypoint_file(2, bad_paths, sizeof(bad_paths), full_size);
+      ASSERT_FALSE(WaypointLoad(NULL));
+      ASSERT_INT(num_waypoints, 0);
+   }
+   PASS();
+
+   TEST("only paths to waypoints of the file are loaded");
+   {
+      const short int bad_paths[] = { 5, 2, -1, MAX_WAYPOINTS - 1, 1, MAX_WAYPOINTS, 1, 0 };
+      write_waypoint_file(2, bad_paths, sizeof(bad_paths), 1024);
+      ASSERT_TRUE(WaypointLoad(NULL));
+      ASSERT_INT(num_waypoints, 2);
+      ASSERT_INT(paths[0].last_idx_used, 1);
+      ASSERT_INT(paths[0].index[0], 1);
+      ASSERT_INT(paths[1].last_idx_used, 1);
+      ASSERT_INT(paths[1].index[0], 0);
+   }
+   PASS();
+
+   unlink("valve/addons/jk_botti/waypoints/testmap.wpt");
+   leave_temp_dir();
    return 0;
 }
 
@@ -3055,6 +3174,26 @@ static int test_WaypointRouteInit(void)
       ASSERT_TRUE(from_to[0 * 3 + 2] == 1);
    }
    leave_temp_dir();
+   PASS();
+
+   TEST("file load: cut second matrix is not taken into use");
+   {
+      const char *filename = "valve/addons/jk_botti/waypoints/testmap.matrix";
+      enter_temp_dir();
+      gzFile fp = gzopen(filename, "wb");
+      gzwrite(fp, WAYPOINT_MATRIX_HEADER, 16);
+      gzwrite(fp, waypoint_matrix_mem_array_shortest_path, 9 * sizeof(unsigned short));
+      gzwrite(fp, "jkbotti_matrixB\0", 16);
+      gzwrite(fp, waypoint_matrix_mem_array_from_to_array, 8 * sizeof(unsigned short));
+      gzclose(fp);
+
+      wp_matrix_initialized = FALSE;
+      ASSERT_FALSE(WaypointRouteInitLoadCached(FALSE, 9));
+      ASSERT_FALSE(wp_matrix_initialized);
+      ASSERT_PTR_NULL(from_to);
+      unlink(filename);
+      leave_temp_dir();
+   }
    PASS();
 
    TEST("file load: falls back when no .matrix file");
@@ -6420,6 +6559,7 @@ int main()
    rc |= test_WaypointFindNearestGoal();
    rc |= test_WaypointRouteMatrix();
    rc |= test_WaypointSaveLoad();
+   rc |= test_WaypointLoadCorrupt();
    rc |= test_WaypointSaveFloydsMatrix();
    rc |= test_WaypointReachable();
    rc |= test_WaypointMakePathsWith();
