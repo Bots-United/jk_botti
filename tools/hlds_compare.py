@@ -20,7 +20,8 @@ is printed. Metamod has to be installed in HLDS. Linux only.
 
 With --fast servers do not wait for the clock, and --time is in seconds of the
 game. Starting takes about a second, after that game runs over 100 times faster
-on a free processor. --binary has to be the server itself, not a script that runs
+on a free processor. Server that is less than 5 times faster than the clock can be
+stopped before --time. --binary has to be the server itself, not a script that runs
 other programs before it. Bots get stuck more in long games, so use the same time
 when results are compared.
 """
@@ -44,6 +45,7 @@ CROSS_COMPILER = 'i686-linux-gnu-'
 COMPILER_32BIT = ['gcc', '-m32']
 FAST_CLOCK = os.path.join(REPOSITORY, 'tools', 'fast_clock.c')
 START_TIME = 120  # seconds for --fast server to run without getting ready
+FAST_SPEED = 5  # slowest --fast server that is waited for, game seconds in a second
 QUIT_TIME = 15  # seconds for server to stop by itself
 COPY_SIZE = 1024 * 1024  # larger files are linked
 
@@ -75,6 +77,7 @@ METRICS = [
 
 LOG_LINE = re.compile(r'^L (\d\d/\d\d/\d{4} - \d\d:\d\d:\d\d): (.*)$')
 PLAYER_LINE = re.compile(r'^"(.*?)<(\d+)><[^<>]*><[^<>]*>" (.*)$')
+WEAPON = re.compile(r'.* with "([^"]*)"')
 LOAD_ERROR = re.compile(r'FATAL ERROR.*|map change failed.*|.*[Mm]od_LoadModel.*not found.*')
 
 
@@ -97,6 +100,11 @@ class Result:
         if self.bot_seconds <= 0 or (source == 'stats' and not self.has_stats):
             return None
         return getattr(self, source)[key] * 3600.0 / self.bot_seconds
+
+
+def weapon_of(action):
+    match = WEAPON.match(action)
+    return match.group(1) if match else 'unknown'
 
 
 def parse_log(lines):
@@ -148,10 +156,10 @@ def parse_log(lines):
                 result.bot_seconds += (now - joined.pop(player)).total_seconds()
         elif action.startswith('killed "'):
             result.log['kills'] += 1
-            result.weapons[action.rsplit(' with ', 1)[-1].strip('"')] += 1
+            result.weapons[weapon_of(action)] += 1
         elif action.startswith('committed suicide'):
             result.log['suicides'] += 1
-            result.suicides[action.rsplit(' with ', 1)[-1].split('"')[1] if ' with "' in action else 'unknown'] += 1
+            result.suicides[weapon_of(action)] += 1
 
     for start in joined.values():
         result.bot_seconds += (now - start).total_seconds()
@@ -484,6 +492,11 @@ def start_server(directory, args, map_name, port, log, fast_clock=None):
                             stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
 
+def has_exited(process):
+    """Process stays as a zombie, so its number is not reused before kill_server()."""
+    return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+
+
 def kill_server(process):
     """Binary can be a script that starts the server."""
     try:
@@ -508,7 +521,10 @@ def run_servers(jobs, run_time, max_running, start, is_done=lambda job: False):
 
             for slot, item in list(running.items()):
                 process, end, is_quitting, job = item
-                if process.poll() is not None:
+                if has_exited(process):
+                    # server can be left running by a script, and would keep the port
+                    kill_server(process)
+                    process.wait()
                     process.stdin.close()
                     del running[slot]
                 elif is_quitting and time.monotonic() > end + QUIT_TIME:
@@ -584,10 +600,12 @@ def compare(args):
             with open(os.path.join(output, log_name(name, map_name, number)), 'wb') as log:
                 return start_server(directory, args, map_name, args.port + slot, log, fast_clock)
 
+        late = []
         if args.fast:
             print('running %d servers, %d at the same time' % (len(jobs), max_running), flush=True)
-            run_servers(jobs, args.time + START_TIME, max_running, start,
+            run_servers(jobs, START_TIME + args.time / FAST_SPEED, max_running, start,
                         lambda job: os.path.exists(done_path(server_directory(job))))
+            late = [job for job in jobs if not os.path.exists(done_path(server_directory(job)))]
         else:
             print('running %d servers, %d at the same time, about %d s' %
                   (len(jobs), max_running, math.ceil(len(jobs) / max_running) * args.time), flush=True)
@@ -600,7 +618,10 @@ def compare(args):
         json.dump({'versions': names, 'maps': args.maps, 'servers': args.servers}, file)
 
     print('logs are in %s\n' % output)
-    return print_report(output)
+    is_good = print_report(output)
+    if late:
+        print('\nDid not run for the whole --time:\n  ' + '\n  '.join('%s %s server %d' % job for job in late))
+    return is_good and not late
 
 
 def parse_args(arguments):
