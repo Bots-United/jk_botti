@@ -1373,9 +1373,9 @@ static qboolean WaypointAddSpawnItems(void)
             if((waypoints[j].origin - spawnpoints[i].origin).Length() < 50.0)
             {
                // just add flags and return
-               if(waypoints[j].flags != spawnpoints[i].flags)
+               if((waypoints[j].flags | spawnpoints[i].flags) != waypoints[j].flags)
                   flags_updated++;
-               if(waypoints[j].itemflags != spawnpoints[i].itemflags)
+               if((waypoints[j].itemflags | spawnpoints[i].itemflags) != waypoints[j].itemflags)
                   itemflags_updated++;
 
                waypoints[j].flags |= spawnpoints[i].flags;
@@ -1415,7 +1415,8 @@ static qboolean WaypointAddSpawnItems(void)
    {
       UTIL_ConsolePrintf("Added total %d map-object based waypoints and updated flags for %d!\n", count, flags_updated + itemflags_updated);
 
-      if (count)
+      // items cannot be saved without the repairs under them, they are found again on next map start
+      if (count && !g_waypoint_repaired)
          g_waypoint_updated = TRUE;
    }
 

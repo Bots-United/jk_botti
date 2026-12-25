@@ -2874,6 +2874,26 @@ static int test_WaypointAddSpawnObjects(void)
    }
    PASS();
 
+   TEST("only changed flags are counted as updated");
+   reset_waypoint_state();
+   {
+      static int num_messages;
+      g_engfuncs.pfnServerPrint = [](const char *msg) { num_messages += strstr(msg, "map-object based") != NULL; };
+
+      num_messages = 0;
+      setup_waypoint(0, Vector(100, 200, 50), W_FL_HEALTH | W_FL_WEAPON | W_FL_SPAWNADD, W_IFL_GAUSS | W_IFL_RPG);
+      for (int i = 0; i < 3; i++)
+      {
+         num_spawnpoints = 1;
+         spawnpoints[0].origin = waypoints[0].origin;
+         spawnpoints[0].flags = W_FL_WEAPON | W_FL_SPAWNADD | (i == 1 ? W_FL_ARMOR : 0);
+         spawnpoints[0].itemflags = (i == 2) ? W_IFL_EGON : W_IFL_GAUSS;
+         WaypointAddSpawnObjects();
+         ASSERT_INT(num_messages, i);
+      }
+   }
+   PASS();
+
    TEST("creates new waypoint from spawnpoint");
    reset_waypoint_state();
    mock_trace_hull_fn = trace_for_reachable;
@@ -5988,6 +6008,60 @@ static int count_teleport_waypoints(void)
    return count;
 }
 
+static int test_teleport_autosave(void)
+{
+   printf("Autowaypointing turned on after teleport repairs:\n");
+
+   enter_temp_dir();
+
+   // lifts are added before repairs, player can add waypoints after them
+   for (int i = 0; i < 3; i++)
+   {
+      const qboolean has_lift = i == 1, is_edited = i == 2;
+
+      TEST(has_lift ? "lifts are saved without teleports" : is_edited ? "waypoints made after repairs are saved" : "teleports are not saved");
+      setup_teleport_room();
+      gpGlobals->mapname = (string_t)(long)"testmap";
+      unlink("valve/addons/jk_botti/waypoints/testmap.wpt");
+      g_auto_waypoint = FALSE;
+      g_waypoint_updated = has_lift;
+      spawnpoints[0].origin = Vector(1500, 100, 36);
+      spawnpoints[0].flags = W_FL_WEAPON | W_FL_SPAWNADD;
+      num_spawnpoints = 1;
+      WaypointAddSpawnObjects();
+      ASSERT_INT(num_waypoints, 6);
+      ASSERT_TRUE(g_waypoint_repaired);
+
+      if (is_edited)
+      {
+         setup_waypoint(6, Vector(0, -100, 36), 0, 0);
+         setup_path(6, 0);
+         g_waypoint_updated = TRUE;
+      }
+
+      g_auto_waypoint = TRUE;
+      WaypointAddSpawnObjects();
+      ASSERT_INT(num_waypoints, is_edited ? 8 : 7);
+      ASSERT_TRUE(waypoints[num_waypoints - 1].flags & W_FL_WEAPON);
+      ASSERT_INT(count_teleport_waypoints(), 1);
+
+      WaypointAutoSave();
+      ASSERT_INT(WaypointLoad(NULL), has_lift || is_edited);
+      if (has_lift)
+      {
+         ASSERT_INT(num_waypoints, 4);
+         ASSERT_INT(count_teleport_waypoints(), 0);
+      }
+      if (is_edited)
+         ASSERT_INT(num_waypoints, 8);
+      PASS();
+   }
+
+   unlink("valve/addons/jk_botti/waypoints/testmap.wpt");
+   leave_temp_dir();
+   return 0;
+}
+
 static int test_WaypointConnectTeleports(void)
 {
    printf("WaypointConnectTeleports:\n");
@@ -6737,6 +6811,7 @@ int main()
    rc |= test_WaypointAddLiftRepair();
    rc |= test_WaypointInlineWrappers();
    rc |= test_WaypointConnectTeleports();
+   rc |= test_teleport_autosave();
    rc |= test_teleport_no_route();
    rc |= test_teleport_chain();
    rc |= test_teleport_shapes();
