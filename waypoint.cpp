@@ -4210,10 +4210,10 @@ static void WaypointAddFallDistances(unsigned short *shortest_path, int src)
 
 static struct {
    int state;
-   unsigned int x, y, z;
+   unsigned int x, y;
    int changed;
    int escaped;
-} slow_floyds = {-1,0,0,0,0,0};
+} slow_floyds = {-1,0,0,0,0};
 
 static void WaypointSlowFloydsStop(void)
 {
@@ -4240,7 +4240,6 @@ static int WaypointSlowFloyds(unsigned short *shortest_path, unsigned short *fro
       wp_matrix_initialized = FALSE;
       slow_floyds.x = 0;
       slow_floyds.y = 0;
-      slow_floyds.z = 0;
       slow_floyds.changed = 1;
       slow_floyds.escaped = 0;
 
@@ -4278,7 +4277,6 @@ static int WaypointSlowFloyds(unsigned short *shortest_path, unsigned short *fro
 
       x = slow_floyds.x;
       y = slow_floyds.y;
-      z = slow_floyds.z;
       changed = slow_floyds.changed;
 
       if(slow_floyds.escaped)
@@ -4299,15 +4297,13 @@ static int WaypointSlowFloyds(unsigned short *shortest_path, unsigned short *fro
                {
                   slow_floyds.x = x;
                   slow_floyds.y = y;
-                  slow_floyds.z = z;
                   slow_floyds.changed = changed;
                   slow_floyds.escaped = 1;
                   return 1;
                }
-               z = 0;  // reset z for normal iteration
 escape_return:
 
-               for (; z < route_num_waypoints; z++)
+               for (z=0; z < route_num_waypoints; z++)
                {
                   if ((shortest_path[y * route_num_waypoints + x] == WAYPOINT_UNREACHABLE) ||
                       (shortest_path[x * route_num_waypoints + z] == WAYPOINT_UNREACHABLE))
@@ -4354,7 +4350,6 @@ escape_return:
 
       slow_floyds.x = x;
       slow_floyds.y = y;
-      slow_floyds.z = z;
       slow_floyds.changed = changed;
 
       return 1;
