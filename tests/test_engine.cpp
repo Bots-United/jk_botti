@@ -1694,7 +1694,7 @@ static int test_Cmd_Args_without_isFakeClientCommand(void)
 
 static int test_Cmd_Argv_with_isFakeClientCommand(void)
 {
-   TEST("pfnCmd_Argv: isFakeClientCommand -> returns g_arg1/2/3");
+   TEST("pfnCmd_Argv: isFakeClientCommand -> g_arg1/2/3 or empty");
 
    test_reset();
 
@@ -1714,7 +1714,7 @@ static int test_Cmd_Argv_with_isFakeClientCommand(void)
    ASSERT_STR(r2, "param2");
 
    const char *r3 = g_eng_hooks.pfnCmd_Argv(3);
-   ASSERT_PTR_NULL((void*)r3);
+   ASSERT_STR(r3, "");
    ASSERT_INT(gpMetaGlobals->mres, MRES_SUPERCEDE);
 
    isFakeClientCommand = FALSE;

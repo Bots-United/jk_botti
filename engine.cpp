@@ -547,7 +547,7 @@ static FORCE_STACK_ALIGN const char *pfnCmd_Argv( int argc )
       else if (argc == 2)
          RETURN_META_VALUE (MRES_SUPERCEDE, g_arg3);
       else
-         RETURN_META_VALUE (MRES_SUPERCEDE, NULL);
+         RETURN_META_VALUE (MRES_SUPERCEDE, "");
    }
 
    RETURN_META_VALUE (MRES_IGNORED, NULL);
