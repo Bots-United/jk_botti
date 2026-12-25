@@ -132,7 +132,7 @@ CGenome *CPopulation::get_fittest_individual(void)
    highest_idx = 0;
 
    for (i = 1; i < m_pop_size; i++) {
-      if (highest < m_individuals[i].m_fitness) {
+      if (isnan(highest) || highest < m_individuals[i].m_fitness) {
          highest = m_individuals[i].m_fitness;
          highest_idx = i;
       }
@@ -213,7 +213,7 @@ void CGeneticAlgorithm::crossover(CGenome &parent1, CGenome &parent2, CGenome &c
 
 void CGeneticAlgorithm::mutate(CGenome &individual)
 {
-   int num_genes = m_population->get_genome_length();
+   int num_genes = individual.length();
    int i;
 
    // traverse the chromosome and mutate each weight dependent on the mutation rate
@@ -303,6 +303,7 @@ int CGeneticAlgorithm::add_random_genome(CPopulation &population, int pop_pos)
       for (j = 0; j < target->length(); j++)
           target->m_genes[j] = get_random_weight();
 
+      target->m_fitness = 0.0;
       count++;
    }
 
@@ -360,6 +361,27 @@ static int fitness_sort(const void *va, const void *vb)
    return (a->m_fitness > b->m_fitness) - (a->m_fitness < b->m_fitness);
 }
 
+// NaN has no sort order and would spoil the fitness sums, use the lowest real fitness instead
+static void replace_nan_fitness(CPopulation &population)
+{
+   int i;
+   double lowest = 0.0;
+   bool found = false;
+
+   for (i = 0; i < population.get_size(); i++) {
+      double fitness = population.get_fitness_of(i);
+
+      if (!isnan(fitness) && (!found || fitness < lowest)) {
+         lowest = fitness;
+         found = true;
+      }
+   }
+
+   for (i = 0; i < population.get_size(); i++)
+      if (isnan(population.get_fitness_of(i)))
+         population.get_individual(i)->m_fitness = lowest;
+}
+
 CPopulation *CGeneticAlgorithm::epoch(CPopulation &old_pop, CPopulation &new_pop)
 {
    int i, new_pos = 0;
@@ -393,6 +415,8 @@ CPopulation *CGeneticAlgorithm::epoch(CPopulation &old_pop, CPopulation &new_pop
 
    // reset the appropriate variables
    reset_fitness_values();
+
+   replace_nan_fitness(*m_population);
 
    // sort the population (for scaling and elitism)
    qsort(m_population->get_individual(0), m_population->get_size(), sizeof(CGenome), fitness_sort);
