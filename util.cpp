@@ -847,7 +847,7 @@ void UTIL_HostSay( edict_t *pEntity, int teamonly, char *message )
    // make sure the text has content
    for ( pc = message; pc != NULL && *pc != 0; pc++ )
    {
-      if ( isprint( *pc ) && !isspace( *pc ) )
+      if ( isprint( (unsigned char)*pc ) && !isspace( (unsigned char)*pc ) )
       {
          pc = NULL;   // we've found an alphanumeric character,  so text is valid
          break;
@@ -870,7 +870,7 @@ void UTIL_HostSay( edict_t *pEntity, int teamonly, char *message )
       message[j] = 0;
 
    strcat( text, message );
-   if ( strlen(text) < sizeof(text) - 2 )
+   if ( strlen(text) <= sizeof(text) - 2 )
       strcat( text, "\n" );
 
    // loop through all players
@@ -1261,7 +1261,7 @@ void UTIL_ConsolePrintf( const char *fmt, ... )
    len = strlen(string);
    if (string[len-1] != '\n')
    {
-      if (len < sizeof(string)-2)// -1 null, -1 for newline
+      if (len <= sizeof(string)-2)// -1 null, -1 for newline
          strcat(string, "\n");
       else
          string[len-1] = '\n';

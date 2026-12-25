@@ -1856,6 +1856,13 @@ static int test_log_printf(void)
 // UTIL_ConsolePrintf tests
 // ============================================================
 
+static char server_print_text[1024];
+
+static void mock_pfnServerPrint_capture(const char *msg)
+{
+   snprintf(server_print_text, sizeof(server_print_text), "%s", msg);
+}
+
 static int test_console_printf(void)
 {
    printf("UTIL_ConsolePrintf:\n");
@@ -1874,6 +1881,21 @@ static int test_console_printf(void)
    memset(longmsg, 'A', sizeof(longmsg) - 1);
    longmsg[sizeof(longmsg) - 1] = '\0';
    UTIL_ConsolePrintf("%s", longmsg);
+   PASS();
+
+   TEST("newline is added when there is just enough room");
+   g_engfuncs.pfnServerPrint = mock_pfnServerPrint_capture;
+   longmsg[512 - 2 - strlen("[jk_botti] ")] = '\0';
+   UTIL_ConsolePrintf("%s", longmsg);
+   ASSERT_INT((int)strlen(server_print_text), 511);
+   ASSERT_STR(server_print_text + 509, "A\n");
+   PASS();
+
+   TEST("newline replaces last character when there is no room");
+   longmsg[512 - 2 - strlen("[jk_botti] ")] = 'A';
+   UTIL_ConsolePrintf("%s", longmsg);
+   ASSERT_INT((int)strlen(server_print_text), 511);
+   ASSERT_STR(server_print_text + 509, "A\n");
    PASS();
 
    return 0;
@@ -2227,7 +2249,10 @@ static int test_host_say(void)
    char long_msg[256];
    memset(long_msg, 'X', sizeof(long_msg) - 1);
    long_msg[sizeof(long_msg) - 1] = '\0';
+   g_engfuncs.pfnServerPrint = mock_pfnServerPrint_capture;
    UTIL_HostSay(sender, 0, long_msg);
+   ASSERT_INT((int)strlen(server_print_text), 127);
+   ASSERT_STR(server_print_text + 125, "X\n");
    PASS();
 
    TEST("GET_USER_MSG_ID returns 0 -> REG_USER_MSG fallback");
