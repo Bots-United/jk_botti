@@ -874,7 +874,7 @@ static int test_spawn_worldspawn_sets_waypoint_time(void)
 
 static int test_spawn_func_plat_saves_origin(void)
 {
-   TEST("Spawn func_plat: saves m_origin (no crash)");
+   TEST("Spawn func_plat: saves origin before game moves it");
 
    reset_test_state();
 
@@ -882,7 +882,14 @@ static int test_spawn_func_plat_saves_origin(void)
    mock_set_classname(pPlat, "func_plat");
    pPlat->v.origin = Vector(100.0, 200.0, 300.0);
 
+   pPlat->v.size = Vector(64.0, 64.0, 92.0);
+
    api_table.pfnSpawn(pPlat);
+   pPlat->v.origin = Vector(100.0, 200.0, 200.0);
+   api_post_table.pfnSpawn(pPlat);
+
+   ASSERT_VEC(waypoint_add_lift_start, 100, 200, 200);
+   ASSERT_VEC(waypoint_add_lift_end, 100, 200, 300);
 
    PASS();
    return 0;
@@ -890,7 +897,7 @@ static int test_spawn_func_plat_saves_origin(void)
 
 static int test_spawn_func_door_saves_origin(void)
 {
-   TEST("Spawn func_door: saves m_origin (no crash)");
+   TEST("Spawn func_door: saves origin before game moves it");
 
    reset_test_state();
 
@@ -898,7 +905,15 @@ static int test_spawn_func_door_saves_origin(void)
    mock_set_classname(pDoor, "func_door");
    pDoor->v.origin = Vector(50.0, 60.0, 70.0);
 
+   pDoor->v.size = Vector(66.0, 66.0, 130.0);
+   pDoor->v.movedir = Vector(0.0, 0.0, 1.0);
+
    api_table.pfnSpawn(pDoor);
+   pDoor->v.origin = Vector(50.0, 60.0, 198.0);
+   api_post_table.pfnSpawn(pDoor);
+
+   ASSERT_VEC(waypoint_add_lift_start, 50, 60, 70);
+   ASSERT_VEC(waypoint_add_lift_end, 50, 60, 198);
 
    PASS();
    return 0;
@@ -2153,8 +2168,9 @@ static int test_startframe_sound_entity_think(void)
    mock_sound_ent.m_nextthink = 0.0;
    gpGlobals->time = 10.0;
 
-   // Should not crash
    api_table.pfnStartFrame();
+
+   ASSERT_FLOAT(mock_sound_ent.m_nextthink, 10.0f + 1.0f / 15.0f);
 
    PASS();
    return 0;

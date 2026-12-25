@@ -684,8 +684,14 @@ void mock_reset(void)
    memset(skill_settings, 0, sizeof(skill_settings));
    b_observer_mode = FALSE;
    is_team_play = FALSE;
+   checked_teamplay = FALSE;
    b_botdontshoot = FALSE;
    bot_shoot_breakables = 0;
+   memset(weapon_defs, 0, sizeof(weapon_defs));
+   submod_id = SUBMOD_HLDM;
+   submod_weaponflag = WEAPON_SUBMOD_HLDM;
+   num_logos = 0;
+   m_spriteTexture = 0;
 
    // Reset breakable list
    UTIL_FreeFuncBreakables();
@@ -738,6 +744,8 @@ void mock_reset(void)
    // Re-initialize sound entity if present
    if (pSoundEnt)
       pSoundEnt->Initialize();
+
+   memset(&mock_metaglobals, 0, sizeof(mock_metaglobals));
 
    // Initialize metamod util function pointers
    memset(&mock_mutil_funcs, 0, sizeof(mock_mutil_funcs));
