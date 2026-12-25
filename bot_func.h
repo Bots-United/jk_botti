@@ -59,6 +59,7 @@ void BotSetTrackSoundGoal(bot_t &pBot, int waypoint, edict_t *pTrackSoundEdict);
 qboolean BotUpdateTrackSoundGoal( bot_t &pBot );
 qboolean BotHeadTowardWaypoint( bot_t &pBot );
 void BotSetWaypoint(bot_t &pBot, int index);
+void BotClearGoal(bot_t &pBot);
 void BotTurnToItem(bot_t &pBot);
 qboolean BotIsIgnoringItem(const bot_t &pBot, const edict_t *pItem);
 void BotOnLadder( bot_t &pBot, float moved_distance );

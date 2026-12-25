@@ -512,6 +512,13 @@ __attribute__((weak)) void BotSetWaypoint(bot_t &pBot, int index)
    pBot.v_prev_waypoint_origin = Vector(0, 0, 0);
    pBot.waypoint_top_of_ladder = FALSE;
 }
+__attribute__((weak)) void BotClearGoal(bot_t &pBot)
+{
+   pBot.waypoint_goal = -1;
+   pBot.wpt_goal_type = WPT_GOAL_NONE;
+   pBot.pTrackSoundEdict = NULL;
+   pBot.f_track_sound_time = -1;
+}
 __attribute__((weak)) void BotTurnToItem(bot_t &pBot) { (void)pBot; }
 __attribute__((weak)) qboolean BotIsIgnoringItem(const bot_t &pBot, const edict_t *pItem) { (void)pBot; (void)pItem; return FALSE; }
 __attribute__((weak)) qboolean BotIsLeavingWater(const bot_t &pBot) { (void)pBot; return FALSE; }

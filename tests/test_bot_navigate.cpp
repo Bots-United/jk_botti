@@ -4226,6 +4226,13 @@ static int test_use_lift_finds_lift_start(void)
    ASSERT_INT(bot.curr_waypoint_index, 5);
    ASSERT_INT(bot.prev_waypoint_index[0], 0); // old curr pushed
    PASS();
+
+   TEST("BotUseLift: earlier waypoints kept when already at LIFT_START");
+   BotUseLift(bot, 0.0f);
+   ASSERT_INT(bot.curr_waypoint_index, 5);
+   ASSERT_INT(bot.prev_waypoint_index[0], 0);
+   ASSERT_INT(bot.prev_waypoint_index[1], -1);
+   PASS();
    return 0;
 }
 
@@ -5344,6 +5351,38 @@ static int test_new_waypoint_state(void)
       ASSERT_INT(bot.prev_distance_waypoint, c.is_new ? -1 : 0);
       PASS();
    }
+   return 0;
+}
+
+static int test_waypoint_below_surface_timeout(void)
+{
+   TEST("way to surface: goal without route is given up after timeout");
+   mock_reset();
+   reset_navigate_mocks();
+
+   edict_t *pEdict = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, pEdict);
+   setup_waypoint(0, Vector(0, 0, 0));
+   setup_waypoint(1, Vector(500, 0, 0));
+   BotSetWaypoint(bot, 0);
+   bot.waypoint_goal = 1;
+   bot.wpt_goal_type = WPT_GOAL_LOCATION;
+   bot.f_waypoint_goal_time = gpGlobals->time + 120;
+   bot.b_in_water = TRUE;
+   mock_WaypointFindNearest_result = 0;
+   mock_trace_hull_fn = trace_all_clear;
+
+   // waypoint timeout is 5 seconds
+   for (int i = 0; i < 60; i++)
+   {
+      gpGlobals->time += 0.1f;
+      ASSERT_TRUE(BotHeadTowardWaypoint(bot));
+      if (i < 45)
+         ASSERT_INT(bot.waypoint_goal, 1);
+   }
+   ASSERT_INT(bot.waypoint_goal, -1);
+   PASS();
    return 0;
 }
 
@@ -8436,6 +8475,7 @@ int main(void)
    failures += test_head_toward_visibility_after_ladder();
    failures += test_set_waypoint();
    failures += test_new_waypoint_state();
+   failures += test_waypoint_below_surface_timeout();
    failures += test_head_toward_lift_end_min_distance();
    failures += test_head_toward_lift_run_past();
    failures += test_avoided_lift();

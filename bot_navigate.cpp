@@ -368,7 +368,7 @@ static qboolean BotFindWaypoint( bot_t &pBot )
 
 
 // Goal type is cleared too, otherwise bot that tracks a sound would get the same goal again.
-static void BotClearGoal( bot_t &pBot )
+void BotClearGoal( bot_t &pBot )
 {
    pBot.waypoint_goal = -1;
    pBot.wpt_goal_type = WPT_GOAL_NONE;
@@ -1572,8 +1572,6 @@ static qboolean BotHeadTowardWaypointCheckUnderwaterExit(bot_t &pBot)
       return FALSE;
 
    BotSetWaypoint(pBot, i);
-
-   pBot.f_waypoint_time = gpGlobals->time;
 
    // keep trying to exit water for next 3 seconds
    pBot.f_exit_water_time = gpGlobals->time + 3.0;
@@ -2813,7 +2811,7 @@ static void BotUseLiftPressButton(bot_t &pBot)
          // find near by W_FL_LIFT_START and make it current waypoint
          int index = WaypointFindNearestGoal(pEdict->v.origin, pEdict, 150.0f, W_FL_LIFT_START);
 
-         if(index != -1)
+         if(index != -1 && index != pBot.curr_waypoint_index)
          {
             pBot.prev_waypoint_index[4] = pBot.prev_waypoint_index[3];
             pBot.prev_waypoint_index[3] = pBot.prev_waypoint_index[2];
