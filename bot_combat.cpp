@@ -2118,11 +2118,58 @@ void BotShootAtEnemy( bot_t &pBot )
 }
 
 
-// Check if any enemy is near bot's deployed satchels and bot is at safe distance
-static qboolean BotShouldDetonateSatchel(bot_t &pBot)
+// how long bot tries to detonate satchels, weapon switch takes 0.5 seconds
+#define SATCHEL_DETONATING_TIME 2.0f
+
+// next satchel is ready 0.5 seconds after detonation, but only if weapon is not switched before that
+#define SATCHEL_RELOAD_TIME 0.7f
+
+// Does bot have deployed satchels, and is it at safe distance from all of them?
+static qboolean BotHasDeployedSatchel(bot_t &pBot, qboolean &is_safe)
+{
+   qboolean found_satchel = FALSE;
+   edict_t *pSatchel = NULL;
+
+   is_safe = TRUE;
+
+   while ((pSatchel = UTIL_FindEntityByClassname(pSatchel, "monster_satchel")) != NULL)
+   {
+      if (pSatchel->v.owner != pBot.pEdict)
+         continue;
+
+      found_satchel = TRUE;
+
+      // Self-damage check: all satchels explode together, is bot within blast radius + margin?
+      if ((pSatchel->v.origin - pBot.pEdict->v.origin).Length() < 200.0)
+         is_safe = FALSE;
+   }
+
+   return found_satchel;
+}
+
+
+static void BotForgetSatchels(bot_t &pBot)
+{
+   pBot.f_satchel_detonate_time = 0;
+   pBot.b_satchel_detonating = FALSE;
+}
+
+
+// Check if any enemy is near bot's deployed satchels and bot is at safe distance. Enemy is not needed after the timeout.
+static qboolean BotShouldDetonateSatchel(bot_t &pBot, qboolean timeout_reached)
 {
    edict_t *pEdict = pBot.pEdict;
-   qboolean found_satchel = FALSE;
+   qboolean is_safe;
+
+   // No satchels found - they were detonated or removed
+   if (!BotHasDeployedSatchel(pBot, is_safe))
+   {
+      BotForgetSatchels(pBot);
+      return FALSE;
+   }
+
+   if (!is_safe || timeout_reached)
+      return is_safe;
 
    edict_t *pSatchel = NULL;
    while ((pSatchel = UTIL_FindEntityByClassname(pSatchel, "monster_satchel")) != NULL)
@@ -2130,23 +2177,9 @@ static qboolean BotShouldDetonateSatchel(bot_t &pBot)
       if (pSatchel->v.owner != pEdict)
          continue;
 
-      found_satchel = TRUE;
-      Vector satchel_origin = pSatchel->v.origin;
-
-      // Self-damage check: don't detonate if bot is within blast radius + margin
-      if ((satchel_origin - pEdict->v.origin).Length() < 200.0)
-         continue;
-
       // Check for enemy players near the satchel
-      if (BotFindEnemyNearestToPoint(pBot, satchel_origin, 300.0, NULL) != NULL)
+      if (BotFindEnemyNearestToPoint(pBot, pSatchel->v.origin, 300.0, NULL) != NULL)
          return TRUE;
-   }
-
-   // No satchels found - they were detonated or removed
-   if (!found_satchel)
-   {
-      pBot.f_satchel_detonate_time = 0;
-      pBot.b_satchel_detonating = FALSE;
    }
 
    return FALSE;
@@ -2156,14 +2189,31 @@ static qboolean BotShouldDetonateSatchel(bot_t &pBot)
 static qboolean BotDetonateSatchel_HandleDetonating(bot_t &pBot)
 {
    edict_t *pEdict = pBot.pEdict;
+   qboolean is_safe;
+
+   // Satchels are gone, or bot is not able to detonate them
+   if (pBot.f_satchel_detonate_time <= gpGlobals->time || !BotIsCarryingWeapon(pBot, VALVE_WEAPON_SATCHEL) ||
+       !BotHasDeployedSatchel(pBot, is_safe))
+   {
+      BotForgetSatchels(pBot);
+      return FALSE;
+   }
+
+   // Bot has moved too close, try again later
+   if (!is_safe)
+   {
+      pBot.f_satchel_detonate_time = gpGlobals->time + 1.0;
+      pBot.b_satchel_detonating = FALSE;
+      pBot.current_weapon_index = -1;
+      return FALSE;
+   }
 
    // Phase 2: already committed to detonation, just waiting for weapon switch
    if (pBot.current_weapon.iId == VALVE_WEAPON_SATCHEL)
    {
-      pEdict->v.button |= IN_ATTACK;     // detonate (primary when m_chargeReady==1)
-      pBot.f_satchel_detonate_time = 0;
-      pBot.b_satchel_detonating = FALSE;
-      pBot.f_shoot_time = gpGlobals->time + 0.5;
+      // detonate (primary when m_chargeReady==1), hold until weapon is ready and satchels are gone
+      pEdict->v.button |= IN_ATTACK;
+      pBot.f_shoot_time = gpGlobals->time + SATCHEL_RELOAD_TIME;
       pBot.current_weapon_index = -1;
    }
    else
@@ -2187,10 +2237,10 @@ static qboolean BotDetonateSatchel_CheckAndCommit(bot_t &pBot)
    if (timeout_reached || pBot.f_satchel_check_time <= gpGlobals->time)
    {
       pBot.f_satchel_check_time = gpGlobals->time + 0.5;
-      should_detonate = BotShouldDetonateSatchel(pBot);
+      should_detonate = BotShouldDetonateSatchel(pBot, timeout_reached);
 
       // If timeout but still unsafe (too close), extend deadline
-      if (timeout_reached && !should_detonate)
+      if (timeout_reached && !should_detonate && pBot.f_satchel_detonate_time > 0)
          pBot.f_satchel_detonate_time = gpGlobals->time + 1.0;
    }
 
@@ -2203,13 +2253,14 @@ static qboolean BotDetonateSatchel_CheckAndCommit(bot_t &pBot)
       // Already holding satchel - detonate immediately
       pEdict->v.button |= IN_ATTACK;
       pBot.f_satchel_detonate_time = 0;
-      pBot.f_shoot_time = gpGlobals->time + 0.5;
+      pBot.f_shoot_time = gpGlobals->time + SATCHEL_RELOAD_TIME;
       pBot.current_weapon_index = -1;
    }
    else
    {
-      // Need to switch to satchel first, then detonate next frame
+      // Need to switch to satchel first, then detonate when weapon is ready
       pBot.b_satchel_detonating = TRUE;
+      pBot.f_satchel_detonate_time = gpGlobals->time + SATCHEL_DETONATING_TIME;
       UTIL_SelectItem(pEdict, "weapon_satchel");
       pBot.f_shoot_time = gpGlobals->time + 0.3;
    }

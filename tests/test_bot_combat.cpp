@@ -2667,7 +2667,7 @@ static int test_bot_should_detonate_satchel(void)
    TEST("no satchels -> clears state");
    testbot.f_satchel_detonate_time = 10.0;
    testbot.b_satchel_detonating = TRUE;
-   ASSERT_INT(BotShouldDetonateSatchel(testbot), FALSE);
+   ASSERT_INT(BotShouldDetonateSatchel(testbot, FALSE), FALSE);
    ASSERT_FLOAT_NEAR(testbot.f_satchel_detonate_time, 0.0, 0.01);
    ASSERT_INT(testbot.b_satchel_detonating, FALSE);
    PASS();
@@ -2680,12 +2680,12 @@ static int test_bot_should_detonate_satchel(void)
 
    (void)create_enemy_player(Vector(350, 0, 0));
    testbot.f_satchel_detonate_time = 10.0;
-   ASSERT_INT(BotShouldDetonateSatchel(testbot), TRUE);
+   ASSERT_INT(BotShouldDetonateSatchel(testbot, FALSE), TRUE);
    PASS();
 
    TEST("bot too close -> FALSE");
    pSatchel->v.origin = Vector(50, 0, 0); // within 200 units of bot
-   ASSERT_INT(BotShouldDetonateSatchel(testbot), FALSE);
+   ASSERT_INT(BotShouldDetonateSatchel(testbot, FALSE), FALSE);
    PASS();
 
    TEST("other's satchel ignored");
@@ -2704,7 +2704,7 @@ static int test_bot_should_detonate_satchel(void)
    (void)create_enemy_player(Vector(350, 0, 0));
    testbot.f_satchel_detonate_time = 10.0;
    testbot.b_satchel_detonating = TRUE;
-   ASSERT_INT(BotShouldDetonateSatchel(testbot), FALSE);
+   ASSERT_INT(BotShouldDetonateSatchel(testbot, FALSE), FALSE);
    // No satchels owned by this bot -> state cleared
    ASSERT_FLOAT_NEAR(testbot.f_satchel_detonate_time, 0.0, 0.01);
    PASS();
@@ -2729,6 +2729,12 @@ static int test_bot_detonate_satchel(void)
    ASSERT_INT(BotDetonateSatchel(testbot), FALSE);
    PASS();
 
+   edict_t *pSatchel = mock_alloc_edict();
+   mock_set_classname(pSatchel, "monster_satchel");
+   pSatchel->v.owner = pBotEdict;
+   pSatchel->v.origin = Vector(300, 0, 0);
+   pBotEdict->v.weapons = 1u << VALVE_WEAPON_SATCHEL;
+
    TEST("phase 2: with satchel weapon -> detonates");
    testbot.f_satchel_detonate_time = gpGlobals->time + 30.0;
    testbot.b_satchel_detonating = TRUE;
@@ -2736,8 +2742,6 @@ static int test_bot_detonate_satchel(void)
    pBotEdict->v.button = 0;
    ASSERT_INT(BotDetonateSatchel(testbot), TRUE);
    ASSERT_TRUE((pBotEdict->v.button & IN_ATTACK) != 0);
-   ASSERT_FLOAT_NEAR(testbot.f_satchel_detonate_time, 0.0, 0.01);
-   ASSERT_INT(testbot.b_satchel_detonating, FALSE);
    PASS();
 
    TEST("phase 2: without satchel weapon -> selects satchel");
@@ -2758,7 +2762,7 @@ static int test_bot_detonate_satchel(void)
    mock_trace_line_fn = trace_nohit;
 
    // Create satchel owned by bot with enemy nearby
-   edict_t *pSatchel = mock_alloc_edict();
+   pSatchel = mock_alloc_edict();
    mock_set_classname(pSatchel, "monster_satchel");
    pSatchel->v.owner = pBotEdict;
    pSatchel->v.origin = Vector(300, 0, 0);
@@ -5988,6 +5992,17 @@ static int test_satchel_throw(void)
    }
    PASS();
 
+   TEST("satchel is detonated and next one is thrown");
+   setup_satchel_game(game, testbot, 0.5f);
+   run_satchel_game(game, testbot, 3.2f, TRUE);
+   ASSERT_INT(game.throws, 1);
+   ASSERT_INT(game.detonations, 1);
+   ASSERT_INT(testbot.b_satchel_detonating, FALSE);
+   run_satchel_game(game, testbot, 2.0f, TRUE);
+   ASSERT_INT(game.detonations, 1);
+   ASSERT_INT(game.throws, 2);
+   PASS();
+
    TEST("nothing is tracked before the throw");
    setup_satchel_game(game, testbot, 0.5f);
    run_satchel_game(game, testbot, 0.4f, TRUE);
@@ -6036,6 +6051,112 @@ static int test_satchel_throw(void)
    run_satchel_game(game, testbot, 0.1f, TRUE);
    ASSERT_INT(game.throws, 0);
    ASSERT_INT(game.active, VALVE_WEAPON_MP5);
+   PASS();
+
+   return 0;
+}
+
+static edict_t *setup_satchel_bot(bot_t &pBot, float satchel_distance)
+{
+   mock_reset();
+   setup_skill_settings();
+   mock_trace_line_fn = trace_nohit;
+
+   edict_t *pEdict = mock_alloc_edict();
+   setup_bot_for_test(pBot, pEdict);
+   pEdict->v.weapons = 1u << VALVE_WEAPON_SATCHEL;
+   pBot.current_weapon.iId = VALVE_WEAPON_GLOCK;
+
+   edict_t *pSatchel = mock_alloc_edict();
+   mock_set_classname(pSatchel, "monster_satchel");
+   pSatchel->v.owner = pEdict;
+   pSatchel->v.origin = Vector(satchel_distance, 0, 0);
+
+   return pSatchel;
+}
+
+static int test_satchel_timeout(void)
+{
+   printf("BotDetonateSatchel timeout and end of detonating:\n");
+
+   bot_t testbot;
+   edict_t *pSatchel;
+
+   TEST("no enemy: nothing before the timeout");
+   setup_satchel_bot(testbot, 300);
+   testbot.f_satchel_detonate_time = gpGlobals->time + 1.0f;
+   ASSERT_INT(BotDetonateSatchel(testbot), FALSE);
+   ASSERT_INT(testbot.b_satchel_detonating, FALSE);
+   PASS();
+
+   TEST("no enemy: detonating starts at the timeout");
+   gpGlobals->time += 1.0f;
+   ASSERT_INT(BotDetonateSatchel(testbot), TRUE);
+   ASSERT_INT(testbot.b_satchel_detonating, TRUE);
+   PASS();
+
+   TEST("attack is held until satchel is gone");
+   pSatchel = setup_satchel_bot(testbot, 300);
+   testbot.f_satchel_detonate_time = gpGlobals->time;
+   ASSERT_INT(BotDetonateSatchel(testbot), TRUE);
+   testbot.current_weapon.iId = VALVE_WEAPON_SATCHEL;
+   for (int i = 0; i < 60; i++)
+   {
+      gpGlobals->time += 0.01f;
+      testbot.pEdict->v.button = 0;
+      ASSERT_INT(BotDetonateSatchel(testbot), TRUE);
+      ASSERT_TRUE(testbot.pEdict->v.button & IN_ATTACK);
+      ASSERT_TRUE(testbot.f_shoot_time > gpGlobals->time);
+   }
+   pSatchel->v.owner = NULL;  // explodes
+   testbot.pEdict->v.button = 0;
+   ASSERT_INT(BotDetonateSatchel(testbot), FALSE);
+   ASSERT_INT(testbot.pEdict->v.button & IN_ATTACK, 0);
+   ASSERT_INT(testbot.b_satchel_detonating, FALSE);
+   ASSERT_FLOAT_NEAR(testbot.f_satchel_detonate_time, 0.0f, 0.001f);
+   PASS();
+
+   TEST("detonating: missing weapon ends it");
+   setup_satchel_bot(testbot, 300);
+   testbot.f_satchel_detonate_time = gpGlobals->time;
+   ASSERT_INT(BotDetonateSatchel(testbot), TRUE);
+   testbot.pEdict->v.weapons = 0;
+   testbot.f_shoot_time = 0;
+   ASSERT_INT(BotDetonateSatchel(testbot), FALSE);
+   ASSERT_INT(testbot.b_satchel_detonating, FALSE);
+   ASSERT_FLOAT_NEAR(testbot.f_shoot_time, 0.0f, 0.001f);
+   PASS();
+
+   TEST("detonating: bot gives up when nothing happens");
+   setup_satchel_bot(testbot, 5000);
+   testbot.f_satchel_detonate_time = gpGlobals->time;
+   ASSERT_INT(BotDetonateSatchel(testbot), TRUE);
+   gpGlobals->time += 1.0f;
+   ASSERT_INT(BotDetonateSatchel(testbot), TRUE);
+   gpGlobals->time += 1.1f;
+   ASSERT_INT(BotDetonateSatchel(testbot), FALSE);
+   ASSERT_INT(testbot.b_satchel_detonating, FALSE);
+   ASSERT_FLOAT_NEAR(testbot.f_satchel_detonate_time, 0.0f, 0.001f);
+   PASS();
+
+   TEST("detonating: bot that moves too close does not detonate");
+   setup_satchel_bot(testbot, 300);
+   testbot.f_satchel_detonate_time = gpGlobals->time;
+   ASSERT_INT(BotDetonateSatchel(testbot), TRUE);
+   testbot.current_weapon.iId = VALVE_WEAPON_SATCHEL;
+   testbot.pEdict->v.origin = Vector(200, 0, 0);
+   ASSERT_INT(BotDetonateSatchel(testbot), FALSE);
+   ASSERT_INT(testbot.pEdict->v.button & IN_ATTACK, 0);
+   ASSERT_INT(testbot.b_satchel_detonating, FALSE);
+   ASSERT_TRUE(testbot.f_satchel_detonate_time > gpGlobals->time);
+   PASS();
+
+   TEST("timeout without satchels: state stays cleared");
+   pSatchel = setup_satchel_bot(testbot, 300);
+   pSatchel->v.owner = NULL;
+   testbot.f_satchel_detonate_time = gpGlobals->time - 1.0f;
+   ASSERT_INT(BotDetonateSatchel(testbot), FALSE);
+   ASSERT_FLOAT_NEAR(testbot.f_satchel_detonate_time, 0.0f, 0.001f);
    PASS();
 
    return 0;
@@ -6225,6 +6346,8 @@ int main(void)
    rc |= test_fallback_weapon_choice();
    printf("\n");
    rc |= test_satchel_throw();
+   printf("\n");
+   rc |= test_satchel_timeout();
 
    printf("\n%d/%d tests passed.\n", tests_passed, tests_run);
 
