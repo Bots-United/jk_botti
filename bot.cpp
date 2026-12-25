@@ -158,7 +158,7 @@ static void BotSpawnInit_TimersAndPhysics( bot_t &pBot )
 
 static void BotSpawnInit_CombatState( bot_t &pBot )
 {
-   pBot.f_last_time_attacked = 0;
+   pBot.f_last_time_attacked = -10.0f;  // map time starts near zero
 
    pBot.eagle_secondary_state = 0;
 
@@ -281,6 +281,8 @@ static void BotSpawnInit_BehaviorAndInventory( bot_t &pBot )
    pBot.wander_dir = (RANDOM_LONG2(1, 100) <= 50) ? WANDER_LEFT : WANDER_RIGHT;
 
    pBot.f_move_direction = 1;
+   pBot.f_strafe_direction = 0.0;  // not strafing
+   pBot.f_strafe_time = 0.0;
 
    pBot.f_exit_water_time = 0.0;
    pBot.f_enter_water_time = 0.0;
@@ -1019,8 +1021,6 @@ static void BotCreate_InitializeState(int index, edict_t *BotEnt,
    pBot.chat_swap_percent = bot_chat_swap_percent;
    pBot.chat_lower_percent = bot_chat_lower_percent;
    pBot.logo_percent = bot_logo_percent;
-   pBot.f_strafe_direction = 0.0;  // not strafing
-   pBot.f_strafe_time = 0.0;
 
    pBot.bot_skill = skill - 1;  // 0 based for array indexes
    pBot.weapon_skill = skill;

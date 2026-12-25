@@ -695,8 +695,13 @@ static int test_BotSpawnInit_resets_fields(void)
    bot.f_tripmine_deploy_end = 999;
    bot.last_sound_goal_waypoint = 12;
    bot.f_last_sound_goal_time = 55.0f;
+   bot.f_strafe_direction = 1.0f;
+   bot.f_strafe_time = 999;
 
    BotSpawnInit(bot);
+
+   ASSERT_FLOAT(bot.f_strafe_direction, 0.0f);
+   ASSERT_FLOAT(bot.f_strafe_time, 0.0f);
 
    ASSERT_INT(bot.jump_state, JUMP_NONE);
    ASSERT_INT(bot.camp_type, WPT_GOAL_NONE);
@@ -730,6 +735,22 @@ static int test_BotSpawnInit_resets_fields(void)
    ASSERT_TRUE(bot.current_weapon.iId == 0);
    ASSERT_FLOAT(bot.f_max_speed, 320.0f);
 
+   PASS();
+   return 0;
+}
+
+static int test_BotSpawnInit_not_attacked(void)
+{
+   TEST("BotSpawnInit: not recently attacked right after map start");
+   setup_engine_funcs();
+   edict_t *e = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, e);
+   gpGlobals->time = 1.0f;
+   BotSpawnInit(bot);
+   ASSERT_FALSE(BotLooksForEnemies(bot));
+   bot.f_last_time_attacked = gpGlobals->time;
+   ASSERT_TRUE(BotLooksForEnemies(bot));
    PASS();
    return 0;
 }
@@ -6280,6 +6301,7 @@ int main(void)
 
    // BotSpawnInit
    fail |= test_BotSpawnInit_resets_fields();
+   fail |= test_BotSpawnInit_not_attacked();
    fail |= test_BotSpawnInit_wander_dir();
 
    // BotPickName
