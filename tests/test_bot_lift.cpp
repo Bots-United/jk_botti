@@ -757,10 +757,13 @@ static int test_ride_up_broken(void)
    TEST("ride up: gives up when lift does not move and avoids it");
    bot_t &bot = setup_button_lift();
    lift_blocked = TRUE;
+   BotSetTrackSoundGoal(bot, 3, button);
    float time = hold(bot);
    ASSERT_TRUE(time > LIFT_PATIENCE && time < LIFT_PATIENCE + 2.0f);
    ASSERT_INT(bot.curr_waypoint_index, -1);
    ASSERT_INT(bot.waypoint_goal, -1);
+   ASSERT_INT(bot.wpt_goal_type, WPT_GOAL_NONE);
+   ASSERT_PTR_NULL(bot.pTrackSoundEdict);
    ASSERT_FALSE(BotIsHoldingForLift(bot));
    ASSERT_TRUE(BotIsAvoidingLift(bot, 2));
    ASSERT_FALSE(BotIsAvoidingLift(bot, 1));

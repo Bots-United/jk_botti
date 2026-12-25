@@ -585,7 +585,7 @@ static void BotLiftGiveUp(bot_t &pBot, int index, const char *reason)
    pBot.pLiftControl = NULL;
 
    pBot.curr_waypoint_index = -1;
-   pBot.waypoint_goal = -1;
+   BotClearGoal(pBot);
    pBot.f_waypoint_goal_time = 0;
 }
 

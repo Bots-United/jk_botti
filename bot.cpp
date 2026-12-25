@@ -2390,7 +2390,7 @@ static void BotDoStrafeCombat_WallCollisionCheck(bot_t &pBot)
       }
       else if(pBot.f_move_direction < 0.0f)
       {
-         if(BotCheckWallOnBack(pBot))
+         if(BotCheckWallOnBack(pBot) || BotEdgeForward(pBot, v_forward * -pBot.f_max_speed))
             pBot.f_move_direction = -pBot.f_move_direction;
       }
    }
@@ -3029,10 +3029,10 @@ static void BotThinkFinalizeMovement(bot_t &pBot)
    // full strafe if bot isn't moving much else
    if(pBot.f_move_speed == 0.0f)
       f_strafe_speed = 0.0;
-   else if(pBot.f_move_speed <= 20.0f)
+   else if(fabsf(pBot.f_move_speed) <= 20.0f)
       f_strafe_speed = pBot.f_strafe_direction * pBot.f_max_speed;
    else
-      f_strafe_speed = pBot.f_strafe_direction * pBot.f_move_speed;
+      f_strafe_speed = pBot.f_strafe_direction * fabsf(pBot.f_move_speed);
 
    // direction of movement does not depend on view when getting ready to jump
    if(pBot.jump_state == JUMP_RUN_UP || pBot.jump_state == JUMP_RUN ||
