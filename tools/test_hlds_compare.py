@@ -445,6 +445,133 @@ int main(int argc, char **argv)
 '''
 
 
+# Prints how much the clock moved in one test, and result of the test. Has syscall() and dlsym() for the library.
+CLOCK_EDGES = r'''
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <limits.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/select.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+static int symbols_searched, interrupt;
+static double in_handler;
+
+static double seconds(clockid_t id) { struct timespec t; clock_gettime(id, &t); return t.tv_sec + t.tv_nsec / 1e9; }
+
+long syscall(long number, ...)
+{
+   static long (*next)(long, ...);
+   struct timespec *ts;
+   long id, result;
+   va_list list;
+
+   /* library uses at most two arguments */
+   va_start(list, number);
+   id = va_arg(list, long);
+   ts = va_arg(list, struct timespec *);
+   va_end(list);
+   if (!next)
+      next = (long (*)(long, ...))dlvsym(RTLD_NEXT, "syscall", sizeof(long) == 8 ? "GLIBC_2.2.5" : "GLIBC_2.0");
+   if (number == SYS_clock_gettime && (id == CLOCK_MONOTONIC_RAW || id == CLOCK_BOOTTIME))
+   {
+      result = next(number, CLOCK_MONOTONIC, ts);
+      ts->tv_sec += id == CLOCK_BOOTTIME ? 2000 : 1000;
+   }
+   else
+      result = next(number, id, ts);
+   if (number == SYS_clock_gettime && interrupt)
+   {
+      interrupt = 0;
+      raise(SIGALRM);
+   }
+   return result;
+}
+
+static int no_select(int count, fd_set *r, fd_set *w, fd_set *f, struct timeval *t)
+{
+   (void)count, (void)r, (void)w, (void)f, (void)t;
+   return 0;
+}
+
+void *dlsym(void *restrict handle, const char *restrict name)
+{
+   (void)handle, (void)name;
+   symbols_searched++;
+   return (void *)no_select;
+}
+
+static void handler(int number)
+{
+   (void)number;
+   sleep(100);
+   in_handler = seconds(CLOCK_MONOTONIC);
+}
+
+static void *fork_in_thread(void *moved)
+{
+   double start = seconds(CLOCK_MONOTONIC);
+   int status;
+   pid_t child = fork();
+
+   if (child == 0)
+   {
+      sleep(2);
+      _exit(seconds(CLOCK_MONOTONIC) - start + 0.5);
+   }
+   waitpid(child, &status, 0);
+   *(int *)moved = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+   return NULL;
+}
+
+int main(int argc, char **argv)
+{
+   double start = seconds(CLOCK_MONOTONIC);
+   struct timespec longest = { LONG_MAX, 0 };
+   struct timeval longest_timeout = { LONG_MAX, LONG_MAX };
+   int result = 0;
+   pthread_t thread;
+
+   (void)argc;
+   if (!strcmp(argv[1], "limit"))
+      sleep(100);
+   else if (!strcmp(argv[1], "nanosleep"))
+      nanosleep(&longest, NULL);
+   else if (!strcmp(argv[1], "sleep"))
+      sleep(UINT_MAX);
+   else if (!strcmp(argv[1], "select"))
+   {
+      result = symbols_searched;
+      select(0, NULL, NULL, NULL, &longest_timeout);
+      result = symbols_searched - result;
+   }
+   else if (!strcmp(argv[1], "clocks"))
+      result = seconds(CLOCK_MONOTONIC_RAW) - start > 999 && seconds(CLOCK_BOOTTIME) - start > 1999;
+   else if (!strcmp(argv[1], "signal"))
+   {
+      signal(SIGALRM, handler);
+      interrupt = 1;
+      sleep(10);
+      result = in_handler > start && seconds(CLOCK_MONOTONIC) >= in_handler;
+   }
+   else if (!strcmp(argv[1], "fork"))
+   {
+      pthread_create(&thread, NULL, fork_in_thread, &result);
+      pthread_join(thread, NULL);
+   }
+   printf("%.0f %d\n", seconds(CLOCK_MONOTONIC) - start, result);
+   return 0;
+}
+'''
+
+
 class FastClockTests:
     compiler = None
 
@@ -457,13 +584,16 @@ class FastClockTests:
         with mock.patch.object(hlds_compare.shutil, 'which', return_value=None), \
                 mock.patch.object(hlds_compare, 'COMPILER_32BIT', [self.compiler, '-Wall', '-Wextra', '-Werror']):
             hlds_compare.build_fast_clock(self.library)
+        self.build_program(CLOCK_USER)
+
+    def build_program(self, source):
         with open(self.program + '.c', 'w') as file:
-            file.write(CLOCK_USER)
-        subprocess.run([self.compiler, '-o', self.program, self.program + '.c', '-pthread'], check=True)
+            file.write(source)
+        subprocess.run([self.compiler, '-rdynamic', '-o', self.program, self.program + '.c', '-pthread', '-ldl'], check=True)
 
     def run_program(self, seconds, **environment):
         begin = time.monotonic()
-        output = subprocess.run([self.program, str(seconds)], stdout=subprocess.PIPE, check=True, universal_newlines=True,
+        output = subprocess.run([self.program, str(seconds)], stdout=subprocess.PIPE, check=True, universal_newlines=True, timeout=20,
                                 env=dict(os.environ, LD_PRELOAD=self.library, FAST_CLOCK_DONE=self.done, **environment)).stdout
         return output.splitlines(), time.monotonic() - begin
 
@@ -498,6 +628,31 @@ class FastClockTests:
         self.assertEqual(calls, '2 1 1')
         self.assertGreater(real_time, 0.8)
         self.assertFalse(os.path.exists(self.done))
+
+    def run_edge(self, name, seconds):
+        self.build_program(CLOCK_EDGES)
+        (result,), real_time = self.run_program(name, FAST_CLOCK_SECONDS=seconds)
+        self.assertLess(real_time, 5)
+        return [int(value) for value in result.split()]
+
+    def test_very_long_times(self):
+        self.assertEqual(self.run_edge('limit', '10000000000'), [100, 0])
+        self.assertFalse(os.path.exists(self.done))
+        for name in ('nanosleep', 'sleep', 'select'):
+            with self.subTest(name):
+                self.assertGreaterEqual(self.run_edge(name, '1000')[0], 100000000)
+
+    def test_select_does_not_search_symbols(self):
+        self.assertEqual(self.run_edge('select', '1000')[1], 0)
+
+    def test_clocks_keep_their_difference(self):
+        self.assertEqual(self.run_edge('clocks', '1000'), [0, 1])
+
+    def test_signal_at_limit(self):
+        self.assertEqual(self.run_edge('signal', '10'), [110, 1])
+
+    def test_fork_in_other_thread(self):
+        self.assertEqual(self.run_edge('fork', '1000'), [0, 2])
 
 
 @unittest.skipUnless(shutil.which('gcc'), 'needs gcc')

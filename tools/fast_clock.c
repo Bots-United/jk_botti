@@ -12,6 +12,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <sys/select.h>
@@ -21,15 +22,20 @@
 #include <unistd.h>
 
 #define SECOND 1000000000LL
+#define MAX_SECONDS 100000000LL   /* 3 years: sums fit in int64_t, and the clock in 32-bit time_t */
 
 enum { REAL_SPEED, FAST, FINISHED };
 
 static int state = REAL_SPEED;
-static int64_t start[2];   /* realtime and monotonic clock */
+static int64_t start[4];   /* indexed by clock_index() */
 static int64_t forward;    /* from start */
-static int64_t ahead;      /* of the real clock after finishing, from start */
+static int64_t finished;   /* real monotonic clock when limit was reached */
 static int64_t limit;
 static const char *done_path;
+static __thread int is_main = -1;
+
+typedef int (*select_t)(int, fd_set *, fd_set *, fd_set *, struct timeval *);
+static select_t next_select;
 
 static int64_t real_clock(clockid_t id)
 {
@@ -39,10 +45,33 @@ static int64_t real_clock(clockid_t id)
    return ts.tv_sec * SECOND + ts.tv_nsec;
 }
 
+/* -1 for clocks that are not changed */
+static int clock_index(clockid_t id)
+{
+   switch (id)
+   {
+      case CLOCK_REALTIME:
+      case CLOCK_REALTIME_COARSE:
+         return 0;
+      case CLOCK_MONOTONIC:
+      case CLOCK_MONOTONIC_COARSE:
+         return 1;
+      case CLOCK_MONOTONIC_RAW:
+         return 2;
+      case CLOCK_BOOTTIME:
+         return 3;
+      default:
+         return -1;
+   }
+}
+
+static int64_t duration(int64_t seconds, int64_t ns)
+{
+   return seconds < MAX_SECONDS ? seconds * SECOND + ns : MAX_SECONDS * SECOND;
+}
+
 static int is_main_thread(void)
 {
-   static __thread int is_main = -1;
-
    if (is_main < 0)
       is_main = syscall(SYS_gettid) == getpid();
    return is_main;
@@ -53,17 +82,32 @@ static int is_fast(void)
    return __atomic_load_n(&state, __ATOMIC_ACQUIRE) == FAST && is_main_thread();
 }
 
-/* Only the main thread calls this. */
+/* The thread that called fork() is the main thread of the new process. */
+static void after_fork(void)
+{
+   is_main = 1;
+}
+
+static select_t find_select(void)
+{
+   select_t found = (select_t)dlsym(RTLD_NEXT, "select");
+
+   __atomic_store_n(&next_select, found, __ATOMIC_RELAXED);
+   return found;
+}
+
+/* Only the main thread calls this, but its signal handler can interrupt this and call it too. */
 static void move_forward(int64_t ns)
 {
    int64_t moved = __atomic_add_fetch(&forward, ns, __ATOMIC_RELAXED);
+   int64_t not_set = 0;
    int saved_errno = errno;
    int fd;
 
    if (moved < limit)
       return;
 
-   ahead = moved - real_clock(CLOCK_MONOTONIC);
+   __atomic_compare_exchange_n(&finished, &not_set, real_clock(CLOCK_MONOTONIC), 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
    __atomic_store_n(&state, FINISHED, __ATOMIC_RELEASE);
 
    if (done_path && (fd = open(done_path, O_CREAT | O_WRONLY, 0644)) >= 0)
@@ -75,33 +119,38 @@ __attribute__((constructor)) static void fast_clock_init(void)
 {
    const char *seconds = getenv("FAST_CLOCK_SECONDS");
 
+   /* here because dlsym() is not safe in a signal handler, select() is */
+   find_select();
+
    if (!seconds || atoll(seconds) <= 0)
       return;
 
-   limit = atoll(seconds) * SECOND;
+   limit = duration(atoll(seconds), 0);
    done_path = getenv("FAST_CLOCK_DONE");
    start[0] = real_clock(CLOCK_REALTIME);
    start[1] = real_clock(CLOCK_MONOTONIC);
+   start[2] = real_clock(CLOCK_MONOTONIC_RAW);
+   start[3] = real_clock(CLOCK_BOOTTIME);
+   pthread_atfork(NULL, NULL, after_fork);
    __atomic_store_n(&state, FAST, __ATOMIC_RELEASE);
 }
 
 int clock_gettime(clockid_t id, struct timespec *ts)
 {
-   int is_monotonic = id == CLOCK_MONOTONIC || id == CLOCK_MONOTONIC_RAW || id == CLOCK_MONOTONIC_COARSE || id == CLOCK_BOOTTIME;
+   int index = clock_index(id);
    int64_t ns;
 
-   if (__atomic_load_n(&state, __ATOMIC_ACQUIRE) == REAL_SPEED || (!is_monotonic && id != CLOCK_REALTIME && id != CLOCK_REALTIME_COARSE))
+   if (__atomic_load_n(&state, __ATOMIC_ACQUIRE) == REAL_SPEED || index < 0)
       return syscall(SYS_clock_gettime, id, ts);
 
    /* loop that waits by reading the clock has to end */
    if (is_fast())
       move_forward(1000);
 
+   ns = start[index];
    if (__atomic_load_n(&state, __ATOMIC_ACQUIRE) == FINISHED)
-      ns = ahead + real_clock(CLOCK_MONOTONIC);
-   else
-      ns = __atomic_load_n(&forward, __ATOMIC_RELAXED);
-   ns += start[is_monotonic];
+      ns += real_clock(CLOCK_MONOTONIC) - finished;
+   ns += __atomic_load_n(&forward, __ATOMIC_RELAXED);
 
    ts->tv_sec = ns / SECOND;
    ts->tv_nsec = ns % SECOND;
@@ -135,7 +184,7 @@ int nanosleep(const struct timespec *wanted, struct timespec *left)
    if (!is_fast() || !wanted || wanted->tv_sec < 0 || wanted->tv_nsec < 0 || wanted->tv_nsec >= SECOND)
       return syscall(SYS_nanosleep, wanted, left);
 
-   move_forward(wanted->tv_sec * SECOND + wanted->tv_nsec);
+   move_forward(duration(wanted->tv_sec, wanted->tv_nsec));
    return 0;
 }
 
@@ -148,7 +197,7 @@ int usleep(useconds_t us)
 
 unsigned int sleep(unsigned int seconds)
 {
-   struct timespec ts = { seconds, 0 };
+   struct timespec ts = { seconds < INT32_MAX ? seconds : INT32_MAX, 0 };   /* time_t can be 32-bit */
 
    nanosleep(&ts, NULL);
    return 0;
@@ -156,18 +205,13 @@ unsigned int sleep(unsigned int seconds)
 
 int select(int count, fd_set *restrict readable, fd_set *restrict writable, fd_set *restrict failed, struct timeval *restrict timeout)
 {
-   typedef int (*select_t)(int, fd_set *, fd_set *, fd_set *, struct timeval *);
-   static select_t next_select;
    select_t real_select = __atomic_load_n(&next_select, __ATOMIC_RELAXED);
    struct timeval now = { 0, 0 };
    int ready;
 
    /* other libraries can call this before our constructor is run */
    if (!real_select)
-   {
-      real_select = (select_t)dlsym(RTLD_NEXT, "select");
-      __atomic_store_n(&next_select, real_select, __ATOMIC_RELAXED);
-   }
+      real_select = find_select();
 
    if (!timeout || timeout->tv_sec < 0 || timeout->tv_usec < 0 || !is_fast())
       return real_select(count, readable, writable, failed, timeout);
@@ -175,7 +219,7 @@ int select(int count, fd_set *restrict readable, fd_set *restrict writable, fd_s
    ready = real_select(count, readable, writable, failed, &now);
    if (ready == 0)
    {
-      move_forward(timeout->tv_sec * SECOND + timeout->tv_usec * 1000LL);
+      move_forward(duration(timeout->tv_sec, 0) + duration(timeout->tv_usec / 1000000, timeout->tv_usec % 1000000 * 1000));
       *timeout = now;
    }
    return ready;
