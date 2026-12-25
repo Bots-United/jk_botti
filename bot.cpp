@@ -562,7 +562,7 @@ char * GetSpecificTeam(char * teamstr, size_t slen, qboolean get_smallest, qbool
    int find_index = -1;
    int find_count = get_smallest ? 9999 : -1;
 
-   for(int i = 0; i < MAX_TEAMS; i++)
+   for(int i = 0; i < g_num_teams; i++)
    {
       if(*g_team_names[i] && !TeamInTeamBlockList(g_team_names[i]))
       {

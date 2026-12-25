@@ -3250,6 +3250,33 @@ static int test_GetSpecificTeam_with_players(void)
    return 0;
 }
 
+static int test_GetSpecificTeam_removed_team(void)
+{
+   TEST("GetSpecificTeam: team removed from the list is not selected");
+   setup_engine_funcs();
+   is_team_play = TRUE;
+   gpGlobals->maxClients = 2;
+   for (int i = 0; i < 2; i++)
+      mock_alloc_edict()->v.netname = (string_t)(long)"Player";
+   g_engfuncs.pfnGetInfoKeyBuffer = [](edict_t *e) -> char * {
+      static char teams[2][5] = { "red", "blue" };
+      return teams[e - &mock_edicts[1]];
+   };
+   g_engfuncs.pfnInfoKeyValue = [](char *infobuffer, char *) -> char * { return infobuffer; };
+
+   char teamstr[MAX_TEAMNAME_LENGTH];
+   g_team_limit = TRUE;
+   strcpy(g_team_list, "red;blue;green");
+   RecountTeams();
+   ASSERT_STR(GetSpecificTeam(teamstr, sizeof(teamstr), TRUE, FALSE, FALSE), "green");
+   strcpy(g_team_list, "red;blue");
+   RecountTeams();
+   ASSERT_INT(g_num_teams, 2);
+   ASSERT_TRUE(strcmp(GetSpecificTeam(teamstr, sizeof(teamstr), TRUE, FALSE, FALSE), "green") != 0);
+   PASS();
+   return 0;
+}
+
 static int test_GetSpecificTeam_only_count_bots(void)
 {
    TEST("GetSpecificTeam: only_count_bots counts bots, not humans");
@@ -6344,6 +6371,7 @@ int main(void)
    fail |= test_GetSpecificTeam_both_flags_null();
    fail |= test_GetSpecificTeam_neither_flag_null();
    fail |= test_GetSpecificTeam_with_players();
+   fail |= test_GetSpecificTeam_removed_team();
    fail |= test_GetSpecificTeam_only_count_bots();
 
    // BotInFieldOfView
