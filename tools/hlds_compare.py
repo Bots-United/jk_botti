@@ -490,6 +490,11 @@ def start_server(directory, args, map_name, port, log, fast_clock=None):
                             stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
 
+def has_exited(process):
+    """Process stays as a zombie, so its number is not reused before kill_server()."""
+    return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+
+
 def kill_server(process):
     """Binary can be a script that starts the server."""
     try:
@@ -514,7 +519,10 @@ def run_servers(jobs, run_time, max_running, start, is_done=lambda job: False):
 
             for slot, item in list(running.items()):
                 process, end, is_quitting, job = item
-                if process.poll() is not None:
+                if has_exited(process):
+                    # server can be left running by a script, and would keep the port
+                    kill_server(process)
+                    process.wait()
                     process.stdin.close()
                     del running[slot]
                 elif is_quitting and time.monotonic() > end + QUIT_TIME:

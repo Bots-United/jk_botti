@@ -168,7 +168,7 @@ class ReportTest(unittest.TestCase):
         self.assertIn('x: 1 of 2 servers, ', hlds_compare.format_report(['x'], ['a'], results))
 
 
-# Writes the log until asked to quit. Map 'crash' ends early, 'stuck' does not stop.
+# Writes the log until asked to quit. Map 'crash' ends early, 'stuck' does not stop, 'leak' leaves a child running.
 FAKE_HLDS = '''#!/bin/sh
 for map; do :; done
 echo "$PWD" >> valve/addons/jk_botti/directory
@@ -179,6 +179,7 @@ test -e valve/maps/$map.bsp || { echo "map change failed: '$map' not found on se
 cat valve/log_$(cat valve/addons/jk_botti/compare.so).txt
 test -z "$FAST_CLOCK_DONE" || echo "$LD_PRELOAD $FAST_CLOCK_SECONDS" > "$FAST_CLOCK_DONE"
 test $map = crash && kill -SEGV $$
+if test $map = leak; then sleep 100 & echo $! > ../../child; exit 0; fi
 if test $map = stuck; then sleep 100 & echo $! > ../../child; wait; fi
 read -r line
 echo "L 12/23/2026 - 17:01:00: Server shutdown"
@@ -193,7 +194,7 @@ class RunTest(unittest.TestCase):
         self.output = os.path.join(self.directory, 'output')
         for name in ('maps', 'logs', 'addons/metamod', 'addons/jk_botti/waypoints'):
             os.makedirs(os.path.join(self.hlds, 'valve', name))
-        for name in ('good', 'crash', 'stuck'):
+        for name in ('good', 'crash', 'stuck', 'leak'):
             self.write('valve/maps/%s.bsp' % name, '')
         self.write('valve/addons/jk_botti/jk_botti.cfg', 'own config')
         self.write('valve/addons/jk_botti/waypoints/good.wpt', 'installed')
@@ -272,6 +273,11 @@ class RunTest(unittest.TestCase):
         self.assertNotIn('old good server', output)
         self.assert_child_is_stopped()
         self.assertEqual(self.files(), before)
+
+    def test_child_of_ended_server_is_stopped(self):
+        status, _ = self.run_tool('--maps', 'leak', '--servers', '1', 'old=v1')
+        self.assertEqual(status, 1)
+        self.assert_child_is_stopped()
 
     def assert_child_is_stopped(self):
         with open(os.path.join(self.output, 'child')) as file:
