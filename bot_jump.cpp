@@ -863,6 +863,24 @@ static qboolean BotCanGaussJump(bot_t &pBot, float charge)
 }
 
 
+// Draw links that start from the waypoint.
+void JumpLinksShow(edict_t *pPlayer, int waypoint)
+{
+   static const int colors[JUMP_LINK_TYPES][3] = { { 0, 250, 0 }, { 0, 250, 250 }, { 250, 120, 0 } };
+
+   for (int type = 0; type < JUMP_LINK_TYPES; type++)
+   {
+      for (int i = 0; i < jump_tables[type].count; i++)
+      {
+         const jump_link_t &link = jump_tables[type].links[i];
+
+         if (link.src == waypoint)
+            UTIL_DrawBeam(pPlayer, link.v_launch, link.v_land, 10, 2, colors[type][0], colors[type][1], colors[type][2], 200, 10);
+      }
+   }
+}
+
+
 // Does bot use jumps on the way to current goal? Decided once for each goal.
 static void BotDecideJumpsForGoal(bot_t &pBot)
 {

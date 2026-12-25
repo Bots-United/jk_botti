@@ -77,6 +77,7 @@ same way as those of ladders.
 Bots take shortcuts by walking off ledges that have no waypoint path, when the
 fall does not hurt and there is a way back. These places are searched on each
 map start and are not saved. They depend on 'sv_gravity' and 'sv_maxspeed'.
+Client command 'pathwaypoint on' shows also these for the nearest waypoint.
 
 Statistics of how bots move around the map are written to server log when map
 ends or bot leaves, if trace logging is enabled with 'bot_trace' in config.

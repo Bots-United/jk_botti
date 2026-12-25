@@ -1440,6 +1440,32 @@ static int test_failing_link(void)
    return 0;
 }
 
+static int num_beams = 0;
+
+static void count_beams(int, int, const float *, edict_t *)
+{
+   num_beams++;
+}
+
+static int test_links_shown(void)
+{
+   TEST("JumpLinksShow: draws links of the waypoint");
+   setup_ledge(160);
+   waypoints[2].origin.x = 800;  // too far for other link
+   find_links();
+   g_engfuncs.pfnMessageBegin = count_beams;
+   num_beams = 0;
+   JumpLinksShow(NULL, 0);
+   ASSERT_INT(num_beams, 1);
+   JumpLinksShow(NULL, 1);  // gauss jump back up
+   ASSERT_INT(num_beams, 2);
+   JumpLinksShow(NULL, 2);
+   ASSERT_INT(num_beams, 2);
+   PASS();
+
+   return 0;
+}
+
 static int test_route_goes_to_link(void)
 {
    TEST("BotJumpSelectRoute: walks to link source first");
@@ -2611,6 +2637,7 @@ int main(void)
    fail |= test_drop_lands();
    fail |= test_drop_interrupted();
    fail |= test_failing_link();
+   fail |= test_links_shown();
    fail |= test_launch_place_is_forgotten();
    fail |= test_route_mine_at_launch();
    fail |= test_jump_waypoint_changed();
