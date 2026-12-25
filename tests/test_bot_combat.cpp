@@ -2759,6 +2759,7 @@ static int test_bot_detonate_satchel(void)
    setup_skill_settings();
    pBotEdict = mock_alloc_edict();
    setup_bot_for_test(testbot, pBotEdict);
+   pBotEdict->v.weapons = 1u << VALVE_WEAPON_SATCHEL;
    mock_trace_line_fn = trace_nohit;
 
    // Create satchel owned by bot with enemy nearby
@@ -2784,6 +2785,7 @@ static int test_bot_detonate_satchel(void)
    setup_skill_settings();
    pBotEdict = mock_alloc_edict();
    setup_bot_for_test(testbot, pBotEdict);
+   pBotEdict->v.weapons = 1u << VALVE_WEAPON_SATCHEL;
    mock_trace_line_fn = trace_nohit;
 
    pSatchel = mock_alloc_edict();
@@ -4462,6 +4464,7 @@ static int test_bot_detonate_satchel_switch(void)
    edict_t *pBotEdict = mock_alloc_edict();
    bot_t testbot;
    setup_bot_for_test(testbot, pBotEdict);
+   pBotEdict->v.weapons = 1u << VALVE_WEAPON_SATCHEL;
 
    mock_trace_line_fn = trace_nohit;
 
@@ -6056,6 +6059,59 @@ static int test_satchel_throw(void)
    return 0;
 }
 
+static int test_satchel_detonate_in_hand(void)
+{
+   printf("BotDetonateSatchel with satchel already in hand:\n");
+
+   bot_t testbot;
+   satchel_game_t game;
+   const float delays[] = { 0.0f, 0.3f, 1.0f };
+
+   TEST("attack is held until weapon is ready");
+   for (int i = 0; i < 3; i++)
+   {
+      setup_satchel_game(game, testbot, 0.5f);
+      game.active = VALVE_WEAPON_SATCHEL;
+      game.charge_ready = 1;
+      game.next_attack = delays[i];
+      testbot.current_weapon.iId = VALVE_WEAPON_SATCHEL;
+
+      edict_t *pSatchel = mock_alloc_edict();
+      mock_set_classname(pSatchel, "monster_satchel");
+      pSatchel->v.owner = testbot.pEdict;
+      pSatchel->v.origin = Vector(300, 0, 0);
+      testbot.f_satchel_detonate_time = gpGlobals->time + 30.0f;
+
+      run_satchel_game(game, testbot, delays[i] + 0.1f, FALSE);
+      ASSERT_INT(game.detonations, 1);
+      ASSERT_INT(testbot.b_satchel_detonating, FALSE);
+      ASSERT_FLOAT_NEAR(testbot.f_satchel_detonate_time, 0.0f, 0.001f);
+   }
+   PASS();
+
+   TEST("bot was too close for a moment after weapon switch");
+   setup_satchel_game(game, testbot, 1.0f);
+   run_satchel_game(game, testbot, 1.1f, TRUE);
+   ASSERT_INT(game.throws, 1);
+   ASSERT_INT(game.active, VALVE_WEAPON_MP5);
+   run_satchel_game(game, testbot, 2.1f, FALSE);
+   ASSERT_INT(game.active, VALVE_WEAPON_SATCHEL);
+   ASSERT_INT(testbot.b_satchel_detonating, TRUE);
+
+   testbot.pEdict->v.origin = Vector(150, 0, 0);
+   run_satchel_game(game, testbot, 0.1f, FALSE);
+   ASSERT_INT(testbot.b_satchel_detonating, FALSE);
+   ASSERT_INT(game.detonations, 0);
+
+   testbot.pEdict->v.origin = Vector(0, 0, 0);
+   run_satchel_game(game, testbot, 1.0f, FALSE);
+   ASSERT_INT(game.detonations, 1);
+   ASSERT_INT(testbot.b_satchel_detonating, FALSE);
+   PASS();
+
+   return 0;
+}
+
 static edict_t *setup_satchel_bot(bot_t &pBot, float satchel_distance)
 {
    mock_reset();
@@ -6461,6 +6517,7 @@ int main(void)
    rc |= test_fallback_weapon_choice();
    printf("\n");
    rc |= test_satchel_throw();
+   rc |= test_satchel_detonate_in_hand();
    printf("\n");
    rc |= test_satchel_timeout();
    printf("\n");
