@@ -237,6 +237,24 @@ static int test_check(void)
    ASSERT_INT(bot.curr_waypoint_index, -1);
    PASS();
 
+   TEST("waypoint without path is skipped");
+   setup_bot();
+   path_to[0] = -1;
+   add_waypoint(Vector(140, 0, 36), W_FL_TELEPORT, -1);
+   add_waypoint(Vector(120, 0, 36), W_FL_TELEPORT, 1);
+   for (int i = 0; i < 2; i++)
+   {
+      // going to the first one, or to somewhere else
+      bot.b_last_origin_known = FALSE;
+      bot.pEdict->v.origin = Vector(90, 0, 36);
+      BotCheckTeleport(bot);
+      bot.curr_waypoint_index = i ? 2 : 0;
+      bot.pEdict->v.origin = Vector(1000, 0, 37);
+      BotCheckTeleport(bot);
+      ASSERT_INT(bot.curr_waypoint_index, 1);
+   }
+   PASS();
+
    TEST("deleted waypoint is not used");
    setup_bot();
    waypoints[0].flags |= W_FL_DELETED;
