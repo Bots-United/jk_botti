@@ -1325,16 +1325,7 @@ void GetGameDir (char *game_dir)
 
 Vector VecBModelOrigin(edict_t *pEdict)
 {
-   Vector v_origin = pEdict->v.absmin + (pEdict->v.size * 0.5);
-
-   if (likely(pEdict->v.solid == SOLID_BSP)) {
-      if (unlikely((v_origin.x > pEdict->v.maxs.x || v_origin.x < pEdict->v.mins.x) ||
-                   (v_origin.y > pEdict->v.maxs.y || v_origin.y < pEdict->v.mins.y) ||
-                   (v_origin.z > pEdict->v.maxs.z || v_origin.z < pEdict->v.mins.z)))
-         v_origin = (pEdict->v.maxs + pEdict->v.mins) / 2;
-   }
-
-   return v_origin;
+   return pEdict->v.absmin + (pEdict->v.size * 0.5);
 }
 
 qboolean IsAlive(const edict_t *pEdict)
@@ -1348,5 +1339,5 @@ qboolean FInViewCone(const Vector & Origin, edict_t *pEdict)
 {
    const float fov_angle = 80;
 
-   return(DotProduct((Origin - pEdict->v.origin).Normalize(), UTIL_AnglesToForward(pEdict->v.v_angle)) > fcos(deg2rad(fov_angle)));
+   return(DotProduct((Origin - GetGunPosition(pEdict)).Normalize(), UTIL_AnglesToForward(pEdict->v.v_angle)) > fcos(deg2rad(fov_angle)));
 }

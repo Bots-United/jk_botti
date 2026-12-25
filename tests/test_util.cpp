@@ -797,16 +797,25 @@ static int test_vec_bmodel_origin(void)
    ASSERT_VEC(result, 50, 50, 50);
    PASS();
 
-   // BSP out-of-bounds: entity moved far, fallback to (maxs+mins)/2
-   TEST("BSP out-of-bounds: fallback to (maxs+mins)/2");
-   ent.v.solid = SOLID_BSP;
-   ent.v.absmin = Vector(500, 500, 500);
-   ent.v.size = Vector(100, 100, 100);
-   ent.v.mins = Vector(0, 0, 0);
-   ent.v.maxs = Vector(100, 100, 100);
+   // mins/maxs are world coordinates when there is no origin brush
+   TEST("BSP moved door: center follows origin");
+   ent.v.origin = Vector(0, 0, 120);
+   ent.v.mins = Vector(500, 500, 0);
+   ent.v.maxs = Vector(600, 510, 100);
+   ent.v.size = ent.v.maxs - ent.v.mins;
+   ent.v.absmin = ent.v.origin + ent.v.mins;
    result = VecBModelOrigin(&ent);
-   // absmin+size*0.5 = (550,550,550), out of [0..100], fallback
-   ASSERT_VEC(result, 50, 50, 50);
+   ASSERT_VEC(result, 550, 505, 170);
+   PASS();
+
+   TEST("BSP with origin brush: center is around origin");
+   ent.v.origin = Vector(-2016, 2040, -344);
+   ent.v.mins = Vector(-32, -32, -8);
+   ent.v.maxs = Vector(32, 32, 8);
+   ent.v.size = ent.v.maxs - ent.v.mins;
+   ent.v.absmin = ent.v.origin + ent.v.mins;
+   result = VecBModelOrigin(&ent);
+   ASSERT_VEC(result, -2016, 2040, -344);
    PASS();
 
    return 0;
@@ -840,6 +849,16 @@ static int test_fin_view_cone(void)
 
    TEST("behind -> outside cone");
    ASSERT_TRUE(FInViewCone(Vector(-100, 0, 0), &ent) == FALSE);
+   PASS();
+
+   ent.v.view_ofs = Vector(0, 0, 28);
+
+   TEST("close at eye level -> inside cone");
+   ASSERT_TRUE(FInViewCone(Vector(3, 0, 28), &ent) == TRUE);
+   PASS();
+
+   TEST("close at body level, below eyes -> outside cone");
+   ASSERT_TRUE(FInViewCone(Vector(3, 0, 0), &ent) == FALSE);
    PASS();
 
    return 0;
