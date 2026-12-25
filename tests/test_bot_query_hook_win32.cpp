@@ -38,6 +38,12 @@ static void *mock_ws2_sendto = mock_ws2_target;
 static void *mock_wsock_sendto = mock_ws2_target;
 
 static BOOL mock_virtualprotect_result = 1;
+static int mock_virtualprotect_calls = 0;
+static int mock_virtualprotect_fail_call = 0;  // 1-based call that fails, 0 = none
+static size_t mock_virtualprotect_min_size = 0;
+// Current protection of the ws2_32 and wsock32 targets
+static DWORD mock_protect[2] = { PAGE_EXECUTE_READ, PAGE_EXECUTE_READ };
+static DWORD mock_protect_writable[2] = { 0, 0 };  // last non-original value set
 static int mock_wsasendto_result = 0;
 static DWORD mock_wsasendto_sent = 0;
 static int mock_wsa_last_error = 0;
@@ -76,9 +82,18 @@ FARPROC GetProcAddress(HMODULE module, const char *name)
 
 BOOL VirtualProtect(void *addr, size_t size, DWORD newprotect, DWORD *oldprotect)
 {
-   (void)addr; (void)size; (void)newprotect;
-   if (oldprotect) *oldprotect = 0;
-   return mock_virtualprotect_result;
+   mock_virtualprotect_calls++;
+   if (!mock_virtualprotect_result || mock_virtualprotect_calls == mock_virtualprotect_fail_call)
+      return 0;
+
+   int i = (addr == (void *)mock_wsock_target) ? 1 : 0;
+   if (oldprotect) *oldprotect = mock_protect[i];
+   mock_protect[i] = newprotect;
+   if (newprotect != PAGE_EXECUTE_READ)
+      mock_protect_writable[i] = newprotect;
+   if (size < mock_virtualprotect_min_size)
+      mock_virtualprotect_min_size = size;
+   return 1;
 }
 
 DWORD GetLastError(void) { return mock_last_error_val; }
@@ -134,6 +149,14 @@ static void reset_hook_state(void)
    mock_ws2_sendto = mock_ws2_target;
    mock_wsock_sendto = mock_ws2_target;
    mock_virtualprotect_result = 1;
+   mock_virtualprotect_calls = 0;
+   mock_virtualprotect_fail_call = 0;
+   mock_virtualprotect_min_size = 4096;
+   for (int i = 0; i < 2; i++)
+   {
+      mock_protect[i] = PAGE_EXECUTE_READ;
+      mock_protect_writable[i] = 0;
+   }
    mock_wsasendto_result = 0;
    mock_wsasendto_sent = 0;
    mock_wsa_last_error = 0;
@@ -297,6 +320,81 @@ static int test_hook_virtualprotect_fails(void)
    return 0;
 }
 
+static int test_hook_page_protection(void)
+{
+   TEST("hook/unhook: page stays executable, protection restored");
+   reset_hook_state();
+   mock_wsock_sendto = mock_wsock_target;
+
+   ASSERT_TRUE(hook_sendto_function() == true);
+   for (int i = 0; i < 2; i++)
+   {
+      ASSERT_INT((int)mock_protect_writable[i], PAGE_EXECUTE_READWRITE);
+      ASSERT_INT((int)mock_protect[i], PAGE_EXECUTE_READ);
+      mock_protect_writable[i] = 0;
+   }
+
+   ASSERT_TRUE(unhook_sendto_function() == true);
+   for (int i = 0; i < 2; i++)
+   {
+      ASSERT_INT((int)mock_protect_writable[i], PAGE_EXECUTE_READWRITE);
+      ASSERT_INT((int)mock_protect[i], PAGE_EXECUTE_READ);
+   }
+
+   PASS();
+   return 0;
+}
+
+static int test_hook_protects_whole_window(void)
+{
+   TEST("hook: VirtualProtect covers all 8 patched bytes");
+   reset_hook_state();
+
+   ASSERT_TRUE(hook_sendto_function() == true);
+   ASSERT_INT((int)mock_virtualprotect_min_size, 8);
+
+   PASS();
+   return 0;
+}
+
+static int test_hook_second_virtualprotect_fails(void)
+{
+   TEST("hook: 2nd VirtualProtect fails -> 1st page restored");
+   reset_hook_state();
+   mock_wsock_sendto = mock_wsock_target;
+   mock_virtualprotect_fail_call = 2;
+
+   ASSERT_TRUE(hook_sendto_function() == false);
+   ASSERT_TRUE(is_sendto_hook_setup == false);
+   ASSERT_INT((int)mock_protect[0], PAGE_EXECUTE_READ);
+   ASSERT_INT((int)mock_protect[1], PAGE_EXECUTE_READ);
+   ASSERT_INT(mock_ws2_target[0], 0xCC);
+   ASSERT_INT(mock_wsock_target[0], 0xCC);
+
+   PASS();
+   return 0;
+}
+
+static int test_unhook_virtualprotect_fails(void)
+{
+   TEST("unhook VirtualProtect fails -> false, still hooked");
+   reset_hook_state();
+
+   ASSERT_TRUE(hook_sendto_function() == true);
+   mock_virtualprotect_result = 0;
+   ASSERT_TRUE(unhook_sendto_function() == false);
+   ASSERT_TRUE(is_sendto_hook_setup == true);
+   ASSERT_INT(mock_ws2_target[0], 0xe9);
+
+   // A later attempt succeeds
+   mock_virtualprotect_result = 1;
+   ASSERT_TRUE(unhook_sendto_function() == true);
+   ASSERT_INT(mock_ws2_target[0], 0xCC);
+
+   PASS();
+   return 0;
+}
+
 static int test_unhook_restores_bytes(void)
 {
    TEST("unhook restores original bytes");
@@ -368,6 +466,10 @@ int main(void)
    fail |= test_hook_getprocaddress_null();
    fail |= test_hook_already_setup();
    fail |= test_hook_virtualprotect_fails();
+   fail |= test_hook_page_protection();
+   fail |= test_hook_protects_whole_window();
+   fail |= test_hook_second_virtualprotect_fails();
+   fail |= test_unhook_virtualprotect_fails();
    fail |= test_unhook_restores_bytes();
    fail |= test_call_original_sendto_success();
    fail |= test_call_original_sendto_failure();
