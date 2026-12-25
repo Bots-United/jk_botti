@@ -6115,11 +6115,13 @@ static int test_teleport_autosave(void)
    enter_temp_dir();
 
    // lifts are added before repairs, player can add waypoints after them
-   for (int i = 0; i < 3; i++)
+   for (int i = 0; i < 4; i++)
    {
-      const qboolean has_lift = i == 1, is_edited = i == 2;
+      const qboolean has_lift = i & 1, is_edited = i & 2;
+      static const char *const names[] = { "teleports are not saved", "lifts are saved without teleports",
+         "waypoints made after repairs are saved", "waypoints made after lifts and repairs are saved" };
 
-      TEST(has_lift ? "lifts are saved without teleports" : is_edited ? "waypoints made after repairs are saved" : "teleports are not saved");
+      TEST(names[i]);
       setup_teleport_room();
       gpGlobals->mapname = (string_t)(long)"testmap";
       unlink("valve/addons/jk_botti/waypoints/testmap.wpt");
@@ -6147,7 +6149,7 @@ static int test_teleport_autosave(void)
 
       WaypointAutoSave();
       ASSERT_INT(WaypointLoad(NULL), has_lift || is_edited);
-      if (has_lift)
+      if (has_lift && !is_edited)
       {
          ASSERT_INT(num_waypoints, 4);
          ASSERT_INT(count_teleport_waypoints(), 0);
@@ -6553,6 +6555,13 @@ static int test_WaypointFallHurts(void)
    setup_ledge(0, 255);
    waypoints[1].origin.x = 242;
    ASSERT_INT(WaypointFallHurts(waypoints[0].origin, waypoints[1].origin, 0, 800), FALSE);
+   PASS();
+
+   TEST("bot walks down thin stairs above the straight line");
+   setup_ledge(0);
+   for (int i = 0; i < 4; i++)
+      add_box(i ? i * 48 - 48 : -400, -200, 237 - i * 15, i * 48, 200, 245 - i * 15);
+   ASSERT_INT(WaypointFallHurts(Vector(-10, 0, 281), Vector(170, 0, 36), 0, 800), FALSE);
    PASS();
 
    TEST("wide gap at the end of a path longer than 400 units");
