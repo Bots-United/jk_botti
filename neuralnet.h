@@ -58,6 +58,7 @@ private:
    double *m_run_tmp1;
    double *m_run_tmp2;
 
+   bool init(void);
    double *run_internal(const double orig_inputs[], double *ptr1, double *ptr2) const;
 
    // prevent copying (pointers to internal buffers)

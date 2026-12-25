@@ -8,17 +8,28 @@
 
 #include "test_common.h"
 
-#include "neuralnet.h"
-#include "geneticalg.h"
+#include "new_baseclass.h"
 
-extern void fast_random_seed(unsigned int seed);
-extern float RANDOM_FLOAT2(float flLow, float flHigh);
+// calloc of the tested code: fails on request, and on sizes above 64 MB
+static int calloc_fail_at = 0;
 
-// return random value in range 0 <= n <= 1
-static double get_random(void)
+static void *test_calloc(size_t count, size_t size)
 {
-   return RANDOM_FLOAT2(0.0, 1.0);
+   if (calloc_fail_at > 0 && --calloc_fail_at == 0)
+      return NULL;
+   if (size > 0 && count > (64u << 20) / size)
+      return NULL;
+   return calloc(count, size);
 }
+
+// Make private members accessible for testing
+#define private public
+#define protected public
+#define calloc test_calloc
+#include "../neuralnet.cpp"
+#undef calloc
+#undef private
+#undef protected
 
 // ============================================================
 // Unit tests
@@ -76,6 +87,81 @@ static int test_neuron_overflow(void)
 
    TEST("calc_needed_weights returns -1 on negative input");
    ASSERT_INT(CNeuron::calc_needed_weights(-1), -1);
+   PASS();
+
+   return 0;
+}
+
+static int assert_unusable(const CNeuralNet &nnet)
+{
+   double input[1] = {0.5};
+   double output[1] = {0.0};
+   double weights[1] = {7.0};
+
+   ASSERT_INT(nnet.m_num_layers, 0);
+   ASSERT_INT(nnet.get_num_weights(), 0);
+   ASSERT_PTR_NULL(nnet.run(input, output));
+   nnet.get_weights(weights);
+   ASSERT_TRUE(weights[0] == 7.0);
+   nnet.print();
+
+   return 0;
+}
+
+static int test_failed_construction(void)
+{
+   printf("failed construction:\n");
+
+   TEST("failure of any allocation leaves empty network");
+   for (int i = 1; i <= 5; i++) {
+      calloc_fail_at = i;
+      CNeuralNet nnet(1, 1, 1, 4);
+      ASSERT_INT(calloc_fail_at, 0);
+      if (assert_unusable(nnet))
+         return 1;
+   }
+   PASS();
+
+   TEST("weight array size over 32-bit size_t is not wrapped");
+   {
+      CNeuralNet nnet(1, 1 << 28, 0, 0);
+      if (assert_unusable(nnet))
+         return 1;
+   }
+   PASS();
+
+   TEST("weight count over INT_MAX leaves empty network");
+   {
+      CNeuralNet nnet(1, 1, 3, 40000);
+      if (assert_unusable(nnet))
+         return 1;
+   }
+   PASS();
+
+   TEST("invalid number of hidden layers leaves empty network");
+   {
+      CNeuralNet negative(1, 1, -5, 4);
+      if (assert_unusable(negative))
+         return 1;
+      CNeuralNet too_many(1, 1, INT_MAX, 4);
+      if (assert_unusable(too_many))
+         return 1;
+   }
+   PASS();
+
+   return 0;
+}
+
+static int test_wide_hidden_layer(void)
+{
+   printf("wide hidden layer:\n");
+
+   TEST("one hidden layer of 50000 neurons");
+   CNeuralNet nnet(1, 1, 1, 50000);
+   ASSERT_INT(nnet.get_num_weights(), 50000 * 2 + 50001);
+   double input[1] = {0.5};
+   double output[1] = {0.0};
+   ASSERT_PTR_NOT_NULL(nnet.run(input, output));
    PASS();
 
    return 0;
@@ -285,6 +371,10 @@ int main(void)
    rc |= test_neuralnet_construction();
    printf("\n");
    rc |= test_neuron_overflow();
+   printf("\n");
+   rc |= test_failed_construction();
+   printf("\n");
+   rc |= test_wide_hidden_layer();
    printf("\n");
    rc |= test_single_layer_network();
    printf("\n");

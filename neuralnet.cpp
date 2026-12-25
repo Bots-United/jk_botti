@@ -73,7 +73,7 @@ CNeuralNet::CNeuralNet(int num_inputs, int num_outputs, int num_hidden, int num_
    m_widest_weight_array(0),
    m_widest_layer(0),
    m_bias(-1.0),
-   m_num_layers(num_hidden + 1), // hidden + output
+   m_num_layers(0),
    m_layers(NULL),
    m_num_weights(0),
    m_weights(NULL),
@@ -81,52 +81,65 @@ CNeuralNet::CNeuralNet(int num_inputs, int num_outputs, int num_hidden, int num_
    m_run_tmp1(NULL),
    m_run_tmp2(NULL)
 {
+   // zero counts make the other methods skip the missing buffers
+   if (!init()) {
+      m_num_layers = 0;
+      m_num_weights = 0;
+   }
+}
+
+// returns false on invalid size or failed allocation
+bool CNeuralNet::init(void)
+{
    int i, j, weight_pos, neuron_pos, total_neurons;
 
-   if (m_num_layers == 0)
-      return;
+   if (m_num_hidden < 0 || m_num_hidden >= INT_MAX)
+      return false;
+   m_num_layers = m_num_hidden + 1; // hidden + output
 
    // calculated number of needed weights in neural network
    if (m_num_layers == 1) {
       m_num_weights = CNeuronLayer::calc_needed_weights(m_num_outputs, m_num_inputs);
    } else {
       int w1 = CNeuronLayer::calc_needed_weights(m_num_neurons_per_hidden, m_num_inputs);
-      int w2 = CNeuronLayer::calc_needed_weights(m_num_neurons_per_hidden, m_num_neurons_per_hidden);
-      int w3 = CNeuronLayer::calc_needed_weights(m_num_outputs, m_num_neurons_per_hidden);
       int inner_layers = m_num_layers - 2;
+      int w2 = inner_layers > 0 ? CNeuronLayer::calc_needed_weights(m_num_neurons_per_hidden, m_num_neurons_per_hidden) : 0;
+      int w3 = CNeuronLayer::calc_needed_weights(m_num_outputs, m_num_neurons_per_hidden);
       int w2_total;
 
       if (w1 < 0 || w2 < 0 || w3 < 0)
-         return;
+         return false;
       if (inner_layers > 0 && w2 > INT_MAX / inner_layers)
-         return;
+         return false;
       w2_total = w2 * inner_layers;
       if (w1 > INT_MAX - w2_total || w1 + w2_total > INT_MAX - w3)
-         return;
+         return false;
       m_num_weights = w1 + w2_total + w3;
    }
    if (m_num_weights < 0)
-      return;
+      return false;
 
    // create network wide weight array
-   m_weights = (double *)calloc(1, sizeof(double) * m_num_weights);
+   m_weights = (double *)calloc(m_num_weights, sizeof(double));
    if (!m_weights)
-      return;
+      return false;
    reset_weights_random();
 
    // create network wide neuron array (check for overflow)
    if (m_num_hidden > 0 && m_num_neurons_per_hidden > INT_MAX / m_num_hidden)
-      return;
+      return false;
    total_neurons = m_num_neurons_per_hidden * m_num_hidden;
    if (m_num_outputs > INT_MAX - total_neurons)
-      return;
+      return false;
    total_neurons += m_num_outputs;
-   m_neurons = (CNeuron *)calloc(1, sizeof(CNeuron) * total_neurons);
+   m_neurons = (CNeuron *)calloc(total_neurons, sizeof(CNeuron));
    if (!m_neurons)
-      return;
+      return false;
 
    // create neuron layers
-   m_layers = new CNeuronLayer[m_num_layers];
+   m_layers = (CNeuronLayer *)calloc(m_num_layers, sizeof(CNeuronLayer));
+   if (!m_layers)
+      return false;
 
    if (m_num_layers == 1) {
       // create output layer
@@ -162,6 +175,8 @@ CNeuralNet::CNeuralNet(int num_inputs, int num_outputs, int num_hidden, int num_
    // allocate temporary buffers for run()
    m_run_tmp1 = (double *)calloc(m_widest_layer, sizeof(double));
    m_run_tmp2 = (double *)calloc(m_widest_layer, sizeof(double));
+
+   return m_run_tmp1 && m_run_tmp2;
 }
 
 // destructor, release memory
@@ -173,7 +188,7 @@ CNeuralNet::~CNeuralNet(void)
    }
 
    if (m_layers) {
-      delete[] m_layers;
+      free(m_layers);
       m_layers = NULL;
    }
 

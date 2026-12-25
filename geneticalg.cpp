@@ -41,9 +41,9 @@ void CGenome::copy_from(const CGenome &from)
 
 /*************************************************************** CPopulation */
 CPopulation::CPopulation(int population_size, int genome_length):
-      m_pop_size(population_size),
+      m_pop_size(0),
       m_individuals(NULL),
-      m_genome_length(genome_length),
+      m_genome_length(0),
       m_pool_size(0),
       m_genepool(NULL)
 {
@@ -54,12 +54,16 @@ CPopulation::CPopulation(int population_size, int genome_length):
        population_size > INT_MAX / genome_length)
       return;
 
-   m_pool_size = population_size * genome_length;
-
-   m_individuals = new CGenome[m_pop_size];
-   m_genepool = (double *)calloc(1, sizeof(double) * m_pool_size);
-   if (!m_genepool)
+   m_individuals = (CGenome *)calloc(population_size, sizeof(CGenome));
+   m_genepool = (double *)calloc(population_size * genome_length, sizeof(double));
+   if (!m_individuals || !m_genepool) {
+      free_mem();
       return;
+   }
+
+   m_pop_size = population_size;
+   m_genome_length = genome_length;
+   m_pool_size = population_size * genome_length;
 
    for (i = 0; i < m_pop_size; i++)
       m_individuals[i] = CGenome(&m_genepool[i * m_genome_length], m_genome_length, 0.0);
@@ -71,7 +75,7 @@ CPopulation::CPopulation(int population_size, int genome_length):
 void CPopulation::free_mem(void)
 {
    if (m_individuals) {
-      delete[] m_individuals;
+      free(m_individuals);
       m_individuals = NULL;
    }
 
@@ -79,6 +83,10 @@ void CPopulation::free_mem(void)
       free(m_genepool);
       m_genepool = NULL;
    }
+
+   m_pop_size = 0;
+   m_genome_length = 0;
+   m_pool_size = 0;
 }
 
 void CPopulation::swap(CPopulation &other)
@@ -124,7 +132,7 @@ CGenome *CPopulation::get_fittest_individual(void)
    highest_idx = 0;
 
    for (i = 1; i < m_pop_size; i++) {
-      if (highest < m_individuals[i].m_fitness) {
+      if (isnan(highest) || highest < m_individuals[i].m_fitness) {
          highest = m_individuals[i].m_fitness;
          highest_idx = i;
       }
@@ -205,7 +213,7 @@ void CGeneticAlgorithm::crossover(CGenome &parent1, CGenome &parent2, CGenome &c
 
 void CGeneticAlgorithm::mutate(CGenome &individual)
 {
-   int num_genes = m_population->get_genome_length();
+   int num_genes = individual.length();
    int i;
 
    // traverse the chromosome and mutate each weight dependent on the mutation rate
@@ -295,6 +303,7 @@ int CGeneticAlgorithm::add_random_genome(CPopulation &population, int pop_pos)
       for (j = 0; j < target->length(); j++)
           target->m_genes[j] = get_random_weight();
 
+      target->m_fitness = 0.0;
       count++;
    }
 
@@ -352,6 +361,27 @@ static int fitness_sort(const void *va, const void *vb)
    return (a->m_fitness > b->m_fitness) - (a->m_fitness < b->m_fitness);
 }
 
+// NaN has no sort order and would spoil the fitness sums, use the lowest real fitness instead
+static void replace_nan_fitness(CPopulation &population)
+{
+   int i;
+   double lowest = 0.0;
+   bool found = false;
+
+   for (i = 0; i < population.get_size(); i++) {
+      double fitness = population.get_fitness_of(i);
+
+      if (!isnan(fitness) && (!found || fitness < lowest)) {
+         lowest = fitness;
+         found = true;
+      }
+   }
+
+   for (i = 0; i < population.get_size(); i++)
+      if (isnan(population.get_fitness_of(i)))
+         population.get_individual(i)->m_fitness = lowest;
+}
+
 CPopulation *CGeneticAlgorithm::epoch(CPopulation &old_pop, CPopulation &new_pop)
 {
    int i, new_pos = 0;
@@ -368,6 +398,16 @@ CPopulation *CGeneticAlgorithm::epoch(CPopulation &old_pop, CPopulation &new_pop
       return NULL;
    }
 
+   if (old_pop.get_size() <= 0) {
+      printf("CGeneticAlgorithm::epoch(): ERROR, empty populations\n");
+      return NULL;
+   }
+
+   if (&old_pop == &new_pop) {
+      printf("CGeneticAlgorithm::epoch(): ERROR, same population given as old and new\n");
+      return NULL;
+   }
+
    m_generation++;
 
    // assign the given population to the classes population
@@ -375,6 +415,8 @@ CPopulation *CGeneticAlgorithm::epoch(CPopulation &old_pop, CPopulation &new_pop
 
    // reset the appropriate variables
    reset_fitness_values();
+
+   replace_nan_fitness(*m_population);
 
    // sort the population (for scaling and elitism)
    qsort(m_population->get_individual(0), m_population->get_size(), sizeof(CGenome), fitness_sort);
