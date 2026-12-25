@@ -23,7 +23,6 @@
 #define PAGE_SHIFT      12
 #define PAGE_SIZE       (1UL << PAGE_SHIFT)
 #define PAGE_MASK       (~(PAGE_SIZE-1))
-#define PAGE_ALIGN(addr) (((addr)+PAGE_SIZE-1)&PAGE_MASK)
 
 //
 // Linux work, based on my "Linux code for dynamic linkents" from metamod-p
@@ -146,8 +145,17 @@ bool hook_sendto_function(void)
 
    //metamod-p p31 parses elf structures, we find function easier&better way:
    void * sym_ptr = (void*)&sendto;
-   while(*(unsigned short*)sym_ptr == 0x25ff) {
-      sym_ptr = **(void***)((char *)sym_ptr + 2);
+   while(true) {
+      // PLT entries start with endbr32 too under CET/IBT.
+      char * insn = (char *)sym_ptr;
+      if(has_endbr32(insn))
+         insn += ENDBR32_SIZE;
+      // jmp *got, operand is not aligned
+      if(memcmp(insn, "\xff\x25", 2) != 0)
+         break;
+      void ** got;
+      memcpy(&got, insn + 2, sizeof(got));
+      sym_ptr = *got;
    }
 
    // Patch past the endbr32 landing pad (if present) so the PLT's indirect
@@ -165,10 +173,10 @@ bool hook_sendto_function(void)
 
    //Check if bytes overlap page border. The atomic publish writes an 8-byte
    //window, so make the whole window writable (not just BYTES_SIZE).
-   unsigned long start_of_page = PAGE_ALIGN((long)sendto_original) - PAGE_SIZE;
+   unsigned long start_of_page = (unsigned long)sendto_original & PAGE_MASK;
    unsigned long size_of_pages = 0;
 
-   if((unsigned long)sendto_original + sizeof(unsigned long long) > PAGE_ALIGN((unsigned long)sendto_original))
+   if((unsigned long)sendto_original + sizeof(unsigned long long) > start_of_page + PAGE_SIZE)
    {
       //bytes are located on two pages
       size_of_pages = PAGE_SIZE*2;
