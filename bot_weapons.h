@@ -51,6 +51,8 @@
 #define W_IFL_AMMO_762        (1<<29)
 #define W_IFL_AMMO_SPORE      (1<<30)
 
+#define W_IFL_SATCHEL         ((int)(1u<<31))
+
 // weapon types
 #define WEAPON_FIRE         (1<<0)
 #define WEAPON_MELEE        (1<<1)
@@ -230,5 +232,5 @@ qboolean IsValidToFireAtTheMoment(bot_t &pBot, const bot_weapon_select_t &select
 qboolean BotWeaponCanAttack(bot_t &pBot, const qboolean GoodWeaponsOnly);
 qboolean BotIsWeakWeapon(int iId);
 qboolean BotHasOnlyWeakWeapons(bot_t &pBot);
-qboolean BotGetGoodWeaponCount(bot_t &pBot, const int stop_count);
+int BotGetGoodWeaponCount(bot_t &pBot, const int stop_count);
 #endif // BOT_WEAPONS_H

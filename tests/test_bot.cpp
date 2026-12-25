@@ -3540,6 +3540,36 @@ static int test_BotFindItem_nodraw_weapon(void)
    return 0;
 }
 
+static int test_BotFindItem_satchel(void)
+{
+   TEST("BotFindItem: handgrenades do not stop taking satchels");
+   setup_engine_funcs();
+   InitWeaponSelect(SUBMOD_HLDM);
+
+   edict_t *e = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, e);
+
+   edict_t *item = mock_alloc_edict();
+   mock_set_classname(item, "weapon_satchel");
+   item->v.origin = Vector(100, 0, 0);
+
+   bot.f_find_item = 0;
+   bot.pBotPickupItem = NULL;
+   e->v.weapons = 1u << VALVE_WEAPON_HANDGRENADE;
+   BotFindItem(bot);
+   ASSERT_PTR_EQ(bot.pBotPickupItem, item);
+
+   bot.f_find_item = 0;
+   bot.pBotPickupItem = NULL;
+   e->v.weapons = 1u << VALVE_WEAPON_SATCHEL;
+   BotFindItem(bot);
+   ASSERT_PTR_NULL(bot.pBotPickupItem);
+
+   PASS();
+   return 0;
+}
+
 static int test_BotFindItem_func_recharge(void)
 {
    TEST("BotFindItem: func_recharge -> sets HEV station");
@@ -6527,6 +6557,7 @@ int main(void)
    fail |= test_BotFindItem_forget_old();
    fail |= test_BotFindItem_healthcharger();
    fail |= test_BotFindItem_nodraw_weapon();
+   fail |= test_BotFindItem_satchel();
    fail |= test_BotFindItem_func_recharge();
    fail |= test_BotFindItem_func_button();
    fail |= test_BotFindItem_station_in_use();

@@ -1199,6 +1199,46 @@ static int test_WaypointSaveLoad(void)
    leave_temp_dir();
    PASS();
 
+   TEST("handgrenade spot in saved file becomes satchel goal");
+   reset_waypoint_state();
+   enter_temp_dir();
+   gpGlobals->mapname = (string_t)(long)"testmap";
+   setup_waypoint(0, Vector(0, 0, 0), 0, 0);
+   setup_waypoint(1, Vector(100, 0, 0), W_FL_WEAPON, W_IFL_HANDGRENADE);
+   setup_path(0, 1);
+   setup_path(1, 0);
+   g_waypoint_paths = TRUE;
+   g_waypoint_updated = TRUE;
+   WaypointSave();
+
+   WaypointInit();
+   ASSERT_INT(WaypointLoad(NULL), TRUE);
+   num_spawnpoints = 1;
+   spawnpoints[0].origin = Vector(100, 0, 0);
+   spawnpoints[0].flags = W_FL_WEAPON | W_FL_SPAWNADD;
+   spawnpoints[0].itemflags = GetWeaponItemFlag("weapon_satchel");
+   WaypointAddSpawnObjects();
+   ASSERT_INT(num_waypoints, 2);
+   ASSERT_INT(waypoints[1].itemflags, W_IFL_HANDGRENADE | W_IFL_SATCHEL);
+   {
+      edict_t *item = mock_alloc_edict();
+      mock_set_classname(item, "weapon_satchel");
+      item->v.origin = Vector(100, 0, 0);
+
+      int out = -1;
+      ASSERT_INT(WaypointFindRandomGoal(&out, 1, NULL, W_FL_WEAPON, W_IFL_SATCHEL, NULL), 1);
+      ASSERT_INT(out, 1);
+   }
+
+   // satchel flag survives saving
+   g_waypoint_updated = TRUE;
+   WaypointSave();
+   WaypointInit();
+   ASSERT_INT(WaypointLoad(NULL), TRUE);
+   ASSERT_INT(waypoints[1].itemflags, W_IFL_HANDGRENADE | W_IFL_SATCHEL);
+   leave_temp_dir();
+   PASS();
+
    TEST("save skipped when g_waypoint_testing is set");
    reset_waypoint_state();
    enter_temp_dir();

@@ -72,6 +72,7 @@ qboolean BotIsIgnoringItem(const bot_t &pBot, const edict_t *pItem) { (void)pBot
 static qboolean mock_are_teammates = FALSE;
 qboolean AreTeamMates(edict_t *pOther, edict_t *pEdict) { (void)pOther; (void)pEdict; return is_team_play && mock_are_teammates; }
 static int mock_WaypointFindNearestGoal_result = -1;
+static int mock_weapon_goal_itemflags = 0;
 static int mock_WaypointFindRandomGoal_result = -1;
 static int mock_WaypointFindNearestLand_result = -1;
 
@@ -139,8 +140,10 @@ edict_t *WaypointFindItem(int wpt_index)
 int WaypointFindNearestGoal(edict_t *pEntity, int src, int flags, int itemflags,
                             int exclude[], float range, const Vector *pv_src)
 {
-   (void)pEntity; (void)src; (void)flags; (void)itemflags; (void)exclude;
+   (void)pEntity; (void)src; (void)exclude;
    (void)range; (void)pv_src;
+   if (flags == W_FL_WEAPON)
+      mock_weapon_goal_itemflags = itemflags;
    return mock_WaypointFindNearestGoal_result;
 }
 
@@ -2509,6 +2512,29 @@ static int test_find_waypoint_goal_camp(void)
 
    ASSERT_INT(bot.wpt_goal_type, WPT_GOAL_CAMP);
    ASSERT_INT(bot.waypoint_goal, 3);
+   PASS();
+   return 0;
+}
+
+static int test_find_waypoint_goal_satchel(void)
+{
+   TEST("BotFindWaypointGoal: wants satchels, not handgrenades");
+   mock_reset();
+   reset_navigate_mocks();
+   InitWeaponSelect(SUBMOD_HLDM);
+
+   edict_t *pEdict = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, pEdict);
+   pEdict->v.health = 100;
+   bot.curr_waypoint_index = 0;
+   setup_waypoint(0, Vector(0, 0, 0));
+
+   mock_weapon_goal_itemflags = 0;
+   BotFindWaypointGoal(bot);
+
+   ASSERT_TRUE((mock_weapon_goal_itemflags & W_IFL_SATCHEL) != 0);
+   ASSERT_INT(mock_weapon_goal_itemflags & W_IFL_HANDGRENADE, 0);
    PASS();
    return 0;
 }
@@ -8302,6 +8328,7 @@ int main(void)
    failures += test_find_waypoint_goal_enemy();
    failures += test_find_waypoint_goal_fallback_random();
    failures += test_find_waypoint_goal_camp();
+   failures += test_find_waypoint_goal_satchel();
    failures += test_find_waypoint_goal_needs_health();
    failures += test_find_waypoint_goal_no_route();
 
