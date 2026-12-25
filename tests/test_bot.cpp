@@ -320,6 +320,24 @@ static int mock_pfnDecalIndex(const char *name)
    return mock_decal_index_ret;
 }
 
+static int mock_message_type = 0;
+static int mock_message_bytes[4];
+static int mock_message_byte_count = 0;
+
+static void mock_pfnMessageBegin_bot(int msg_dest, int msg_type, const float *pOrigin, edict_t *ed)
+{
+   (void)msg_dest; (void)pOrigin; (void)ed;
+   mock_message_type = msg_type;
+   mock_message_byte_count = 0;
+}
+
+static void mock_pfnWriteByte_bot(int val)
+{
+   if (mock_message_byte_count < 4)
+      mock_message_bytes[mock_message_byte_count] = val;
+   mock_message_byte_count++;
+}
+
 static void mock_pfnSetClientKeyValue(int clientIndex, char *infobuffer,
    char *key, char *value)
 {
@@ -407,6 +425,8 @@ static void setup_engine_funcs(void)
    g_engfuncs.pfnServerExecute = mock_pfnServerExecute;
    g_engfuncs.pfnCreateFakeClient = mock_pfnCreateFakeClient;
    g_engfuncs.pfnRunPlayerMove = mock_pfnRunPlayerMove;
+   g_engfuncs.pfnMessageBegin = mock_pfnMessageBegin_bot;
+   g_engfuncs.pfnWriteByte = mock_pfnWriteByte_bot;
    g_engfuncs.pfnDecalIndex = mock_pfnDecalIndex;
    g_engfuncs.pfnSetClientKeyValue = mock_pfnSetClientKeyValue;
    g_engfuncs.pfnIsDedicatedServer = mock_pfnIsDedicatedServer;
@@ -420,6 +440,8 @@ static void setup_engine_funcs(void)
    // Reset mock state
    mock_server_cmd[0] = 0;
    mock_server_cmd_count = 0;
+   mock_message_type = 0;
+   mock_message_byte_count = 0;
    mock_create_fake_client_result = NULL;
    mock_cvar_mp_teamplay = 0.0f;
    mock_cvar_mp_teamoverride = 0.0f;
@@ -1476,7 +1498,7 @@ static int test_BotSprayLogo_no_wall(void)
 
    // Default trace: no hit (flFraction=1.0), nothing happens
    BotSprayLogo(bot);
-   // No crash = success
+   ASSERT_INT(mock_message_type, 0);
    PASS();
    return 0;
 }
@@ -1495,7 +1517,7 @@ static int test_BotSprayLogo_wall_hit(void)
    strcpy(bot.logo_name, "lambda");
 
    // Make trace hit the wall
-   mock_trace_line_fn = [](const float *v1, const float *v2,
+   mock_trace_hull_fn = [](const float *v1, const float *v2,
                            int fNoMonsters, int hullNumber,
                            edict_t *pentToSkip, TraceResult *ptr)
    {
@@ -1507,7 +1529,10 @@ static int test_BotSprayLogo_wall_hit(void)
    };
 
    BotSprayLogo(bot);
-   // No crash = success (decal message was sent)
+   ASSERT_INT(mock_message_type, SVC_TEMPENTITY);
+   ASSERT_INT(mock_message_byte_count, 2);
+   ASSERT_INT(mock_message_bytes[0], TE_WORLDDECAL);
+   ASSERT_INT(mock_message_bytes[1], 1);
    PASS();
    return 0;
 }
@@ -2760,9 +2785,27 @@ static int test_BotRunPlayerMove_calls_engine(void)
    bot_t bot;
    setup_bot_for_test(bot, e);
 
+   static int count;
+   static edict_t *moved;
+   static float forward;
+   static int duration;
+   count = 0;
+   g_engfuncs.pfnRunPlayerMove = [](edict_t *fakeclient, const float *, float forwardmove, float, float,
+                                    unsigned short, byte, byte msec)
+   {
+      count++;
+      moved = fakeclient;
+      forward = forwardmove;
+      duration = msec;
+   };
+
    float viewangles[3] = {0, 0, 0};
-   // Should not crash
    BotRunPlayerMove(bot, viewangles, 320.0f, 0.0f, 0.0f, 0, 0, 33);
+
+   ASSERT_INT(count, 1);
+   ASSERT_PTR_EQ(moved, e);
+   ASSERT_FLOAT(forward, 320.0f);
+   ASSERT_INT(duration, 33);
 
    PASS();
    return 0;
@@ -2907,36 +2950,17 @@ static int test_BotThink_door_waypoint_slows(void)
 
    edict_t *e = mock_alloc_edict();
    bot_t bot;
-   setup_bot_for_test(bot, e);
-   bot.need_to_initialize = FALSE;
-   bot.v_prev_origin = e->v.origin;
-   bot.f_speed_check_time = gpGlobals->time + 10.0f;
+   setup_alive_bot(bot, e);
+   mock_BotHeadTowardWaypoint_ret = TRUE;
 
-   // Set a door waypoint
    bot.curr_waypoint_index = 0;
    waypoints[0].flags = W_FL_DOOR;
    waypoints[0].origin = Vector(100, 0, 0);
    num_waypoints = 1;
 
-   // Set pause to avoid complex code paths
-   bot.f_pause_time = gpGlobals->time + 5.0f;
-
-   for (int i = 0; i < 5; i++)
-   {
-      skill_settings[i].pause_frequency = 0;
-      skill_settings[i].normal_strafe = 0;
-      skill_settings[i].random_jump_frequency = 0;
-      skill_settings[i].random_duck_frequency = 0;
-      skill_settings[i].random_longjump_frequency = 0;
-   }
-
    BotThink(bot);
 
-   // Door waypoint should reduce speed
-   // The bot is paused so f_move_speed=0, but we can verify the logic ran
-   // by checking that prev_speed was saved
-   // Actually with pause active, f_move_speed gets set to 0.
-   // Let's just verify no crash.
+   ASSERT_FLOAT(bot.f_prev_speed, bot.f_max_speed / 3);
 
    PASS();
    return 0;
@@ -3143,23 +3167,27 @@ static int test_GetSpecificTeam_with_players(void)
    strcpy(g_team_names[1], "blue");
    g_num_teams = 2;
 
-   // Set up 3 players: 2 on "red" (index 1), 1 on "blue" (index 2)
-   // UTIL_GetTeam returns team string from player's model via InfoKeyValue
-   // Since our mock InfoKeyValue returns "", we'll use the team field approach
-   // Actually for UTIL_GetTeam to work properly we'd need detailed mock setup.
-   // Let's just verify GetSpecificTeam doesn't crash with active edicts.
+   // 2 players on "red", 1 on "blue"
    for (int i = 0; i < 3; i++)
    {
       edict_t *e = mock_alloc_edict();
       e->v.flags = FL_CLIENT;
       e->v.netname = (string_t)(long)"Player";
    }
+   g_engfuncs.pfnGetInfoKeyBuffer = [](edict_t *e) -> char * {
+      static char red_buf[] = "red";
+      static char blue_buf[] = "blue";
+      return (e == &mock_edicts[3]) ? blue_buf : red_buf;
+   };
+   g_engfuncs.pfnInfoKeyValue = [](char *infobuffer, char *key) -> char * {
+      (void)key;
+      return infobuffer;
+   };
 
    char teamstr[MAX_TEAMNAME_LENGTH];
-   // With all players' team being "" (from mock InfoKeyValue), neither team matches
    char *result = GetSpecificTeam(teamstr, sizeof(teamstr), TRUE, FALSE, FALSE);
-   // Result might be NULL or a team name -- main thing is no crash
-   (void)result;
+   ASSERT_PTR_NOT_NULL(result);
+   ASSERT_STR(result, "blue");
 
    PASS();
    return 0;
@@ -4252,7 +4280,10 @@ static int test_BotSprayLogo_high_decal_index(void)
    };
 
    BotSprayLogo(bot);
-   // No crash = success (TE_WORLDDECALHIGH path taken)
+   ASSERT_INT(mock_message_type, SVC_TEMPENTITY);
+   ASSERT_INT(mock_message_byte_count, 2);
+   ASSERT_INT(mock_message_bytes[0], TE_WORLDDECALHIGH);
+   ASSERT_INT(mock_message_bytes[1], 300 - 256);
 
    PASS();
    return 0;

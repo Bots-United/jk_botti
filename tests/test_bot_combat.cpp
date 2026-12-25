@@ -4207,7 +4207,7 @@ static int test_bot_shoot_at_enemy_feet_player_hit(void)
    edict_t *pEnemy = create_enemy_player(Vector(200, 0, 0));
    testbot.pBotEnemy = pEnemy;
    testbot.f_reaction_target_time = 0;
-   testbot.f_shoot_time = 0;
+   testbot.f_shoot_time = gpGlobals->time + 10; // only aims
 
    // Find RPG weapon index for fire-at-feet
    int rpg_idx = -1;
@@ -4219,7 +4219,8 @@ static int test_bot_shoot_at_enemy_feet_player_hit(void)
    }
 
    TEST("feet trace hits player -> aims at feet");
-   if (rpg_idx >= 0) {
+   ASSERT_TRUE(rpg_idx >= 0);
+   {
       testbot.current_weapon_index = rpg_idx;
 
       // Trace that partially hits a player entity (using g_trace_hit_edict)
@@ -4247,8 +4248,10 @@ static int test_bot_shoot_at_enemy_feet_player_hit(void)
       mock_trace_hull_fn = trace_nohit;
 
       BotShootAtEnemy(testbot);
-      // Should aim at feet since partial hit on player at >= 0.95
       g_trace_hit_edict = NULL;
+
+      const Vector v_feet = pEnemy->v.origin - pEnemy->v.view_ofs - GetGunPosition(pBotEdict);
+      ASSERT_FLOAT_NEAR(pBotEdict->v.idealpitch, UTIL_WrapAngle(-UTIL_VecToAngles(v_feet).x), 0.01f);
    }
    mock_trace_line_fn = trace_nohit;
    PASS();

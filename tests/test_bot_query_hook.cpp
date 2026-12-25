@@ -36,6 +36,8 @@ int bot_conntimes = 0;
 
 static const void *last_sendto_message = NULL;
 static size_t last_sendto_length = 0;
+static const void *caller_message = NULL;   // buffer given to sendto_hook
+static bool last_sendto_is_copy = false;    // copy is gone after sendto_hook returns
 static unsigned char last_sendto_buf[4096]; // persistent copy for content checks
 
 // Provide call_original_sendto before #including bot_query_hook.cpp
@@ -46,6 +48,7 @@ ssize_t PASCAL call_original_sendto(int socket, const void *message, size_t leng
    (void)socket; (void)flags; (void)dest_addr; (void)dest_len;
    last_sendto_message = message;
    last_sendto_length = length;
+   last_sendto_is_copy = (message != caller_message);
    if (length <= sizeof(last_sendto_buf))
       memcpy(last_sendto_buf, message, length);
    return (ssize_t)length;
@@ -79,6 +82,8 @@ static void reset_test_state(void)
    mock_reset();
    last_sendto_message = NULL;
    last_sendto_length = 0;
+   caller_message = NULL;
+   last_sendto_is_copy = false;
    memset(last_sendto_buf, 0, sizeof(last_sendto_buf));
    replace_conn_time_called = 0;
    memset(replace_conn_time_name, 0, sizeof(replace_conn_time_name));
@@ -255,10 +260,10 @@ static int test_sendto_hook_routes_D_to_player_reply(void)
    buf[5] = 0;  // player count = 0
    buf[6] = 0;  // padding
 
+   caller_message = buf;
    ssize_t ret = sendto_hook(0, buf, sizeof(buf), 0, NULL, 0);
    ASSERT_INT((int)ret, (int)sizeof(buf));
-   // last_sendto_message should be a copy (alloca buffer), not the original
-   ASSERT_TRUE(last_sendto_message != buf);
+   ASSERT_TRUE(last_sendto_is_copy);
 
    PASS();
    return 0;
@@ -276,10 +281,11 @@ static int test_sendto_hook_routes_m_to_goldsrc(void)
    buf[5] = 0;
    buf[6] = 0;
 
+   caller_message = buf;
    ssize_t ret = sendto_hook(0, buf, sizeof(buf), 0, NULL, 0);
    ASSERT_INT((int)ret, (int)sizeof(buf));
    // Should call call_original_sendto with a copy
-   ASSERT_TRUE(last_sendto_message != buf);
+   ASSERT_TRUE(last_sendto_is_copy);
 
    PASS();
    return 0;
@@ -296,9 +302,10 @@ static int test_sendto_hook_routes_I_to_source(void)
    buf[5] = 0;
    buf[6] = 0;
 
+   caller_message = buf;
    ssize_t ret = sendto_hook(0, buf, sizeof(buf), 0, NULL, 0);
    ASSERT_INT((int)ret, (int)sizeof(buf));
-   ASSERT_TRUE(last_sendto_message != buf);
+   ASSERT_TRUE(last_sendto_is_copy);
 
    PASS();
    return 0;
