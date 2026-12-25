@@ -2213,6 +2213,33 @@ static int test_ProcessBotCfgFile_quoted_spaces(void)
    return 0;
 }
 
+static int test_ProcessBotCfgFile_quoted_many_spaces(void)
+{
+   TEST("ProcessBotCfgFile: repeated spaces are kept only in quotes");
+   if (open_test_cfg("addbot  \"barney\" \t \"My   Bot\"   2\n"
+                     "addbot   bar\"ney   \"A\tB\"  3\n"
+                     "addbot  \"barney   Bot  \t 4   5\n"
+                     "hostname   \"My   Server\"   x\n"))
+      return 1;
+   process_whole_cfg();
+   ASSERT_INT(cfg_bot_record_size, 3);
+   ASSERT_STR(cfg_bot_record[0].skin, "barney");
+   ASSERT_STR(cfg_bot_record[0].name, "My   Bot");
+   ASSERT_INT(cfg_bot_record[0].skill, 2);
+   ASSERT_STR(cfg_bot_record[1].skin, "bar\"ney");
+   ASSERT_STR(cfg_bot_record[1].name, "A B");
+   ASSERT_INT(cfg_bot_record[1].skill, 3);
+   ASSERT_STR(cfg_bot_record[2].skin, "barney");
+   ASSERT_STR(cfg_bot_record[2].name, "Bot");
+   ASSERT_INT(cfg_bot_record[2].skill, 4);
+   ASSERT_INT(cfg_bot_record[2].top_color, 5);
+   ASSERT_INT(mock_server_execute_count, 1);
+   ASSERT_STR(mock_server_cmd_buf, "hostname \"My   Server\" x\n");
+   FreeCfgBotRecord();
+   PASS();
+   return 0;
+}
+
 static int test_ProcessBotCfgFile_unclosed_quote(void)
 {
    TEST("ProcessBotCfgFile: unclosed quote ends at space");
@@ -2513,6 +2540,7 @@ int main(void)
    fail |= test_ProcessBotCfgFile_multiple_spaces();
    fail |= test_ProcessBotCfgFile_crlf();
    fail |= test_ProcessBotCfgFile_quoted_spaces();
+   fail |= test_ProcessBotCfgFile_quoted_many_spaces();
    fail |= test_ProcessBotCfgFile_unclosed_quote();
    fail |= test_ProcessBotCfgFile_long_comment();
    fail |= test_ProcessBotCfgFile_long_command();

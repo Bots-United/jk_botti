@@ -1207,6 +1207,7 @@ void ProcessBotCfgFile(void)
    char cmd_line[256];
    int cmd_index;
    char server_cmd[sizeof(cmd_line) + 1], server_cmd_print[80-1];
+   int quote_start = -1;
    qboolean line_too_long = FALSE;
    char *cmd, *arg1, *arg2, *arg3, *arg4, *arg5;
 
@@ -1230,12 +1231,20 @@ void ProcessBotCfgFile(void)
       if (ch == '\t')  // convert tabs to spaces
          ch = ' ';
 
+      if (ch == '\"')
+      {
+         if (quote_start != -1)
+            quote_start = -1;
+         else if (cmd_index > 0 && cmd_line[cmd_index - 1] == ' ')
+            quote_start = cmd_index;
+      }
+
       cmd_line[cmd_index] = ch;
 
       ch = fgetc(bot_cfg_fp);
 
-      // skip multiple spaces in input file
-      while ((cmd_line[cmd_index] == ' ') &&
+      // skip multiple spaces in input file, but not in quotes
+      while ((quote_start == -1) && (cmd_line[cmd_index] == ' ') &&
              (ch == ' ' || ch == '\t'))
          ch = fgetc(bot_cfg_fp);
 
@@ -1269,6 +1278,17 @@ void ProcessBotCfgFile(void)
       bot_cfg_fp = NULL;
 
       bot_cfg_pause_time = 0.0;
+   }
+
+   // quote that is not closed does not keep spaces
+   if (quote_start != -1)
+   {
+      int length = quote_start;
+
+      for (int i = quote_start; i < cmd_index; i++)
+         if (cmd_line[i] != ' ' || cmd_line[length - 1] != ' ')
+            cmd_line[length++] = cmd_line[i];
+      cmd_index = length;
    }
 
    cmd_line[cmd_index] = 0;  // terminate the command line
