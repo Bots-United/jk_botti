@@ -4735,16 +4735,21 @@ static int test_WaypointSaveError(void)
    leave_temp_dir();
    PASS();
 
-   TEST("save: gzopen failure path (no waypoints dir)");
+   TEST("save without waypoints dir reports error, stays unsaved");
    reset_waypoint_state();
+   static char last_print[512];
+   last_print[0] = '\0';
+   g_engfuncs.pfnServerPrint = [](const char *msg) { snprintf(last_print, sizeof(last_print), "%s", msg); };
    {
       // Don't enter_temp_dir - CWD has no valve/addons/jk_botti/waypoints/
       // so gzopen will fail
       gpGlobals->mapname = (string_t)(long)"errormap";
       g_waypoint_updated = TRUE;
       setup_waypoint(0, Vector(10, 20, 30), 0, 0);
-      // Should print error message but not crash
       WaypointSave();
+      ASSERT_STR(last_print, "[jk_botti] Error: could not open waypoint file for writing: "
+                             "valve/addons/jk_botti/waypoints/errormap.wpt\n");
+      ASSERT_INT(g_waypoint_updated, TRUE);
    }
    PASS();
 

@@ -4,6 +4,7 @@
 // test_bot_sound.cpp
 //
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
 
@@ -31,6 +32,23 @@ static void setup_bot(int slot, edict_t *pEdict, const Vector &origin)
    pEdict->v.health = 100;
    pEdict->v.takedamage = DAMAGE_AIM;
    pEdict->v.solid = SOLID_SLIDEBOX;
+}
+
+// Console text and particle effects of the tested code
+static char debug_output[1024];
+
+static void record_debug_output(void)
+{
+   debug_output[0] = '\0';
+   g_engfuncs.pfnServerPrint = [](const char *msg) {
+      size_t len = strlen(debug_output);
+      snprintf(debug_output + len, sizeof(debug_output) - len, "%s", msg);
+   };
+   g_engfuncs.pfnParticleEffect = [](const float *org, const float *, float color, float count) {
+      size_t len = strlen(debug_output);
+      snprintf(debug_output + len, sizeof(debug_output) - len, "particles at %g,%g,%g color %g count %g\n",
+               org[0], org[1], org[2], color, count);
+   };
 }
 
 static edict_t *alloc_non_player(const char *classname)
@@ -368,16 +386,17 @@ static int test_insert_edict_existing_channel(void)
 
 static int test_insert_null_soundent(void)
 {
-   TEST("InsertSound: pSoundEnt NULL -> no crash");
+   TEST("InsertSound: pSoundEnt NULL -> no crash, no sound");
    mock_reset();
 
    CSoundEnt *saved = pSoundEnt;
    pSoundEnt = NULL;
 
-   // Should not crash
    CSoundEnt::InsertSound(NULL, 1, Vector(0, 0, 0), 10, 1.0f, -1);
+   CSoundEnt::InsertSound(mock_alloc_edict(), 1, Vector(0, 0, 0), 10, 1.0f, -1);
 
    pSoundEnt = saved;
+   ASSERT_INT(pSoundEnt->ISoundsInList(SOUNDLISTTYPE_ACTIVE), 0);
    PASS();
    return 0;
 }
@@ -1251,7 +1270,7 @@ static int test_think_show_report(void)
 
 static int test_think_debug_2(void)
 {
-   TEST("Think: m_bDebug=2 exercises particle effect path");
+   TEST("Think: m_bDebug=2 shows audible sounds, players in own color");
    mock_reset();
 
    // Insert a sound with a valid player edict (exercises is_player branch)
@@ -1270,9 +1289,11 @@ static int test_think_debug_2(void)
    // Insert a sound with zero volume (should be skipped)
    CSoundEnt::InsertSound(NULL, 3, Vector(0, 0, 0), 0, 10.0f, -1);
 
+   record_debug_output();
    pSoundEnt->m_bDebug = 2;
    pSoundEnt->Think();
-   // No crash, particle effect path exercised for player and non-player
+   ASSERT_STR(debug_output, "particles at 50,60,70 color 250 count 25\n"
+                            "particles at 10,20,30 color 150 count 25\n");
    PASS();
    return 0;
 }
@@ -1305,8 +1326,11 @@ static int test_insert_null_alloc_failure_debug(void)
       pSoundEnt->IAllocSound();
 
    // InsertSound with NULL edict -> tries IAllocSound -> fails -> debug msg
+   record_debug_output();
    CSoundEnt::InsertSound(NULL, 1, Vector(0, 0, 0), 10, 1.0f, -1);
-   // Should not crash, debug message path exercised
+   ASSERT_STR(debug_output, "[jk_botti] Free Sound List is full!\n"
+                            "[jk_botti] Could not AllocSound() for InsertSound() (DLL)\n");
+   ASSERT_INT(pSoundEnt->ISoundsInList(SOUNDLISTTYPE_ACTIVE), MAX_WORLD_SOUNDS);
    PASS();
    return 0;
 }
