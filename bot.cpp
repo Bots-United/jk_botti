@@ -195,6 +195,8 @@ static void BotSpawnInit_CombatState( bot_t &pBot )
    pBot.f_shoot_time = gpGlobals->time;
    pBot.f_primary_charging = -1.0;
    pBot.f_secondary_charging = -1.0;
+   pBot.f_satchel_throw_time = 0;
+   pBot.satchel_throw_ammo = 0;
    pBot.f_satchel_detonate_time = 0;
    pBot.f_satchel_check_time = 0;
    pBot.b_satchel_detonating = FALSE;

@@ -9,10 +9,6 @@
 
 #include <string.h>
 
-#ifndef JKASSERT
-#define JKASSERT(x)
-#endif
-
 typedef struct posdata_s
 {
    qboolean inuse;
@@ -47,15 +43,14 @@ static inline posdata_t *posdata_get_slot(posdata_t *pool, int pool_size, float 
    int i, oldest_idx = -1;
    float oldest_time = current_time;
 
+   // time base of player can step backwards, keep list in time order
+   for(posdata_t *node = *p_latest; node && node->time > current_time; node = node->older)
+      node->time = current_time;
+
    for(i = 0; i < pool_size; i++)
    {
       if(!pool[i].inuse)
          break;
-
-      /* ugly fix */
-      /* we cannot have future time, there has been some error. */
-      if (pool[i].time > current_time)
-          pool[i].time = current_time;
 
       if (pool[i].time <= oldest_time)
       {
@@ -139,12 +134,7 @@ static inline void posdata_timetrim(posdata_t **p_latest, posdata_t **p_oldest, 
    }
 
    if(!*p_oldest)
-   {
-      JKASSERT(*p_latest != 0);
-
-      *p_oldest = 0;
       *p_latest = 0;
-   }
 }
 
 
