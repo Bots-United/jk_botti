@@ -909,11 +909,17 @@ static qboolean BotFindEnemyMaintainCurrent_TrackVisibility(bot_t &pBot)
    // enemy has gone out of bot's line of sight
    if( pBot.f_bot_see_enemy_time > 0 && pBot.f_bot_see_enemy_time + 0.5 >= gpGlobals->time)
    {
+      const qboolean is_hidden = FInViewCone(vecEnd, pEdict);
+
+      // enemy that ran past the bot did not hide
+      if (is_hidden)
+         pBot.f_enemy_hidden_time = gpGlobals->time;
+
       // start sound tracking
       char vis_reason[80];
       BotTraceFormat(vis_reason, sizeof(vis_reason),
          "oos/%s p=%.0f,%.0f,%.0f e=%.0f,%.0f,%.0f",
-         FInViewCone(vecEnd, pEdict) ? "blk" : "vcone",
+         is_hidden ? "blk" : "vcone",
          pEdict->v.origin.x, pEdict->v.origin.y, pEdict->v.origin.z,
          pBot.pBotEnemy->v.origin.x, pBot.pBotEnemy->v.origin.y, pBot.pBotEnemy->v.origin.z);
       BotRemoveEnemy(pBot, TRUE, vis_reason);
@@ -1453,9 +1459,9 @@ static void BotFireSelectedWeaponSetupSpecial(bot_t &pBot, const bot_weapon_sele
 // how long bot tries to throw satchel, attack is not held during the last 0.5 seconds
 #define SATCHEL_THROWING_TIME 2.0f
 
-static int BotSatchelAmmo(const bot_t &pBot)
+static int BotPrimaryAmmo(const bot_t &pBot, int weapon_id)
 {
-   const int index = weapon_defs[VALVE_WEAPON_SATCHEL].iAmmo1;
+   const int index = weapon_defs[weapon_id].iAmmo1;
 
    return (index >= 0 && index < MAX_AMMO_SLOTS) ? pBot.m_rgAmmo[index] : 0;
 }
@@ -1519,7 +1525,7 @@ static void BotFireSelectedWeaponSetShootTime(bot_t &pBot, const bot_weapon_sele
          if (pBot.f_satchel_throw_time <= 0)
          {
             pBot.f_satchel_throw_time = gpGlobals->time + SATCHEL_THROWING_TIME;
-            pBot.satchel_throw_ammo = BotSatchelAmmo(pBot);
+            pBot.satchel_throw_ammo = BotPrimaryAmmo(pBot, VALVE_WEAPON_SATCHEL);
          }
          pBot.f_shoot_time = gpGlobals->time;
       }
@@ -2083,6 +2089,8 @@ void BotShootAtEnemy( bot_t &pBot )
          "nvis/blk p=%.0f,%.0f,%.0f e=%.0f,%.0f,%.0f",
          pEdict->v.origin.x, pEdict->v.origin.y, pEdict->v.origin.z,
          pBot.pBotEnemy->v.origin.x, pBot.pBotEnemy->v.origin.y, pBot.pBotEnemy->v.origin.z);
+      if (UTIL_LookupBreakable(pBot.pBotEnemy) == NULL)
+         pBot.f_enemy_hidden_time = gpGlobals->time;
       BotRemoveEnemy(pBot, TRUE, vis_reason);
 
       return;
@@ -2260,7 +2268,7 @@ static qboolean BotDetonateSatchel_CheckAndCommit(bot_t &pBot)
 
 static void BotWatchSatchelThrow(bot_t &pBot)
 {
-   const int ammo = BotSatchelAmmo(pBot);
+   const int ammo = BotPrimaryAmmo(pBot, VALVE_WEAPON_SATCHEL);
 
    // after throwing satchel, set up detonation tracking and switch to better weapon
    if (ammo < pBot.satchel_throw_ammo)
@@ -2300,6 +2308,302 @@ qboolean BotDetonateSatchel(bot_t &pBot)
       return BotDetonateSatchel_HandleDetonating(pBot);
 
    return BotDetonateSatchel_CheckAndCommit(pBot);
+}
+
+
+// weapon switch time of the game
+#define HANDGRENADE_READY_TIME 0.5f
+
+// game can change weapon at the same time, for example when bot picks up a better one
+#define HANDGRENADE_SELECT_TIME 0.2f
+#define HANDGRENADE_GIVE_UP_TIME 1.5f
+
+// game throws 0.5 seconds after the pin was pulled, or later when attack is released
+#define HANDGRENADE_HOLD_TIME 0.5f
+
+// bot turning too slowly throws anyway, grenade explodes 3 seconds after the pin was pulled
+#define HANDGRENADE_MAX_HOLD_TIME 1.2f
+#define HANDGRENADE_FUSE_TIME 3.0f
+
+#define HANDGRENADE_RADIUS 250.0f
+
+// how far from the target grenade is allowed to stop
+#define HANDGRENADE_MAX_MISS 100.0f
+
+#define HANDGRENADE_MIN_DISTANCE 350.0f
+#define HANDGRENADE_MAX_DISTANCE 1000.0f
+
+#define HANDGRENADE_NEAR_ENEMY 500.0f
+
+
+// speed of throw depends on version of the game, known after the first throw
+static qboolean handgrenade_is_fast = TRUE;
+
+
+static Vector HandGrenadeVelocity(float pitch, float yaw, qboolean is_fast)
+{
+   const float angle = -10.0f + pitch * ((pitch < 0 ? 80.0f : 100.0f) / 90.0f);
+   const float speed = is_fast ? MIN((90.0f - angle) * 6.5f, 1000.0f) : MIN((90.0f - angle) * 4.0f, 500.0f);
+
+   return UTIL_AnglesToForward(Vector(angle, yaw, 0)) * speed;
+}
+
+
+// Where is grenade when it explodes?
+static Vector BotTraceHandGrenade(const bot_t &pBot, Vector v_velocity)
+{
+   const float step = 0.1f;
+   const float gravity = CVAR_GET_FLOAT("sv_gravity") * 0.5f;
+   Vector v_origin = GetGunPosition(pBot.pEdict) + v_velocity.Normalize() * 16.0f;
+
+   for (float time = HANDGRENADE_HOLD_TIME; time < HANDGRENADE_FUSE_TIME; time += step)
+   {
+      TraceResult tr;
+
+      UTIL_TraceLine(v_origin, v_origin + v_velocity * step - Vector(0, 0, gravity * step * step / 2), ignore_monsters, pBot.pEdict, &tr);
+      v_origin = tr.vecEndPos;
+      v_velocity.z -= gravity * step * tr.flFraction;
+
+      if (tr.flFraction >= 1.0f)
+         continue;
+
+      // most of the speed towards the surface is lost
+      v_velocity = v_velocity - tr.vecPlaneNormal * (DotProduct(v_velocity, tr.vecPlaneNormal) * 1.2f);
+      v_origin = v_origin + tr.vecPlaneNormal;
+
+      if (tr.vecPlaneNormal.z > 0.7f && v_velocity.z < 20.0f)
+         break;
+   }
+
+   return v_origin;
+}
+
+
+// Selects pitch when it brings grenade nearer to the target than the best one so far
+static void BotTryHandGrenadePitch(const bot_t &pBot, const Vector &v_target, float pitch, float yaw, const Vector &v_bot_velocity, float &best_pitch, float &best_miss)
+{
+   const Vector v_end = BotTraceHandGrenade(pBot, HandGrenadeVelocity(pitch, yaw, handgrenade_is_fast) + v_bot_velocity);
+   const float bot_distance = (v_end - pBot.pEdict->v.origin).Length();
+   float miss = (v_end - v_target).Length();
+   TraceResult tr;
+
+   // grenade with a pulled pin has to go somewhere, as far as possible if nothing is safe
+   if (bot_distance < HANDGRENADE_RADIUS)
+      miss = 30000.0f - bot_distance;
+
+   if (miss >= best_miss)
+      return;
+
+   // wall would stop the explosion
+   UTIL_TraceLine(v_end + Vector(0, 0, 8), v_target + Vector(0, 0, 36), ignore_monsters, pBot.pEdict, &tr);
+   if (tr.flFraction < 1.0f)
+      miss += 10000.0f;
+
+   if (miss >= best_miss)
+      return;
+
+   best_miss = miss;
+   best_pitch = pitch;
+}
+
+
+// Finds view pitch for the throw, returns how far from the target grenade stops
+static float BotAimHandGrenade(const bot_t &pBot, const Vector &v_target, float yaw, const Vector &v_bot_velocity, float &best_pitch)
+{
+   float best_miss = 99999.0f;
+
+   best_pitch = 0;
+
+   for (float pitch = 60.0f; pitch >= -75.0f; pitch -= 5.0f)
+      BotTryHandGrenadePitch(pBot, v_target, pitch, yaw, v_bot_velocity, best_pitch, best_miss);
+
+   for (float step = 2.5f; step > 1.0f; step /= 2)
+   {
+      const float pitch = best_pitch;
+
+      BotTryHandGrenadePitch(pBot, v_target, pitch - step, yaw, v_bot_velocity, best_pitch, best_miss);
+      BotTryHandGrenadePitch(pBot, v_target, pitch + step, yaw, v_bot_velocity, best_pitch, best_miss);
+   }
+
+   return best_miss;
+}
+
+
+// Enemy went behind a corner or an edge just now, and is probably still near when grenade explodes
+static qboolean BotIsGoodTimeForHandGrenade(bot_t &pBot)
+{
+   if (pBot.f_enemy_hidden_time <= 0)
+      return FALSE;
+
+   if (pBot.pBotEnemy != NULL || !BotIsCarryingWeapon(pBot, VALVE_WEAPON_HANDGRENADE))
+   {
+      pBot.f_enemy_hidden_time = 0;
+      return FALSE;
+   }
+
+   // enemy often comes back at once, and bot can be in the middle of a jump
+   if (pBot.f_enemy_hidden_time + skill_settings[pBot.bot_skill].react_delay_max > gpGlobals->time ||
+       (!pBot.b_on_ground && pBot.f_enemy_hidden_time + 1.0f > gpGlobals->time))
+      return FALSE;
+
+   pBot.f_enemy_hidden_time = 0;
+
+   const bot_weapon_select_t *pSelect = GetWeaponSelect(VALVE_WEAPON_HANDGRENADE);
+   if (!pSelect || !BotSkilledEnoughForPrimaryAttack(pBot, *pSelect) || BotPrimaryAmmo(pBot, VALVE_WEAPON_HANDGRENADE) <= 0)
+      return FALSE;
+
+   if (!pBot.b_on_ground || pBot.b_on_ladder || pBot.b_in_water || pBot.jump_state != JUMP_NONE ||
+       BotIsGoingToJumpLaunch(pBot) || BotIsUsingLift(pBot) || BotIsUsingTeleport(pBot) ||
+       pBot.f_satchel_throw_time > 0 || pBot.b_satchel_detonating || BotIsCamping(pBot) ||
+       pBot.f_primary_charging > gpGlobals->time || pBot.f_secondary_charging > gpGlobals->time || pBot.f_gauss_hold_time > gpGlobals->time)
+      return FALSE;
+
+   TraceResult tr;
+   UTIL_TraceLine(pBot.v_bot_see_enemy_origin, pBot.v_bot_see_enemy_origin - Vector(0, 0, 300), ignore_monsters, pBot.pEdict, &tr);
+   pBot.v_handgrenade_target = tr.vecEndPos;
+
+   const Vector v_target = pBot.v_handgrenade_target - GetGunPosition(pBot.pEdict);
+   const float distance = v_target.Length();
+   float pitch;
+
+   return distance >= HANDGRENADE_MIN_DISTANCE && distance <= HANDGRENADE_MAX_DISTANCE &&
+      BotAimHandGrenade(pBot, pBot.v_handgrenade_target, UTIL_VecToAngles(v_target).y, Vector(0, 0, 0), pitch) <= HANDGRENADE_MAX_MISS;
+}
+
+
+static void BotLearnHandGrenadeSpeed(const bot_t &pBot)
+{
+   edict_t *pGrenade = NULL, *pLast = NULL;
+   float last_time = gpGlobals->time + 1.0f;
+
+   while ((pGrenade = UTIL_FindEntityByClassname(pGrenade, "grenade")) != NULL)
+   {
+      // only grenade with a fuse has this time, MP5 grenade does not
+      if (pGrenade->v.owner == pBot.pEdict && pGrenade->v.dmgtime > last_time)
+      {
+         pLast = pGrenade;
+         last_time = pGrenade->v.dmgtime;
+      }
+   }
+
+   if (pLast == NULL)
+      return;
+
+   const float yaw = pBot.pEdict->v.v_angle.y;
+   const Vector v_velocity = pLast->v.velocity - pBot.pEdict->v.velocity;
+
+   handgrenade_is_fast = (v_velocity - HandGrenadeVelocity(pBot.f_handgrenade_pitch, yaw, TRUE)).Length() <
+                         (v_velocity - HandGrenadeVelocity(pBot.f_handgrenade_pitch, yaw, FALSE)).Length();
+}
+
+
+static void BotStopThrowingHandGrenade(bot_t &pBot, const char *reason)
+{
+   int prev_id = pBot.handgrenade_prev_weapon_id;
+
+   BotTrace(pBot, "handgrenade: %s", reason);
+
+   pBot.f_handgrenade_ready_time = 0;
+   pBot.current_weapon_index = -1;
+
+   if (prev_id > 0 && prev_id < MAX_WEAPONS && prev_id != VALVE_WEAPON_HANDGRENADE && BotIsCarryingWeapon(pBot, prev_id))
+      UTIL_SelectItem(pBot.pEdict, weapon_defs[prev_id].szClassname);
+}
+
+
+// Throws hand grenade after enemy that went out of sight, returns TRUE when bot is busy with it
+qboolean BotThrowHandGrenade(bot_t &pBot)
+{
+   edict_t *pEdict = pBot.pEdict;
+
+   if (pBot.f_handgrenade_ready_time <= 0)
+   {
+      if (!BotIsGoodTimeForHandGrenade(pBot))
+         return FALSE;
+
+      pBot.f_handgrenade_ready_time = gpGlobals->time + HANDGRENADE_READY_TIME;
+      pBot.f_handgrenade_give_up_time = gpGlobals->time + HANDGRENADE_GIVE_UP_TIME;
+      pBot.f_handgrenade_release_time = 0;
+      pBot.handgrenade_ammo = BotPrimaryAmmo(pBot, VALVE_WEAPON_HANDGRENADE);
+      pBot.handgrenade_prev_weapon_id = pBot.current_weapon.iId;
+      UTIL_SelectItem(pEdict, "weapon_handgrenade");
+   }
+
+   const int ammo = BotPrimaryAmmo(pBot, VALVE_WEAPON_HANDGRENADE);
+   float hold_time = gpGlobals->time - pBot.f_handgrenade_ready_time;
+
+   if (ammo < pBot.handgrenade_ammo)
+   {
+      // grenade of a player who died with the pin pulled is thrown by the game without asking
+      if (pBot.f_handgrenade_release_time > 0)
+         BotLearnHandGrenadeSpeed(pBot);
+
+      // do not follow the grenade
+      pBot.f_grenade_found_time = gpGlobals->time + 0.5f;
+      BotStopThrowingHandGrenade(pBot, "thrown");
+      return FALSE;
+   }
+   pBot.handgrenade_ammo = ammo;  // bot can pick up more
+
+   const float enemy_distance = (pBot.pBotEnemy != NULL) ? (UTIL_GetOrigin(pBot.pBotEnemy) - pEdict->v.origin).Length() : 9999.0f;
+
+   if (pBot.current_weapon.iId != VALVE_WEAPON_HANDGRENADE && pBot.f_handgrenade_release_time <= 0 &&
+       hold_time >= HANDGRENADE_SELECT_TIME - HANDGRENADE_READY_TIME)
+   {
+      pBot.f_handgrenade_ready_time = gpGlobals->time + HANDGRENADE_READY_TIME;
+      hold_time = -HANDGRENADE_READY_TIME;
+      UTIL_SelectItem(pEdict, "weapon_handgrenade");
+   }
+
+   // pin is not pulled yet, other weapons are better when enemy is near
+   if (hold_time < 0 && (enemy_distance < HANDGRENADE_NEAR_ENEMY || pBot.f_handgrenade_give_up_time <= gpGlobals->time))
+   {
+      BotStopThrowingHandGrenade(pBot, "interrupted");
+      return FALSE;
+   }
+
+   if (hold_time > HANDGRENADE_FUSE_TIME || !BotIsCarryingWeapon(pBot, VALVE_WEAPON_HANDGRENADE))
+   {
+      BotStopThrowingHandGrenade(pBot, "failed");
+      return FALSE;
+   }
+
+   // throw at the enemy that came back, unless explosion would reach the bot
+   if (pBot.pBotEnemy != NULL && enemy_distance > HANDGRENADE_MIN_DISTANCE)
+      pBot.v_handgrenade_target = UTIL_GetOrigin(pBot.pBotEnemy) - Vector(0, 0, 36);
+
+   const Vector v_angles = UTIL_VecToAngles(pBot.v_handgrenade_target + Vector(0, 0, 36) - GetGunPosition(pEdict));
+   pEdict->v.idealpitch = UTIL_WrapAngle(-v_angles.x);
+   pEdict->v.ideal_yaw = UTIL_WrapAngle(v_angles.y);
+
+   pBot.f_move_speed = 0;
+   pBot.f_pause_time = gpGlobals->time + 0.1f;
+   pBot.f_waypoint_time = gpGlobals->time;
+
+   if (hold_time < 0)
+      return TRUE;
+
+   if (pBot.f_handgrenade_release_time <= 0)
+   {
+      const qboolean is_aimed = fabs(UTIL_WrapAngle(pEdict->v.v_angle.y - pEdict->v.ideal_yaw)) < skill_settings[pBot.bot_skill].shootcone_minangle / 2;
+
+      if (hold_time < HANDGRENADE_HOLD_TIME || (!is_aimed && hold_time < HANDGRENADE_MAX_HOLD_TIME))
+         pEdict->v.button |= IN_ATTACK;
+      else
+      {
+         pBot.f_handgrenade_release_time = gpGlobals->time;
+         BotAimHandGrenade(pBot, pBot.v_handgrenade_target, pEdict->v.v_angle.y, pEdict->v.velocity, pBot.f_handgrenade_pitch);
+      }
+   }
+
+   // view does not have to follow the arc
+   if (pBot.f_handgrenade_release_time > 0)
+   {
+      pBot.b_set_special_shoot_angle = TRUE;
+      pBot.f_special_shoot_angle = pBot.f_handgrenade_pitch;
+   }
+
+   return TRUE;
 }
 
 

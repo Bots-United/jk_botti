@@ -40,6 +40,7 @@ qboolean BotShootsBreakable(bot_t &pBot, edict_t *pEntity);
 void BotShootAtEnemy( bot_t &pBot );
 qboolean BotShootTripmine( bot_t &pBot );
 qboolean BotDetonateSatchel( bot_t &pBot );
+qboolean BotThrowHandGrenade( bot_t &pBot );
 qboolean BotIsTeamTripmine( bot_t &pBot, const edict_t *pMine );
 qboolean BotDeployTripmine( bot_t &pBot );
 void BotInterruptTripmine( bot_t &pBot );

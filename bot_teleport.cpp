@@ -239,6 +239,10 @@ void BotCheckTeleport(bot_t &pBot)
    pBot.f_ladder_jump_time = -1.0f;
    if (pBot.f_tripmine_deploy_end > 0)
       pBot.f_tripmine_deploy_end = gpGlobals->time;
+   pBot.f_enemy_hidden_time = 0;
+   pBot.f_handgrenade_give_up_time = gpGlobals->time;
+   // when the pin is already pulled
+   pBot.v_handgrenade_target = v_origin + UTIL_AnglesToForward(Vector(0, pBot.pEdict->v.v_angle.y, 0)) * 500.0f;
    pBot.pLiftControl = NULL;
    pBot.pBotPickupItem = NULL;
    pBot.b_use_button = FALSE;
