@@ -1721,12 +1721,6 @@ static qboolean BotHeadTowardWaypoint_HandleTouchpoint( bot_t &pBot )
    // reeval our goal
    BotEvaluateGoal( pBot );
 
-   // check if the waypoint is a door waypoint
-   if (waypoints[pBot.curr_waypoint_index].flags & W_FL_DOOR)
-   {
-      pBot.f_dont_avoid_wall_time = gpGlobals->time + 5.0;
-   }
-
    // check if the next waypoint is a jump waypoint...
    if (waypoints[pBot.curr_waypoint_index].flags & W_FL_JUMP)
    {

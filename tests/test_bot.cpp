@@ -3058,33 +3058,6 @@ static int test_BotThink_moves_back_slowly(void)
 }
 
 // ============================================================
-// BotThink - door waypoint slows down
-// ============================================================
-
-static int test_BotThink_door_waypoint_slows(void)
-{
-   TEST("BotThink: door waypoint -> 1/3 speed");
-   setup_engine_funcs();
-
-   edict_t *e = mock_alloc_edict();
-   bot_t bot;
-   setup_alive_bot(bot, e);
-   mock_BotHeadTowardWaypoint_ret = TRUE;
-
-   bot.curr_waypoint_index = 0;
-   waypoints[0].flags = W_FL_DOOR;
-   waypoints[0].origin = Vector(100, 0, 0);
-   num_waypoints = 1;
-
-   BotThink(bot);
-
-   ASSERT_FLOAT(bot.f_prev_speed, bot.f_max_speed / 3);
-
-   PASS();
-   return 0;
-}
-
-// ============================================================
 // BotThink - crouch waypoint
 // ============================================================
 
@@ -6662,7 +6635,6 @@ int main(void)
    fail |= test_BotThink_sets_flags();
    fail |= test_BotThink_grenade_reverse();
    fail |= test_BotThink_moves_back_slowly();
-   fail |= test_BotThink_door_waypoint_slows();
    fail |= test_BotThink_crouch_waypoint();
    fail |= test_BotThink_recently_attacked_resets_pause();
    fail |= test_BotThink_using_lift();

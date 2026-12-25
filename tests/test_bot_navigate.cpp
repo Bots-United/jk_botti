@@ -2729,33 +2729,6 @@ static int test_head_toward_loop_the_loop(void)
    return 0;
 }
 
-static int test_head_toward_door_flag(void)
-{
-   TEST("BotHeadTowardWaypoint: door flag -> dont_avoid_wall_time");
-   mock_reset();
-   reset_navigate_mocks();
-
-   edict_t *pEdict = mock_alloc_edict();
-   bot_t bot;
-   setup_bot_for_test(bot, pEdict);
-   pEdict->v.origin = Vector(100, 0, 0);
-
-   setup_waypoint(0, Vector(100, 0, 0), W_FL_DOOR);
-   setup_waypoint(1, Vector(200, 0, 0));
-   bot.curr_waypoint_index = 0;
-   bot.f_waypoint_time = gpGlobals->time;
-
-   mock_WaypointFindPath_results[0] = 1;
-   mock_WaypointFindPath_count = 1;
-   mock_trace_hull_fn = trace_all_clear;
-
-   BotHeadTowardWaypoint(bot);
-
-   ASSERT_TRUE(bot.f_dont_avoid_wall_time > gpGlobals->time);
-   PASS();
-   return 0;
-}
-
 static int test_head_toward_jump_flag(void)
 {
    TEST("BotHeadTowardWaypoint: jump flag -> IN_JUMP");
@@ -8338,7 +8311,6 @@ int main(void)
    failures += test_head_toward_timeout_resets();
    failures += test_head_toward_touch_advances();
    failures += test_head_toward_loop_the_loop();
-   failures += test_head_toward_door_flag();
    failures += test_head_toward_jump_flag();
    failures += test_head_toward_goal_reached();
    failures += test_head_toward_camp_goal_reached();
