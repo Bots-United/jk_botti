@@ -10,6 +10,7 @@
 #include <dllapi.h>
 #include <h_export.h>
 #include <meta_api.h>
+#include <shake.h>
 
 #include "bot.h"
 #include "bot_func.h"
@@ -460,8 +461,9 @@ void BotClient_Valve_ScreenFade(void *p, int bot_index)
 {
    static int duration;
    static int hold_time;
-   //static int fade_flags;
-   float length;
+   static int fade_flags;
+   int alpha;
+   float fade_time;
 
    if (state == 0)
    {
@@ -476,14 +478,28 @@ void BotClient_Valve_ScreenFade(void *p, int bot_index)
    else if (state == 2)
    {
       state++;
-      //fade_flags = *(int *)p;
+      fade_flags = *(int *)p;
    }
    else if (state == 6)
    {
       state++;
 
-      length = (duration + hold_time) / 4096.0f;
-      bots[bot_index].blinded_time = gpGlobals->time + length - 2.0;
+      alpha = *(int *)p;
+
+      // new fade replaces the active one, and less than half opaque fade does not blind
+      bots[bot_index].blinded_time = gpGlobals->time;
+      if (alpha < 128)
+         return;
+
+      fade_time = duration / 4096.0f;
+
+      // fade-in starts opaque and is half clear in the middle
+      if (!(fade_flags & (FFADE_OUT | FFADE_STAYOUT)) && fade_time > 4.0f)
+         fade_time /= 2;
+      else
+         fade_time -= 2.0f;
+
+      bots[bot_index].blinded_time += hold_time / 4096.0f + fade_time;
    }
    else
    {

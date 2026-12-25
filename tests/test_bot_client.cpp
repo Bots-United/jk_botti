@@ -14,6 +14,7 @@
 #include <dllapi.h>
 #include <h_export.h>
 #include <meta_api.h>
+#include <shake.h>
 
 #include "bot.h"
 #include "bot_client.h"
@@ -85,6 +86,12 @@ static void send_ammo(void (*fn)(void *, int), int bot_index, int ammo_index, in
 {
    const int values[] = { ammo_index, ammount };
    send_ints(fn, bot_index, values, 2);
+}
+
+static void send_ScreenFade(int bot_index, float duration, float hold, int flags, int alpha)
+{
+   const int values[] = { (int)(duration * 4096), (int)(hold * 4096), flags, 255, 128, 0, alpha };
+   send_ints(BotClient_Valve_ScreenFade, bot_index, values, 7);
 }
 
 // ============================================================
@@ -764,6 +771,48 @@ static int test_ScreenFade_sub_second_not_truncated(void)
    return 0;
 }
 
+static int test_ScreenFade_faint(void)
+{
+   TEST("ScreenFade: faint fade does not blind, and ends blindness");
+   mock_reset();
+
+   bots[0].pEdict = mock_alloc_edict();
+   gpGlobals->time = 10.0f;
+
+   send_ScreenFade(0, 8.0f, 4.0f, FFADE_OUT, 60);
+   ASSERT_TRUE(bots[0].blinded_time <= gpGlobals->time);
+
+   // overcharged gauss
+   send_ScreenFade(0, 2.0f, 0.5f, FFADE_IN, 128);
+   ASSERT_FLOAT_NEAR(bots[0].blinded_time, 10.5f, 0.01f);
+
+   // client shows only the latest fade
+   send_ScreenFade(0, 8.0f, 4.0f, FFADE_OUT, 255);
+   ASSERT_FLOAT_NEAR(bots[0].blinded_time, 20.0f, 0.01f);
+   send_ScreenFade(0, 8.0f, 4.0f, FFADE_OUT, 60);
+   ASSERT_TRUE(bots[0].blinded_time <= gpGlobals->time);
+
+   PASS();
+   return 0;
+}
+
+static int test_ScreenFade_long_fade_in(void)
+{
+   TEST("ScreenFade: long fade-in blinds for half of the fade");
+   mock_reset();
+
+   bots[0].pEdict = mock_alloc_edict();
+   gpGlobals->time = 10.0f;
+
+   send_ScreenFade(0, 12.0f, 1.0f, FFADE_IN, 255);
+   ASSERT_FLOAT_NEAR(bots[0].blinded_time, 17.0f, 0.01f);
+   send_ScreenFade(0, 12.0f, 1.0f, FFADE_OUT, 255);
+   ASSERT_FLOAT_NEAR(bots[0].blinded_time, 21.0f, 0.01f);
+
+   PASS();
+   return 0;
+}
+
 // ============================================================
 // main
 // ============================================================
@@ -796,6 +845,8 @@ int main(void)
    fail |= test_DeathMsg_world_kill();
    fail |= test_ScreenFade_sets_blinded_time();
    fail |= test_ScreenFade_sub_second_not_truncated();
+   fail |= test_ScreenFade_faint();
+   fail |= test_ScreenFade_long_fade_in();
 
    printf("\n%d/%d tests passed\n", tests_passed, tests_run);
    return fail ? EXIT_FAILURE : EXIT_SUCCESS;
