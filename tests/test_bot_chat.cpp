@@ -872,6 +872,53 @@ static int test_LoadBotChat(void)
    remove_chat_file();
    PASS();
 
+   TEST("CRLF file loads the same as LF file");
+   reset_chat_state();
+   create_chat_file(
+      "[bot_chat]\r\n"
+      "hello\r\n"
+      "\r\n"
+      "!\r\n"
+      "[bot_taunt]\r\n"
+      "got you %n\r\n"
+      "[bot_whine]\r\n"
+      "why me\r\n"
+      "[bot_endgame]\r\n"
+      "gg\r"
+   );
+   LoadBotChat();
+   ASSERT_INT(bot_chat_count, 1);
+   ASSERT_STR(bot_chat[0].text, "hello");
+   ASSERT_INT(bot_taunt_count, 1);
+   ASSERT_STR(bot_taunt[0].text, "got you %n");
+   ASSERT_INT(bot_whine_count, 1);
+   ASSERT_STR(bot_whine[0].text, "why me");
+   ASSERT_INT(bot_endgame_count, 1);
+   ASSERT_STR(bot_endgame[0].text, "gg");
+   remove_chat_file();
+   PASS();
+
+   TEST("long line is cut to 80 chars, rest is not a message");
+   reset_chat_state();
+   {
+      char content[1024];
+      char text[401];
+      memset(text, 'a', sizeof(text) - 1);
+      text[400] = 0;
+      snprintf(content, sizeof(content), "[bot_chat]\n%.80s\n%.81s\n!%s\nlast\n",
+               text, text, text);
+      create_chat_file(content);
+   }
+   LoadBotChat();
+   ASSERT_INT(bot_chat_count, 4);
+   ASSERT_INT((int)strlen(bot_chat[0].text), 80);
+   ASSERT_INT((int)strlen(bot_chat[1].text), 80);
+   ASSERT_INT((int)strlen(bot_chat[2].text), 80);
+   ASSERT_INT(bot_chat[2].can_modify, FALSE);
+   ASSERT_STR(bot_chat[3].text, "last");
+   remove_chat_file();
+   PASS();
+
    TEST("lines before first section are ignored");
    reset_chat_state();
    create_chat_file(

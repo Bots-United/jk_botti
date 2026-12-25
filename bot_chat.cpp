@@ -73,7 +73,6 @@ void LoadBotChat(void)
    FILE *bfp;
    char filename[256];
    char buffer[256];
-   char *stat;
    int section = -1;
    int i, length;
 
@@ -99,24 +98,14 @@ void LoadBotChat(void)
 
    while (bfp != NULL)
    {
-      stat = fgets(buffer, 80, bfp);
-
-      if (stat == NULL)
+      if (!UTIL_ReadLine(bfp, buffer, sizeof(buffer)))
       {
          fclose(bfp);
          bfp = NULL;
          continue;
       }
 
-      buffer[80] = 0;  // truncate lines longer than 80 characters
-
       length = strlen(buffer);
-
-      if (length > 0 && buffer[length-1] == '\n')
-      {
-         buffer[length-1] = 0;  // remove '\n'
-         length--;
-      }
 
       if (strcmp(buffer, "[bot_chat]") == 0)
       {

@@ -12,6 +12,25 @@ inline int UTIL_IsStringEmpty(const char *str)
    return str[0] == '\0';
 }
 
+// Read one text line without its LF or CRLF. The part that does not fit is skipped.
+inline qboolean UTIL_ReadLine(FILE *fp, char *line, int sizeof_line)
+{
+   int ch;
+   int len = 0;
+
+   while ((ch = fgetc(fp)) != EOF && ch != '\n')
+   {
+      if (len < sizeof_line - 1)
+         line[len++] = ch;
+   }
+
+   if (len > 0 && line[len-1] == '\r')
+      len--;
+   line[len] = 0;
+
+   return ch != EOF || len > 0;
+}
+
 void null_terminate_buffer(char *buf, const size_t maxlen);
 
 double UTIL_GetSecs(void);
