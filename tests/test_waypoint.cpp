@@ -2188,6 +2188,21 @@ static int test_WaypointFindNearest(void)
    }
    PASS();
 
+   TEST("off ladder: skips ladders and what is above");
+   reset_waypoint_state();
+   {
+      edict_t *pEntity = mock_alloc_edict();
+      setup_waypoint(0, Vector(50,0,0), W_FL_LADDER, 0);
+      setup_waypoint(1, Vector(0,0,49), 0, 0);
+      ASSERT_INT(WaypointFindNearestOffLadder(pEntity, 9999.0), -1);
+      ASSERT_INT(WaypointFindNearest(pEntity, 9999.0), 1);
+      setup_waypoint(2, Vector(200,0,48), 0, 0);
+      setup_waypoint(3, Vector(300,0,-200), 0, 0);
+      ASSERT_INT(WaypointFindNearestOffLadder(pEntity, 9999.0), 2);
+      ASSERT_INT(WaypointFindNearestOffLadder(pEntity, 150.0), -1);
+   }
+   PASS();
+
    TEST("b_traceline selects TraceLine vs TraceHull");
    reset_waypoint_state();
    {

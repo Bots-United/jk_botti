@@ -3459,7 +3459,10 @@ static int test_shoots_breakable(void)
    {
       bot_shoot_breakables = mode;
       ASSERT_INT(BotShootsBreakable(testbot, pBreakable), mode != 0);
+      ASSERT_INT(BotCanShootBreakable(pBreakable), mode != 0);
    }
+   ASSERT_FALSE(BotCanShootBreakable(pOther));
+   ASSERT_FALSE(BotCanShootBreakable(NULL));
    ASSERT_FALSE(BotShootsBreakable(testbot, pOther));
    ASSERT_FALSE(BotShootsBreakable(testbot, NULL));
    for (int i = 0; i < 5; i++)
@@ -3482,6 +3485,7 @@ static int test_shoots_breakable(void)
    TEST("only when bot shoots");
    b_botdontshoot = TRUE;
    ASSERT_FALSE(BotShootsBreakable(testbot, pBreakable));
+   ASSERT_FALSE(BotCanShootBreakable(pBreakable));
    b_botdontshoot = FALSE;
    testbot.b_low_health = TRUE;
    ASSERT_FALSE(BotShootsBreakable(testbot, pBreakable));
@@ -3498,6 +3502,7 @@ static int test_shoots_breakable(void)
    ASSERT_TRUE(BotShootsBreakable(testbot, pBreakable));
    testbot.pEdict->v.weapons = 0;
    ASSERT_FALSE(BotShootsBreakable(testbot, pBreakable));
+   ASSERT_TRUE(BotCanShootBreakable(pBreakable));
    PASS();
 
    return 0;

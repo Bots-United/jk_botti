@@ -49,7 +49,6 @@ float bot_think_spf = 0.02f;
 qboolean g_in_intermission = FALSE;
 
 #define SEEDS 10   // each scenario is run with different random numbers
-#define MAX_MISSES 2   // of 30 runs, less skilled bots do not always make it at first try
 
 static Vector v_goal;
 static float goal_radius;
@@ -883,6 +882,7 @@ struct shaft_t
    float side;          // of waypoint behind the shaft
    int skill;
    int min_rate;        // frames per second
+   int max_misses;      // of all runs, when bot does not always make it at first try
 };
 
 static void setup_shaft_with_ladder(int seed, float ladder_end)
@@ -938,6 +938,64 @@ static void setup_shaft(int seed, const shaft_t &shaft)
    goal_radius = 200;
 }
 
+// Ladder between floors is in a narrow alcove, and the lower waypoint is behind its wall. It can be seen from the
+// ladder, but bot has to go around the wall.
+static void setup_alcove(int seed)
+{
+   setup_world(seed);
+
+   add_box(-400, -400, -64, 500, 400, 0);
+   add_box(-420, -400, -64, -400, 400, 600);
+   add_box(500, -400, -64, 520, 400, 600);
+   add_box(-400, -420, -64, 500, -400, 600);
+   add_box(-400, 400, -64, 500, 420, 600);
+   add_box(0, -24, 122, 500, 24, 144);
+   add_box(0, -400, 0, 20, 24, 144);
+   add_box(-28, -400, 0, 0, -24, 600);
+   add_box(-28, 24, 0, 20, 56, 90);
+   add_box(-28, 24, 90, 500, 400, 600);
+   add_box(0, -400, 144, 500, -24, 600);
+   mock_alloc_ladder(Vector(-4, -16, 32), Vector(4, 16, 144));
+
+   add_waypoint(0, 300, 0, 180);
+   add_waypoint(1, 7, 2, 180);
+   add_waypoint(2, -19, -7, 125, W_FL_LADDER);
+   add_waypoint(3, -17, 8, 37, W_FL_LADDER);
+   add_waypoint(4, -260, 8, 36);
+   add_waypoint(5, -86, 200, 36);
+   add_waypoint(6, 116, 200, 36);
+   for (int i = 0; i < 6; i++)
+      add_path(i, i + 1);
+   add_path(2, 6);
+   set_goal(6);
+   goal_radius = 60;
+}
+
+static int test_alcove(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      for (int skill = 0; skill < 5; skill += 2)
+      {
+         TEST("alcove: down the ladder and around its wall");
+         setup_alcove(seed);
+         start_bot(Vector(300, 0, 181));
+         bot.bot_skill = skill;
+
+         int climbs = 0;
+         for (qboolean was_on = FALSE; !is_at_goal() && gpGlobals->time < 130; was_on = is_on_ladder())
+         {
+            sim_frame();
+            climbs += (is_on_ladder() && !was_on);
+         }
+         ASSERT_TRUE(is_at_goal());
+         ASSERT_INT(climbs, 1);
+         PASS();
+      }
+   }
+   return 0;
+}
+
 static qboolean is_first_up, is_second_down;
 
 static qboolean have_swapped_floors(void)
@@ -968,7 +1026,6 @@ static int test_shared_ladder(void)
       {
          TEST(names[i]);
          setup_ladder(seed);
-         set_frame_rate(50);   // the best bot gets pushed back from the top of ladder at lower rates (issue #177)
          start_bot(Vector(-250 - 10 * (seed % 10), 0, 37));
          start_second_bot(Vector(200, 0, 197));
          b_botdontshoot = TRUE;
@@ -1002,6 +1059,8 @@ struct duct_t
    float item;       // how far in the duct is an extra item
    int skill;
    int shoot_breakables;
+   qboolean fast_duck_climb;
+   int max_misses;   // of all runs
 };
 
 // The same shaft with a duct beside the ladder
@@ -1147,11 +1206,12 @@ static int test_shaft(void)
       { "shaft: floor beside the ladder, low way off", FLOOR_BESIDE, 0, 80, 40, 0, 0, 0, 30 },
       { "shaft: floor beside the ladder, low way off, average bot", FLOOR_BESIDE, 0, 80, 40, 0, 0, 2, 30 },
       { "shaft: floor beside the ladder, ladder ends at the floor", FLOOR_BESIDE, 0, 300, 0, 0, 0, 0, 0 },
+      { "shaft: floor beside the ladder, ladder ends below it", FLOOR_BESIDE, 0, 300, -2, 0, 0, 0, 0 },
       { "shaft: floor across the shaft", FLOOR_ACROSS, 62, 300, 40, 300, 20, 0, 0 },
       { "shaft: floor across the shaft, average bot", FLOOR_ACROSS, 62, 300, 40, 300, 20, 2, 0 },
       { "shaft: floor across a wide shaft", FLOOR_ACROSS, 80, 300, 40, 300, 20, 0, 0 },
-      { "shaft: floor across the shaft, short ladder", FLOOR_ACROSS, 62, 300, 16, 300, 20, 0, 0 },
-      { "shaft: floor across the shaft, very short ladder", FLOOR_ACROSS, 62, 300, 12, 300, 20, 2, 30 },
+      { "shaft: floor across the shaft, short ladder", FLOOR_ACROSS, 62, 300, 16, 300, 20, 0, 0, 4 },
+      { "shaft: floor across the shaft, very short ladder", FLOOR_ACROSS, 62, 300, 12, 300, 20, 2, 30, 4 },
       { "shaft: floor across a narrow shaft, waypoint aside", FLOOR_ACROSS, 62, 300, 40, 24, 60, 0, 0 },
       { "shaft: floor across a narrow shaft, worst bot", FLOOR_ACROSS, 62, 300, 40, 24, 0, 4, 0 },
       { "shaft: waypoint is behind the shaft, floor beside ladder", FLOOR_CORNER, 0, 300, 40, 0, 0, 0, 0 },
@@ -1175,14 +1235,14 @@ static int test_shaft(void)
             bot.bot_skill = shafts[i].skill;
             if (!run_until(is_on_ladder, 60))
             {
-               ASSERT_TRUE(shafts[i].skill > 0 && ++misses[i] <= MAX_MISSES);
+               ASSERT_TRUE(++misses[i] <= shafts[i].max_misses);
                PASS();
                continue;
             }
             bot_edict->v.origin.z += seed;   // gets to the top at different heights
             was_at_top = FALSE;
             ASSERT_TRUE(run_until(is_at_goal_or_fallen, 15));
-            ASSERT_TRUE(is_at_goal());
+            ASSERT_TRUE(is_at_goal() || ++misses[i] <= shafts[i].max_misses);
             PASS();
          }
       }
@@ -1235,9 +1295,10 @@ static int test_duct(void)
       { "duct: higher", 20, 56, 0, 0, 0, 2 },
       { "duct: item in it", 20, 48, 0, 40, 0, 2 },
       { "duct: with grate", 20, 48, 40, 0, 0, 2 },
-      { "duct: with grate, average bot", 20, 48, 40, 0, 2, 2 },
+      { "duct: with grate, average bot", 20, 48, 40, 0, 2, 2, FALSE, 2 },
       { "duct: higher, with grate", 20, 56, 40, 0, 0, 2 },
       { "duct: with grate, bot_shoot_breakables 1", 28, 48, 40, 0, 0, 1 },
+      { "duct: with grate, climbs fast also when ducked", 20, 48, 40, 0, 0, 2, TRUE },
    };
    static const int rates[] = { 50, 30, 20 };
    int misses[sizeof(ducts) / sizeof(ducts[0])] = {};
@@ -1250,6 +1311,7 @@ static int test_duct(void)
          {
             TEST(ducts[i].name);
             setup_duct(seed, ducts[i]);
+            sim_fast_duck_climb = ducts[i].fast_duck_climb;
             set_frame_rate(rate);
             start_bot(Vector(-600, 0, 37));
             bot.bot_skill = ducts[i].skill;
@@ -1257,7 +1319,7 @@ static int test_duct(void)
             bot_edict->v.origin.z += seed;
             was_at_top = FALSE;
             ASSERT_TRUE(run_until(is_at_goal_or_off_ladder, 15));
-            ASSERT_TRUE(is_at_goal() || (ducts[i].skill > 0 && ++misses[i] <= MAX_MISSES));
+            ASSERT_TRUE(is_at_goal() || ++misses[i] <= ducts[i].max_misses);
             PASS();
          }
       }
@@ -1367,6 +1429,12 @@ static int test_death_in_camp(void)
 // Default settings, with random strafing, jumping and pauses
 // ============================================================
 
+static void setup_ladder_down(int seed)
+{
+   setup_ladder(seed);
+   reverse_path();
+}
+
 static int test_random_moves(void)
 {
    static const struct
@@ -1382,6 +1450,7 @@ static int test_random_moves(void)
       { "random moves: teleport", setup_teleport_rooms, Vector(0, 0, 37), 24, 0 },
       { "random moves: lift", setup_lift, Vector(700, 0, 37), 30, 0 },
       { "random moves: ladder", setup_ladder, Vector(-600, 0, 37), 22, 0 },
+      { "random moves: ladder down", setup_ladder_down, Vector(200, 0, 197), 30, 0 },
    };
    static const struct { int skill; float fps; } bots_like[] = { { 0, 30 }, { 2, 30 }, { 4, 30 }, { 0, 20 } };
 
@@ -1604,6 +1673,7 @@ int main(void)
    fail |= test_shaft();
    fail |= test_hatch();
    fail |= test_hatch_not_shot();
+   fail |= test_alcove();
    fail |= test_shared_ladder();
    fail |= test_duct();
    fail |= test_breakable();

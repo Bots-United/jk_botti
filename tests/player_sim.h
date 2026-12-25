@@ -2,8 +2,7 @@
 // JK_Botti - simple player physics and game rules for scenario tests
 //
 // Moves players in box_world.h with speeds and buttons that bots give to pfnRunPlayerMove. Follows
-// pm_shared.c of the game where it matters for bots: friction, air control, ducking, long jump, steps
-// and ladders. No water.
+// pm_shared.c of the game and order of things in the engine. No water, pushing or conveyors.
 //
 
 #ifndef PLAYER_SIM_H
@@ -18,11 +17,18 @@
 #define SIM_RESPAWN_TIME   1.0f
 #define SIM_AMMO           100
 #define SIM_LIFT_SPEED     200.0f
+#define SIM_MAX_SPEED      320.0f
+#define SIM_FRICTION       4.0f
+#define SIM_EDGE_FRICTION  2.0f
+#define SIM_STOP_SPEED     100.0f
+#define SIM_ACCELERATE     10.0f
+#define SIM_STEP_SIZE      18.0f
+#define SIM_CLIMB_SPEED    200.0f
+#define SIM_DUCK_SPEED     0.333f  // compared to standing
+#define SIM_DUCK_TIME      400     // ms, for getting down
 
 typedef struct
 {
-   int old_buttons;
-   float duck_start;       // >0 when going down
    float die_time;
    float next_shot;
    float gauss_start;      // >0 when charging
@@ -49,6 +55,7 @@ static sim_player_t sim_players[SIM_MAX_PLAYERS + 1];
 static sim_lift_t sim_lift;
 static unsigned int sim_weapons;   // given on spawn
 static qboolean sim_longjump;      // given on spawn
+static qboolean sim_fast_duck_climb;   // some game dlls do not slow down ducked player on ladder
 static float sim_frame_time = 1.0f / 30.0f;   // default of botthinkfps
 
 static string_t sim_string(const char *text) { return (string_t)(long)text; }
@@ -94,8 +101,7 @@ static void sim_trace_box(const Vector &v1, const Vector &v2, const float *exten
       return;
    }
 
-   // stop just before the surface, same as box_world_trace()
-   ptr->flFraction = fmaxf(0.0f, enter - 0.03f / (v2 - v1).Length());
+   ptr->flFraction = fmaxf(0.0f, enter - TRACE_EPSILON / fabs(v2[axis] - v1[axis]));
    ptr->vecPlaneNormal = Vector(0, 0, 0);
    ptr->vecPlaneNormal[axis] = (v2[axis] > v1[axis]) ? -1.0f : 1.0f;
    ptr->vecEndPos = v1 + (v2 - v1) * ptr->flFraction;
@@ -191,7 +197,9 @@ static void sim_spawn(edict_t *e)
    sim_link(e);
 
    player.spawns++;
-   player.duck_start = player.next_shot = player.gauss_start = 0;
+   player.next_shot = player.gauss_start = 0;
+   e->v.oldbuttons = 0;
+   e->v.bInDuck = e->v.flDuckTime = 0;
    player.gauss_ammo_used = 0;
 
    if (e != &mock_edicts[SIM_BOT])
@@ -265,34 +273,63 @@ static void sim_check_ground(edict_t *e)
    e->v.groundentity = tr.pHit;
 }
 
+// Moving lift can leave player partly inside of floor or wall, and rounding inside of other player.
+static void sim_unstick(edict_t *e)
+{
+   int hull = (e->v.flags & FL_DUCKING) ? head_hull : human_hull;
+
+   if (sim_has_room(e, e->v.origin, hull, dont_ignore_monsters))
+      return;
+
+   for (int i = 1; i <= 18; i++)
+      for (int x = -1; x <= 1; x++)
+         for (int y = -1; y <= 1; y++)
+            for (int z = 0; z <= 1; z++)
+               if (sim_has_room(e, e->v.origin + Vector(x, y, z) * i, hull, dont_ignore_monsters))
+               {
+                  e->v.origin = e->v.origin + Vector(x, y, z) * i;
+                  return;
+               }
+}
+
+static void sim_unduck(edict_t *e)
+{
+   Vector v_origin = e->v.origin + Vector(0, 0, (e->v.flags & FL_ONGROUND) ? 18 : 0);
+
+   if (!sim_has_room(e, v_origin, human_hull, dont_ignore_monsters))
+      return;
+
+   sim_set_hull(e, FALSE);
+   e->v.bInDuck = e->v.flDuckTime = 0;
+   e->v.origin = v_origin;
+   sim_check_ground(e);
+}
+
 static void sim_duck(edict_t *e, int buttons)
 {
-   sim_player_t &player = sim_player(e);
-   qboolean on_ground = (e->v.flags & FL_ONGROUND) != 0;
-
-   if (buttons & IN_DUCK)
+   if (!(buttons & IN_DUCK))
    {
-      if (e->v.flags & FL_DUCKING)
-         return;
-      if (player.duck_start <= 0)
-         player.duck_start = gpGlobals->time;
-      if (on_ground && gpGlobals->time - player.duck_start < 0.4f)
-         return;
-      sim_set_hull(e, TRUE);
-      if (on_ground)
-         e->v.origin.z -= 18;
+      if (e->v.bInDuck || (e->v.flags & FL_DUCKING))
+         sim_unduck(e);
       return;
    }
 
-   player.duck_start = 0;
-   if (!(e->v.flags & FL_DUCKING))
+   if (!(e->v.oldbuttons & IN_DUCK) && !(e->v.flags & FL_DUCKING))
+   {
+      e->v.flDuckTime = 1000;
+      e->v.bInDuck = TRUE;
+   }
+
+   const qboolean on_ground = (e->v.flags & FL_ONGROUND) != 0;
+   if (!e->v.bInDuck || (on_ground && e->v.flDuckTime > 1000 - SIM_DUCK_TIME))
       return;
 
-   Vector v_origin = e->v.origin + Vector(0, 0, on_ground ? 18 : 0);
-   if (sim_has_room(e, v_origin, human_hull))
+   sim_set_hull(e, TRUE);
+   e->v.bInDuck = FALSE;
+   if (on_ground)
    {
-      sim_set_hull(e, FALSE);
-      e->v.origin = v_origin;
+      e->v.origin.z -= 18;
+      sim_check_ground(e);
    }
 }
 
@@ -300,49 +337,153 @@ static void sim_accelerate(edict_t *e, const Vector &v_dir, float speed, float l
 {
    float add = fminf(speed, limit) - DotProduct(e->v.velocity, v_dir);
    if (add > 0)
-      e->v.velocity = e->v.velocity + v_dir * fminf(add, 10.0f * speed * dt);
+      e->v.velocity = e->v.velocity + v_dir * fminf(add, SIM_ACCELERATE * speed * dt);
 }
 
-static Vector sim_slide(const edict_t *e, Vector v_origin, Vector &v_velocity, float dt)
+static Vector sim_clip_velocity(const Vector &v_velocity, const Vector &v_normal)
 {
-   for (int i = 0; i < 4 && dt > 0; i++)
+   Vector v_out = v_velocity - v_normal * DotProduct(v_velocity, v_normal);
+
+   for (int i = 0; i < 3; i++)
+      if (v_out[i] > -0.1f && v_out[i] < 0.1f)
+         v_out[i] = 0;
+   return v_out;
+}
+
+// Slides along all the surfaces that are in the way
+static void sim_fly_move(edict_t *e, float dt)
+{
+   const Vector v_primal = e->v.velocity;
+   Vector v_original = e->v.velocity, planes[5];
+   int num_planes = 0;
+   float moved = 0;
+
+   for (int bump = 0; bump < 4 && !e->v.velocity.is_zero_vector(); bump++)
    {
       TraceResult tr;
-      sim_trace_player(e, v_origin, v_origin + v_velocity * dt, tr);
-      if (tr.fStartSolid)
+
+      sim_trace_player(e, e->v.origin, e->v.origin + e->v.velocity * dt, tr);
+      if (tr.fAllSolid || tr.fStartSolid)
          break;
-      v_origin = tr.vecEndPos;
+
+      moved += tr.flFraction;
+      if (tr.flFraction > 0)
+      {
+         e->v.origin = tr.vecEndPos;
+         v_original = e->v.velocity;
+         num_planes = 0;
+      }
       if (tr.flFraction >= 1.0f)
-         break;
+         return;
+
       dt -= dt * tr.flFraction;
-      v_velocity = v_velocity - tr.vecPlaneNormal * DotProduct(v_velocity, tr.vecPlaneNormal);
+      planes[num_planes++] = tr.vecPlaneNormal;
+
+      if (e->v.movetype == MOVETYPE_WALK && !(e->v.flags & FL_ONGROUND))
+      {
+         Vector v_new = v_original;
+
+         for (int i = 0; i < num_planes; i++)
+         {
+            v_new = sim_clip_velocity(v_original, planes[i]);
+            if (planes[i].z > 0.7f)
+               v_original = v_new;
+         }
+         e->v.velocity = v_original = v_new;
+         continue;
+      }
+
+      int i, j;
+      for (i = 0; i < num_planes; i++)
+      {
+         e->v.velocity = sim_clip_velocity(v_original, planes[i]);
+         for (j = 0; j < num_planes; j++)
+            if (j != i && DotProduct(e->v.velocity, planes[j]) < 0)
+               break;
+         if (j == num_planes)
+            break;
+      }
+
+      if (i == num_planes)
+      {
+         if (num_planes != 2)
+         {
+            e->v.velocity = Vector(0, 0, 0);
+            break;
+         }
+         const Vector v_crease = CrossProduct(planes[0], planes[1]);
+         e->v.velocity = v_crease * DotProduct(v_crease, e->v.velocity);
+      }
+
+      if (DotProduct(e->v.velocity, v_primal) <= 0)
+      {
+         e->v.velocity = Vector(0, 0, 0);
+         break;
+      }
    }
-   return v_origin;
+
+   if (moved <= 0)
+      e->v.velocity = Vector(0, 0, 0);
 }
 
-static void sim_walk_move(edict_t *e, float dt)
+static void sim_walk_move(edict_t *e, const Vector &v_dir, float speed, float dt)
 {
-   Vector v_start = e->v.origin, v_low = e->v.velocity, v_high = e->v.velocity;
-   Vector v_direct = sim_slide(e, v_start, v_low, dt);
+   TraceResult tr;
 
-   if (!(e->v.flags & FL_ONGROUND))
+   e->v.velocity.z = 0;
+   sim_accelerate(e, v_dir, speed, speed, dt);
+   if (e->v.velocity.Length() < 1.0f)
    {
-      e->v.origin = v_direct;
-      e->v.velocity = v_low;
+      e->v.velocity = Vector(0, 0, 0);
       return;
    }
 
-   // over a step when that gets farther
-   TraceResult tr;
-   sim_trace_player(e, v_start, v_start + Vector(0, 0, 18), tr);
-   Vector v_over = sim_slide(e, tr.vecEndPos, v_high, dt);
-   sim_trace_player(e, v_over, v_over - Vector(0, 0, 18), tr);
-   v_over = tr.vecEndPos;
+   const Vector v_start = e->v.origin, v_velocity = e->v.velocity;
 
-   qboolean over = tr.vecPlaneNormal.z > 0.7f && !tr.fStartSolid &&
-      (v_over - v_start).Make2D().Length() > (v_direct - v_start).Make2D().Length() + 0.1f;
-   e->v.origin = over ? v_over : v_direct;
-   e->v.velocity = over ? v_high : v_low;
+   sim_trace_player(e, v_start, v_start + v_velocity * dt, tr);
+   if (tr.flFraction >= 1.0f)
+   {
+      e->v.origin = tr.vecEndPos;
+      return;
+   }
+
+   sim_fly_move(e, dt);
+   const Vector v_low = e->v.origin, v_low_velocity = e->v.velocity;
+
+   // over a step when that gets at least as far
+   e->v.origin = v_start;
+   e->v.velocity = v_velocity;
+   sim_trace_player(e, v_start, v_start + Vector(0, 0, SIM_STEP_SIZE), tr);
+   if (!tr.fStartSolid)
+      e->v.origin = tr.vecEndPos;
+   sim_fly_move(e, dt);
+   sim_trace_player(e, e->v.origin, e->v.origin - Vector(0, 0, SIM_STEP_SIZE), tr);
+   if (!tr.fStartSolid)
+      e->v.origin = tr.vecEndPos;
+
+   if (tr.vecPlaneNormal.z < 0.7f || (v_low - v_start).Make2D().Length() > (e->v.origin - v_start).Make2D().Length())
+   {
+      e->v.origin = v_low;
+      e->v.velocity = v_low_velocity;
+   }
+   else
+      e->v.velocity.z = v_low_velocity.z;
+}
+
+static void sim_friction(edict_t *e, float dt)
+{
+   const float speed = e->v.velocity.Length();
+   if (speed < 0.1f)
+      return;
+
+   // stops faster in front of a drop
+   Vector v_ahead = e->v.origin + e->v.velocity * (16.0f / speed);
+   v_ahead.z = e->v.origin.z + e->v.mins.z;
+   TraceResult tr;
+   sim_trace_player(e, v_ahead, v_ahead - Vector(0, 0, 34), tr);
+
+   const float friction = SIM_FRICTION * ((tr.flFraction >= 1.0f) ? SIM_EDGE_FRICTION : 1.0f);
+   e->v.velocity = e->v.velocity * (fmaxf(0, speed - fmaxf(speed, SIM_STOP_SPEED) * friction * dt) / speed);
 }
 
 static edict_t *sim_find_ladder(const edict_t *e)
@@ -358,90 +499,128 @@ static edict_t *sim_find_ladder(const edict_t *e)
    return NULL;
 }
 
-static void sim_ladder_move(edict_t *e, edict_t *pLadder, const Vector &v_angles, int buttons, float dt)
+static void sim_ladder_velocity(edict_t *e, edict_t *pLadder, const Vector &v_angles, int buttons)
 {
    TraceResult tr;
-   g_engfuncs.pfnTraceModel(e->v.origin, (pLadder->v.absmin + pLadder->v.absmax) * 0.5f, point_hull, pLadder, &tr);
-   Vector v_normal = tr.vecPlaneNormal;
 
    e->v.movetype = MOVETYPE_FLY;
+
+   g_engfuncs.pfnTraceModel(e->v.origin, (pLadder->v.absmin + pLadder->v.absmax) * 0.5f, point_hull, pLadder, &tr);
+   if (tr.flFraction >= 1.0f)
+      return;
+
+   const Vector v_normal = tr.vecPlaneNormal;
 
    if (buttons & IN_JUMP)
    {
       e->v.movetype = MOVETYPE_WALK;
       e->v.velocity = v_normal * 270.0f;
-   }
-   else
-   {
-      const float speed = (e->v.flags & FL_DUCKING) ? 200.0f * 0.333f : 200.0f;
-      float forward = ((buttons & IN_FORWARD) ? speed : 0.0f) - ((buttons & IN_BACK) ? speed : 0.0f);
-      float side = ((buttons & IN_MOVERIGHT) ? speed : 0.0f) - ((buttons & IN_MOVELEFT) ? speed : 0.0f);
-      Vector v_move = UTIL_AnglesToForward(v_angles) * forward + UTIL_AnglesToRight(v_angles) * side;
-      float away = DotProduct(v_move, v_normal);
-
-      // moving towards the ladder goes up
-      e->v.velocity = v_move - v_normal * away - Vector(0, 0, away);
-      if ((e->v.flags & FL_ONGROUND) && away > 0)
-         e->v.velocity = e->v.velocity + v_normal * 200.0f;
+      return;
    }
 
-   e->v.origin = sim_slide(e, e->v.origin, e->v.velocity, dt);
-   sim_check_ground(e);
+   const float speed = SIM_CLIMB_SPEED * (((e->v.flags & FL_DUCKING) && !sim_fast_duck_climb) ? SIM_DUCK_SPEED : 1.0f);
+   const float forward = ((buttons & IN_FORWARD) ? speed : 0.0f) - ((buttons & IN_BACK) ? speed : 0.0f);
+   const float side = ((buttons & IN_MOVERIGHT) ? speed : 0.0f) - ((buttons & IN_MOVELEFT) ? speed : 0.0f);
+   const Vector v_move = UTIL_AnglesToForward(v_angles) * forward + UTIL_AnglesToRight(v_angles) * side;
+   const float away = DotProduct(v_move, v_normal);
+
+   // moving towards the ladder goes up, but not when right above it
+   const Vector v_up = CrossProduct(v_normal, CrossProduct(Vector(0, 0, 1), v_normal).Normalize());
+   e->v.velocity = v_move - v_normal * away - v_up * away;
+
+   // only what is right below the center of player counts as floor
+   if (away > 0 && POINT_CONTENTS(e->v.origin + Vector(0, 0, e->v.mins.z - 1)) == CONTENTS_SOLID)
+      e->v.velocity = e->v.velocity + v_normal * SIM_CLIMB_SPEED;
 }
 
-static void sim_ground_and_air_move(edict_t *e, const Vector &v_angles, float forwardmove, float sidemove, int buttons, float dt)
+static void sim_jump(edict_t *e, const Vector &v_angles, float half_gravity)
 {
-   sim_player_t &player = sim_player(e);
-   const Vector v_yaw(0, v_angles.y, 0);
-   Vector v_wish = UTIL_AnglesToForward(v_yaw) * forwardmove + UTIL_AnglesToRight(v_yaw) * sidemove;
-   float speed = fminf(v_wish.Length(), CVAR_GET_FLOAT("sv_maxspeed"));
-   Vector v_dir = (speed > 0) ? v_wish.Normalize() : Vector(0, 0, 0);
+   if (!(e->v.flags & FL_ONGROUND) || (e->v.oldbuttons & IN_JUMP))
+      return;
 
-   if (e->v.flags & FL_DUCKING)
-      speed *= 0.333f;
+   const float speed = e->v.velocity.Length();
 
-   if ((e->v.flags & FL_ONGROUND) && (buttons & IN_JUMP) && !(player.old_buttons & IN_JUMP))
+   e->v.flags &= ~FL_ONGROUND;
+   if (speed > 1.7f * SIM_MAX_SPEED)
+      e->v.velocity = e->v.velocity * (1.7f * SIM_MAX_SPEED / speed * 0.65f);
+
+   if (sim_longjump && e == &mock_edicts[SIM_BOT] && (e->v.button & IN_DUCK) && e->v.flDuckTime > 0 && e->v.velocity.Length() > 50)
    {
-      if (sim_longjump && e == &mock_edicts[SIM_BOT] && (buttons & IN_DUCK) && !(e->v.flags & FL_DUCKING) &&
-          e->v.velocity.Length() > 50)
-      {
-         // shorter when looking up or down
-         e->v.velocity = UTIL_AnglesToForward(v_angles) * LONGJUMP_SPEED;
-         e->v.velocity.z = LONGJUMP_UP_SPEED;
-      }
-      else
-         e->v.velocity.z = JUMP_UP_SPEED;
-      e->v.flags &= ~FL_ONGROUND;
+      // shorter when looking up or down
+      e->v.velocity = UTIL_AnglesToForward(v_angles) * LONGJUMP_SPEED;
+      e->v.velocity.z = LONGJUMP_UP_SPEED;
    }
+   else
+      e->v.velocity.z = JUMP_UP_SPEED;
+
+   e->v.velocity.z -= half_gravity;
+}
+
+static void sim_ground_and_air_move(edict_t *e, const Vector &v_angles, float forwardmove, float sidemove, int buttons, qboolean on_ladder, float dt)
+{
+   const float half_gravity = SIM_GRAVITY * dt * 0.5f;
+   const Vector v_yaw(0, v_angles.y, 0);
+   const Vector v_wish = UTIL_AnglesToForward(v_yaw) * forwardmove + UTIL_AnglesToRight(v_yaw) * sidemove;
+   const float speed = v_wish.Length();
+   const Vector v_dir = (speed > 0) ? v_wish.Normalize() : Vector(0, 0, 0);
+
+   e->v.velocity.z -= half_gravity;
+
+   if ((buttons & IN_JUMP) && !on_ladder)
+      sim_jump(e, v_angles, half_gravity);
 
    if (e->v.flags & FL_ONGROUND)
    {
-      float current = e->v.velocity.Make2D().Length();
       e->v.velocity.z = 0;
-      if (current > 0.1f)
-         e->v.velocity = e->v.velocity * (fmaxf(0, current - fmaxf(current, 100) * 4 * dt) / current);
-      sim_accelerate(e, v_dir, speed, speed, dt);
+      sim_friction(e, dt);
+      sim_walk_move(e, v_dir, speed, dt);
    }
    else
    {
-      e->v.velocity.z -= SIM_GRAVITY * dt * 0.5f;
       sim_accelerate(e, v_dir, speed, 30.0f, dt);
+      sim_fly_move(e, dt);
    }
 
-   float fall_speed = -e->v.velocity.z;
-   qboolean was_on_ground = (e->v.flags & FL_ONGROUND) != 0;
-
-   sim_walk_move(e, dt);
    sim_check_ground(e);
 
-   if (!(e->v.flags & FL_ONGROUND))
-      e->v.velocity.z -= SIM_GRAVITY * dt * 0.5f;
-   else
-   {
+   if (e->v.flags & FL_ONGROUND)
       e->v.velocity.z = 0;
-      if (!was_on_ground && fall_speed > 580.0f)
-         sim_damage(e, (fall_speed - 580.0f) * 100.0f / (1024.0f - 580.0f));
-   }
+   else
+      e->v.velocity.z -= half_gravity;
+}
+
+static void sim_move(edict_t *e, const Vector &v_angles, float forwardmove, float sidemove, int buttons, int msec)
+{
+   const float dt = msec * 0.001f;
+   const float speed = sqrtf(forwardmove * forwardmove + sidemove * sidemove);
+   float scale = (speed > SIM_MAX_SPEED) ? SIM_MAX_SPEED / speed : 1.0f;
+
+   e->v.flDuckTime = MAX(0, e->v.flDuckTime - msec);
+   sim_unstick(e);
+   sim_check_ground(e);
+
+   const float fall_speed = (e->v.flags & FL_ONGROUND) ? 0.0f : -e->v.velocity.z;
+   edict_t *pLadder = sim_find_ladder(e);
+
+   if (e->v.flags & FL_DUCKING)
+      scale *= SIM_DUCK_SPEED;
+   sim_duck(e, buttons);
+
+   if (pLadder != NULL)
+      sim_ladder_velocity(e, pLadder, v_angles, buttons);
+   else
+      e->v.movetype = MOVETYPE_WALK;
+
+   if ((e->v.flags & FL_ONGROUND) && (buttons & IN_USE))
+      e->v.velocity = e->v.velocity * 0.3f;
+
+   if (e->v.movetype == MOVETYPE_FLY)
+      sim_fly_move(e, dt);
+   else
+      sim_ground_and_air_move(e, v_angles, forwardmove * scale, sidemove * scale, buttons, pLadder != NULL, dt);
+
+   if ((e->v.flags & FL_ONGROUND) && fall_speed > 580.0f)
+      sim_damage(e, (fall_speed - 580.0f) * 100.0f / (1024.0f - 580.0f));
 }
 
 // ============================================================
@@ -484,6 +663,31 @@ static void sim_update_ammo(bot_t &bot)
    if (player.gauss_ammo_used > 0 && bot.current_weapon.iId == VALVE_WEAPON_GAUSS)
       bot.current_weapon.iAmmo1 = ammo;
    player.gauss_ammo_used = 0;
+}
+
+// Crowbar that does not reach anything straight ahead hits what is nearest around there.
+static void sim_swing_beside(edict_t *e, const Vector &v_start, const Vector &v_end, TraceResult &tr)
+{
+   UTIL_TraceHull(v_start, v_end, dont_ignore_monsters, head_hull, e, &tr);
+   if (tr.flFraction >= 1.0f || sim_is_player(tr.pHit))
+      return;
+
+   const Vector v_far = v_start + (tr.vecEndPos - v_start) * 2.0f;
+   float nearest = 9999.0f;
+
+   UTIL_TraceLine(v_start, v_far, dont_ignore_monsters, e, &tr);
+   for (int i = 0; i < 8 && (i > 0 || tr.flFraction >= 1.0f); i++)
+   {
+      TraceResult corner;
+      UTIL_TraceLine(v_start, v_far + Vector((i & 1) ? 16 : -16, (i & 2) ? 16 : -16, (i & 4) ? 18 : -18), dont_ignore_monsters, e, &corner);
+
+      const float distance = (corner.vecEndPos - v_start).Length();
+      if (corner.flFraction < 1.0f && distance < nearest)
+      {
+         nearest = distance;
+         tr = corner;
+      }
+   }
 }
 
 static void sim_weapon(bot_t &bot, int buttons)
@@ -543,7 +747,7 @@ static void sim_weapon(bot_t &bot, int buttons)
    UTIL_TraceLine(v_start, v_end, dont_ignore_monsters, e, &tr);
 
    if (weapon == VALVE_WEAPON_CROWBAR && tr.flFraction >= 1.0f)
-      UTIL_TraceHull(v_start, v_end, dont_ignore_monsters, head_hull, e, &tr);
+      sim_swing_beside(e, v_start, v_end, tr);
 
    player.shots++;
    if (sim_is_player(tr.pHit))
@@ -685,33 +889,12 @@ static void sim_touch(edict_t *e)
 // Engine functions
 // ============================================================
 
-// Moving lift can leave player partly inside of floor or wall, and rounding inside of other player.
-static void sim_unstick(edict_t *e)
-{
-   int hull = (e->v.flags & FL_DUCKING) ? head_hull : human_hull;
-
-   if (sim_has_room(e, e->v.origin, hull, dont_ignore_monsters))
-      return;
-
-   for (int i = 1; i <= 18; i++)
-      for (int x = -1; x <= 1; x++)
-         for (int y = -1; y <= 1; y++)
-            for (int z = 0; z <= 1; z++)
-               if (sim_has_room(e, e->v.origin + Vector(x, y, z) * i, hull, dont_ignore_monsters))
-               {
-                  e->v.origin = e->v.origin + Vector(x, y, z) * i;
-                  return;
-               }
-}
-
-
 static void sim_run_player_move(edict_t *e, const float *viewangles, float forwardmove, float sidemove, float upmove,
                                 unsigned short buttons, byte impulse, byte msec)
 {
    (void)upmove;
    (void)impulse;
    sim_player_t &player = sim_player(e);
-   const float dt = msec * 0.001f;
 
    e->v.button = buttons;
 
@@ -719,42 +902,41 @@ static void sim_run_player_move(edict_t *e, const float *viewangles, float forwa
    {
       if ((buttons & IN_ATTACK) && player.die_time + SIM_RESPAWN_TIME < gpGlobals->time)
          sim_spawn(e);
-      player.old_buttons = buttons;
+      e->v.oldbuttons = buttons;
       return;
    }
 
    if (e == bots[0].pEdict)
       sim_update_ammo(bots[0]);
 
-   sim_unstick(e);
-   sim_check_ground(e);
-   sim_duck(e, buttons);
-
-   edict_t *pLadder = sim_find_ladder(e);
-   if (pLadder != NULL)
-      sim_ladder_move(e, pLadder, Vector(viewangles), buttons, dt);
-   else
-   {
-      e->v.movetype = MOVETYPE_WALK;
-      sim_ground_and_air_move(e, Vector(viewangles), forwardmove, sidemove, buttons, dt);
-   }
+   sim_move(e, Vector(viewangles), forwardmove, sidemove, buttons, msec);
 
    sim_link(e);
    if (e->v.deadflag != DEAD_NO)
       return;
 
-   if ((buttons & IN_USE) && !(player.old_buttons & IN_USE))
+   if ((buttons & IN_USE) && !(e->v.oldbuttons & IN_USE))
       sim_use(e);
    if (e == &mock_edicts[SIM_BOT])
       sim_weapon(bots[0], buttons);
    sim_touch(e);
 
-   player.old_buttons = buttons;
+   e->v.oldbuttons = buttons;
 }
 
 static float sim_cvar_get_float(const char *name)
 {
-   return strcmp(name, "sv_gravity") == 0 ? SIM_GRAVITY : strcmp(name, "sv_maxspeed") == 0 ? 300.0f : 0.0f;
+   return strcmp(name, "sv_gravity") == 0 ? SIM_GRAVITY : strcmp(name, "sv_maxspeed") == 0 ? SIM_MAX_SPEED : 0.0f;
+}
+
+static int sim_point_contents(const float *point)
+{
+   for (int i = 0; i < num_boxes; i++)
+      if (box_edicts[i] == NULL && point[0] > boxes[i].mins[0] && point[0] < boxes[i].maxs[0] && point[1] > boxes[i].mins[1] &&
+          point[1] < boxes[i].maxs[1] && point[2] > boxes[i].mins[2] && point[2] < boxes[i].maxs[2])
+         return CONTENTS_SOLID;
+
+   return CONTENTS_EMPTY;
 }
 
 static const char *sim_cvar_get_string(const char *name) { (void)name; return ""; }
@@ -764,7 +946,6 @@ static void sim_frame(void)
    gpGlobals->time += sim_frame_time;
    gpGlobals->frametime = sim_frame_time;
 
-   sim_lift_think();
    if (pSoundEnt->m_nextthink <= gpGlobals->time)
       pSoundEnt->Think();
    for (int i = 0; i < SIM_MAX_PLAYERS; i++)
@@ -779,6 +960,9 @@ static void sim_frame(void)
          GatherPlayerData(&mock_edicts[i]);
          SaveAliveStatus(&mock_edicts[i]);
       }
+
+   // entities move after StartFrame of dll
+   sim_lift_think();
 }
 
 static void sim_reset(void)
@@ -789,6 +973,7 @@ static void sim_reset(void)
 
    g_engfuncs.pfnRunPlayerMove = sim_run_player_move;
    g_engfuncs.pfnCVarGetFloat = sim_cvar_get_float;
+   g_engfuncs.pfnPointContents = sim_point_contents;
    g_engfuncs.pfnCVarGetString = sim_cvar_get_string;
 
    mock_set_classname(&mock_edicts[0], "worldspawn");
@@ -800,7 +985,7 @@ static void sim_reset(void)
    memset(sim_players, 0, sizeof(sim_players));
    memset(&sim_lift, 0, sizeof(sim_lift));
    sim_weapons = (1u << VALVE_WEAPON_CROWBAR) | (1u << VALVE_WEAPON_MP5);
-   sim_longjump = FALSE;
+   sim_longjump = sim_fast_duck_climb = FALSE;
    sim_frame_time = 1.0f / 30.0f;
 
    for (int i = 1; i <= SIM_MAX_PLAYERS; i++)
