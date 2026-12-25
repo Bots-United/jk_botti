@@ -767,6 +767,28 @@ static int test_spawn_worldspawn(void)
    return 0;
 }
 
+static int test_spawn_worldspawn_frees_breakables(void)
+{
+   TEST("Spawn worldspawn: frees breakables of failed map load");
+
+   reset_test_state();
+
+   edict_t *pBreak = mock_alloc_edict();
+   mock_set_classname(pBreak, "func_breakable");
+   pBreak->v.health = 100;
+   mock_add_breakable(pBreak, 1);
+   ASSERT_PTR_NOT_NULL(UTIL_LookupBreakable(pBreak));
+
+   edict_t *pWorld = mock_alloc_edict();
+   mock_set_classname(pWorld, "worldspawn");
+   api_table.pfnSpawn(pWorld);
+
+   ASSERT_PTR_NULL(UTIL_LookupBreakable(pBreak));
+
+   PASS();
+   return 0;
+}
+
 static int test_spawn_worldspawn_precaches(void)
 {
    TEST("Spawn worldspawn: precaches sounds and models");
@@ -1622,6 +1644,50 @@ static int test_client_disconnect_removes_player(void)
 
    api_table.pfnClientDisconnect(pClient);
    ASSERT_PTR_NULL(players[2].pEdict);
+
+   PASS();
+   return 0;
+}
+
+static int test_client_disconnect_resets_player_data(void)
+{
+   TEST("ClientDisconnect: next player in slot starts clean");
+
+   reset_test_state();
+
+   edict_t *pClient = &mock_edicts[3];
+   memset(pClient, 0, sizeof(*pClient));
+   pClient->v.pContainingEntity = pClient;
+
+   player_t &player = players[2];
+   player.pEdict = pClient;
+   player.last_waypoint = 7;
+   player.was_on_ladder = TRUE;
+   player.f_ladder_check_time = gpGlobals->time;
+   player.v_ladder_check_origin = Vector(1, 2, 3);
+   player.last_time_not_facing_wall = gpGlobals->time;
+   player.last_time_dead = gpGlobals->time;
+   player.posdata_mem[0].inuse = TRUE;
+   player.position_latest = &player.posdata_mem[0];
+   player.position_oldest = &player.posdata_mem[0];
+   players[1].last_waypoint = 5;
+   players[3].last_waypoint = 6;
+
+   api_table.pfnClientDisconnect(pClient);
+
+   ASSERT_INT(player.last_waypoint, -1);
+   ASSERT_INT(player.was_on_ladder, FALSE);
+   ASSERT_FLOAT(player.f_ladder_check_time, -1.0f);
+   ASSERT_TRUE(player.v_ladder_check_origin.is_zero_vector());
+   ASSERT_FLOAT(player.last_time_not_facing_wall, 0.0f);
+   ASSERT_FLOAT(player.last_time_dead, 0.0f);
+   ASSERT_INT(player.posdata_mem[0].inuse, FALSE);
+   ASSERT_PTR_NULL(player.position_latest);
+   ASSERT_PTR_NULL(player.position_oldest);
+
+   // other slots are kept
+   ASSERT_INT(players[1].last_waypoint, 5);
+   ASSERT_INT(players[3].last_waypoint, 6);
 
    PASS();
    return 0;
@@ -3084,6 +3150,7 @@ int main(void)
 
    printf("=== Spawn tests ===\n");
    fail |= test_spawn_worldspawn();
+   fail |= test_spawn_worldspawn_frees_breakables();
    fail |= test_spawn_worldspawn_precaches();
    fail |= test_spawn_worldspawn_resets_team_data();
    fail |= test_spawn_worldspawn_sets_bot_check_time();
@@ -3133,6 +3200,7 @@ int main(void)
 
    printf("=== ClientDisconnect tests ===\n");
    fail |= test_client_disconnect_removes_player();
+   fail |= test_client_disconnect_resets_player_data();
    fail |= test_client_disconnect_removes_bot();
    fail |= test_client_disconnect_ignores_unused_slot();
    fail |= test_client_disconnect_no_matching_bot();
