@@ -966,6 +966,66 @@ static int test_WaypointRouteMatrix(void)
    ASSERT_TRUE(from_to[2 * 3 + 0] == WAYPOINT_UNREACHABLE);
    PASS();
 
+   TEST("every waypoint of a chain gets all routes");
+   for (int size = 0; size < 4; size++)
+   {
+      // with 51 and 102 calls end at the same waypoints on every pass
+      const int sizes[] = { 50, 51, 52, 102 };
+      const int n = sizes[size];
+
+      setup_route_matrix(n);
+      for (int i = 0; i < n - 1; i++)
+         shortest_path[i * n + i + 1] = shortest_path[(i + 1) * n + i] = 10;
+
+      slow_floyds.state = 0;
+      while (WaypointSlowFloyds() != -1)
+         ;
+
+      for (int i = 0; i < n; i++)
+      {
+         for (int j = 0; j < n; j++)
+         {
+            ASSERT_INT(shortest_path[i * n + j], 10 * abs(i - j));
+            ASSERT_INT(from_to[i * n + j], (i < j) ? i + 1 : (i > j) ? i - 1 : i);
+         }
+      }
+   }
+   PASS();
+
+   TEST("same distances as plain Floyd-Warshall on random graphs");
+   {
+      const int sizes[] = { 204, 250, 306 };
+      static unsigned short expected[306 * 306];
+
+      reset_waypoint_state();
+      for (int size = 0; size < 3; size++)
+      {
+         const int n = sizes[size];
+
+         setup_route_matrix(n);
+         for (int i = 0; i < 2 * n; i++)
+         {
+            int src = RANDOM_LONG2(0, n - 1), dst = RANDOM_LONG2(0, n - 1);
+            if (src != dst)
+               shortest_path[src * n + dst] = RANDOM_LONG2(16, 400);
+         }
+
+         memcpy(expected, shortest_path, n * n * sizeof(expected[0]));
+         for (int k = 0; k < n; k++)
+            for (int i = 0; i < n; i++)
+               for (int j = 0; j < n; j++)
+                  if (expected[i * n + k] != WAYPOINT_UNREACHABLE && expected[k * n + j] != WAYPOINT_UNREACHABLE)
+                     expected[i * n + j] = MIN(expected[i * n + j], expected[i * n + k] + expected[k * n + j]);
+
+         slow_floyds.state = 0;
+         while (WaypointSlowFloyds() != -1)
+            ;
+
+         ASSERT_TRUE(memcmp(expected, shortest_path, n * n * sizeof(expected[0])) == 0);
+      }
+   }
+   PASS();
+
    return 0;
 }
 
