@@ -110,6 +110,14 @@ static edict_t *FindExplosionOwner(const Vector &v_origin)
 }
 
 
+// Engine numbers events again on every map
+void EventIndicesReset(void)
+{
+   for (event_info_t *pei = g_event_info; pei->eventname[0]; pei++)
+      pei->eventindex = -1;
+}
+
+
 //
 static FORCE_STACK_ALIGN unsigned short pfnPrecacheEvent_Post(int type, const char* psz)
 {
@@ -247,6 +255,10 @@ static FORCE_STACK_ALIGN void pfnMessageBegin(int msg_dest, int msg_type, const 
    g_te_explosion_scale = 0;
    g_te_explosion_nosound = FALSE;
 
+   botMsgFunction = NULL;     // no msg function until known otherwise
+   botMsgEndFunction = NULL;  // no msg end function until known otherwise
+   BotClient_MessageBegin();
+
    if (gpGlobals->deathmatch)
    {
       if (ed == NULL && msg_type == SVC_TEMPENTITY)
@@ -273,8 +285,6 @@ static FORCE_STACK_ALIGN void pfnMessageBegin(int msg_dest, int msg_type, const 
          // is this message for a bot?
          if (index != -1)
          {
-            botMsgFunction = NULL;     // no msg function until known otherwise
-            botMsgEndFunction = NULL;  // no msg end function until known otherwise
             botMsgIndex = index;       // index of bot receiving message
 
             if (msg_type == FAST_GET_USER_MSG_ID (PLID, WeaponList, "WeaponList", NULL))
@@ -303,11 +313,7 @@ static FORCE_STACK_ALIGN void pfnMessageBegin(int msg_dest, int msg_type, const 
          {
             index = ENTINDEX(ed) - 1;
             if(index > -1 && index < gpGlobals->maxClients)
-            {
-               botMsgFunction = NULL;     // no msg function until known otherwise
-               botMsgEndFunction = NULL;  // no msg end function until known otherwise
                botMsgIndex = index;       // index of bot receiving message
-            }
 
             // Was only needed for OP4 grapple detection (old method)
             //if (msg_type == FAST_GET_USER_MSG_ID (PLID, CurWeapon, "CurWeapon", NULL))
@@ -316,8 +322,6 @@ static FORCE_STACK_ALIGN void pfnMessageBegin(int msg_dest, int msg_type, const 
       }
       else if (msg_dest == MSG_ALL)
       {
-         botMsgFunction = NULL;     // no msg function until known otherwise
-         botMsgEndFunction = NULL;  // no msg end function until known otherwise
          botMsgIndex = -1;          // index of bot receiving message (none)
 
          if (msg_type == SVC_INTERMISSION)
@@ -329,8 +333,6 @@ static FORCE_STACK_ALIGN void pfnMessageBegin(int msg_dest, int msg_type, const 
       {
          // Steam makes the WeaponList message be sent differently
 
-         botMsgFunction = NULL;     // no msg function until known otherwise
-         botMsgEndFunction = NULL;  // no msg end function until known otherwise
          botMsgIndex = -1;          // index of bot receiving message (none)
 
          if (msg_type == FAST_GET_USER_MSG_ID (PLID, WeaponList, "WeaponList", NULL))
@@ -539,7 +541,7 @@ static FORCE_STACK_ALIGN const char *pfnCmd_Argv( int argc )
       else if (argc == 2)
          RETURN_META_VALUE (MRES_SUPERCEDE, g_arg3);
       else
-         RETURN_META_VALUE (MRES_SUPERCEDE, NULL);
+         RETURN_META_VALUE (MRES_SUPERCEDE, "");
    }
 
    RETURN_META_VALUE (MRES_IGNORED, NULL);

@@ -46,6 +46,9 @@ void BotInterruptTripmine( bot_t &pBot );
 qboolean BotIsNearTeamTripmine( bot_t &pBot, const Vector &v_place, float margin, float min_age );
 void BotDuckUnderTeamTripmines( bot_t &pBot );
 
+// engine.cpp:
+void EventIndicesReset(void);
+
 // bot_models.cpp:
 void LoadBotModels(void);
 

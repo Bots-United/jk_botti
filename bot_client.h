@@ -7,6 +7,8 @@
 #ifndef BOT_CLIENT_H
 #define BOT_CLIENT_H
 
+void BotClient_MessageBegin(void);
+
 void BotClient_Valve_WeaponList(void *p, int bot_index);
 
 void BotClient_Valve_CurrentWeapon(void *p, int bot_index);

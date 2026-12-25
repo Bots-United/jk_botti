@@ -10,6 +10,7 @@
 #include <dllapi.h>
 #include <h_export.h>
 #include <meta_api.h>
+#include <shake.h>
 
 #include "bot.h"
 #include "bot_func.h"
@@ -33,12 +34,20 @@ extern bot_chat_t bot_taunt[MAX_BOT_CHAT];
 
 bot_weapon_t weapon_defs[MAX_WEAPONS]; // array of weapon definitions
 
+static int state = 0;   // current state machine state, message parsers share it
+
+
+// Messages can be shorter or longer than expected, so every message starts from the first state.
+void BotClient_MessageBegin(void)
+{
+   state = 0;
+}
+
 
 // This message is sent when a client joins the game.  All of the weapons
 // are sent with the weapon ID and information about what ammo is used.
 void BotClient_Valve_WeaponList(void *p, int bot_index)
 {
-   static int state = 0;   // current state machine state
    static bot_weapon_t bot_weapon;
 
    if (state == 0)
@@ -83,9 +92,18 @@ void BotClient_Valve_WeaponList(void *p, int bot_index)
    }
    else if (state == 8)
    {
-      state = 0;
+      state++;
 
       bot_weapon.iFlags = *(int *)p;  // flags for weapon (WTF???)
+
+      if (bot_weapon.iId < 0 || bot_weapon.iId >= MAX_WEAPONS)
+         return;
+
+      // -1 is weapon without ammo
+      if (bot_weapon.iAmmo1 < 0 || bot_weapon.iAmmo1 >= MAX_AMMO_SLOTS)
+         bot_weapon.iAmmo1 = -1;
+      if (bot_weapon.iAmmo2 < 0 || bot_weapon.iAmmo2 >= MAX_AMMO_SLOTS)
+         bot_weapon.iAmmo2 = -1;
 
       // store away this weapon with it's ammo information...
       weapon_defs[bot_weapon.iId] = bot_weapon;
@@ -97,7 +115,6 @@ void BotClient_Valve_WeaponList(void *p, int bot_index)
 // a weapon or by the server auto assigning the bot a weapon).
 void BotClient_Valve_CurrentWeapon(void *p, int bot_index)
 {
-   static int state = 0;   // current state machine state
    static int iState;
    static int iId;
    static int iClip;
@@ -114,11 +131,11 @@ void BotClient_Valve_CurrentWeapon(void *p, int bot_index)
    }
    else if (state == 2)
    {
-      state = 0;
+      state++;
 
       iClip = *(int *)p;  // ammo currently in the clip for this weapon
 
-      if (iId <= 31)
+      if (iId >= 0 && iId < MAX_WEAPONS)
       {
          if (iState == 1)
          {
@@ -148,7 +165,10 @@ void BotClient_Valve_CurrentWeapon(void *p, int bot_index)
             }
 
             if(!found)
+            {
                bots[bot_index].current_opt_distance = 99999.0;
+               bots[bot_index].current_weapon_index = -1;
+            }
          }
       }
    }
@@ -194,7 +214,6 @@ void PlayerClient_Valve_CurrentWeapon(void *p, int player_index)
 // This message is sent whenever ammo ammounts are adjusted (up or down).
 void BotClient_Valve_AmmoX(void *p, int bot_index)
 {
-   static int state = 0;   // current state machine state
    static int index;
    static int ammount;
    int ammo_index;
@@ -206,9 +225,12 @@ void BotClient_Valve_AmmoX(void *p, int bot_index)
    }
    else if (state == 1)
    {
-      state = 0;
+      state++;
 
       ammount = *(int *)p;  // the ammount of ammo currently available
+
+      if (index < 0 || index >= MAX_AMMO_SLOTS)
+         return;
 
       bots[bot_index].m_rgAmmo[index] = ammount;  // store it away
 
@@ -229,7 +251,6 @@ void BotClient_Valve_AmmoX(void *p, int bot_index)
 // bots don't really need pictures since they don't have any eyes anyway.
 void BotClient_Valve_AmmoPickup(void *p, int bot_index)
 {
-   static int state = 0;   // current state machine state
    static int index;
    static int ammount;
    int ammo_index;
@@ -241,9 +262,12 @@ void BotClient_Valve_AmmoPickup(void *p, int bot_index)
    }
    else if (state == 1)
    {
-      state = 0;
+      state++;
 
       ammount = *(int *)p;
+
+      if (index < 0 || index >= MAX_AMMO_SLOTS)
+         return;
 
       bots[bot_index].m_rgAmmo[index] += ammount;
       BotStatsPickup(bots[bot_index]);
@@ -299,7 +323,6 @@ void BotClient_Valve_Battery(void *p, int bot_index)
 // This message gets sent when the bots are getting damaged.
 void BotClient_Valve_Damage(void *p, int bot_index)
 {
-   static int state = 0;   // current state machine state
    static int damage_armor;
    static int damage_taken;
    static int damage_bits;  // type of damage being done
@@ -332,7 +355,7 @@ void BotClient_Valve_Damage(void *p, int bot_index)
    }
    else if (state == 5)
    {
-      state = 0;
+      state++;
 
       damage_origin.z = *(float *)p;
 
@@ -368,7 +391,6 @@ void BotClient_Valve_Damage(void *p, int bot_index)
 // This message gets sent when the bots get killed
 void BotClient_Valve_DeathMsg(void *p, int bot_index)
 {
-   static int state = 0;   // current state machine state
    static int killer_index;
    static int victim_index;
    static edict_t *killer_edict;
@@ -387,7 +409,7 @@ void BotClient_Valve_DeathMsg(void *p, int bot_index)
    }
    else if (state == 2)
    {
-      state = 0;
+      state++;
 
       killer_edict = INDEXENT(killer_index);
       victim_edict = INDEXENT(victim_index);
@@ -437,11 +459,11 @@ void BotClient_Valve_DeathMsg(void *p, int bot_index)
 
 void BotClient_Valve_ScreenFade(void *p, int bot_index)
 {
-   static int state = 0;   // current state machine state
    static int duration;
    static int hold_time;
-   //static int fade_flags;
-   float length;
+   static int fade_flags;
+   int alpha;
+   float fade_time;
 
    if (state == 0)
    {
@@ -456,14 +478,28 @@ void BotClient_Valve_ScreenFade(void *p, int bot_index)
    else if (state == 2)
    {
       state++;
-      //fade_flags = *(int *)p;
+      fade_flags = *(int *)p;
    }
    else if (state == 6)
    {
-      state = 0;
+      state++;
 
-      length = (duration + hold_time) / 4096.0f;
-      bots[bot_index].blinded_time = gpGlobals->time + length - 2.0;
+      alpha = *(int *)p;
+
+      // new fade replaces the active one, and less than half opaque fade does not blind
+      bots[bot_index].blinded_time = gpGlobals->time;
+      if (alpha < 128)
+         return;
+
+      fade_time = duration / 4096.0f;
+
+      // fade-in starts opaque and is half clear in the middle
+      if (!(fade_flags & (FFADE_OUT | FFADE_STAYOUT)) && fade_time > 4.0f)
+         fade_time /= 2;
+      else
+         fade_time -= 2.0f;
+
+      bots[bot_index].blinded_time += hold_time / 4096.0f + fade_time;
    }
    else
    {

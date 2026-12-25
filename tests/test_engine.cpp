@@ -66,6 +66,9 @@ static void reset_stubs(void)
       stub_last_function = (void(*)(void*,int))name; \
    }
 
+static int message_begin_count = 0;
+void BotClient_MessageBegin(void) { message_begin_count++; }
+
 DEFINE_TRACKING_STUB(BotClient_Valve_WeaponList)
 DEFINE_TRACKING_STUB(BotClient_Valve_CurrentWeapon)
 DEFINE_TRACKING_STUB(BotClient_Valve_AmmoX)
@@ -549,6 +552,35 @@ static int test_PlaybackEvent_deathmatch_0(void)
                                  0.0f, 0.0f, 0, 0, 0, 0);
 
    ASSERT_INT(count_active_sounds(), 0);
+
+   PASS();
+   return 0;
+}
+
+static int test_EventIndicesReset(void)
+{
+   TEST("EventIndicesReset: next map can reuse the event index");
+
+   test_reset();
+   gpGlobals->deathmatch = 1;
+
+   gpMetaGlobals->status = MRES_IGNORED;
+   unsigned short idx = 30;
+   gpMetaGlobals->orig_ret = (void *)&idx;
+   g_eng_hooks_post.pfnPrecacheEvent(1, "events/glock1.sc");
+
+   EventIndicesReset();
+
+   edict_t *bot_edict = setup_bot(3);
+   bots[3].f_recoil = 0.0f;
+   g_eng_hooks.pfnPlaybackEvent(0, bot_edict, 30, 0.0f, NULL, NULL,
+                                 0.0f, 0.0f, 0, 0, 0, 0);
+   ASSERT_INT(count_active_sounds(), 0);
+
+   g_eng_hooks_post.pfnPrecacheEvent(1, "events/python.sc");
+   g_eng_hooks.pfnPlaybackEvent(0, bot_edict, 30, 0.0f, NULL, NULL,
+                                 0.0f, 0.0f, 0, 0, 0, 0);
+   ASSERT_FLOAT(bots[3].f_recoil, -10.0f);
 
    PASS();
    return 0;
@@ -1272,6 +1304,36 @@ static int test_MessageBegin_non_bot_player(void)
    return 0;
 }
 
+static int test_MessageBegin_drops_unfinished(void)
+{
+   TEST("pfnMessageBegin: unfinished message is always dropped");
+
+   test_reset();
+   edict_t *entity = NULL;
+
+   // not a client
+   gpGlobals->maxClients = 1;
+   for (int i = 0; i < 2; i++)
+      entity = mock_alloc_edict();
+
+   for (int deathmatch = 0; deathmatch < 2; deathmatch++)
+   {
+      gpGlobals->deathmatch = deathmatch;
+      botMsgFunction = BotClient_Valve_WeaponList;
+      botMsgEndFunction = BotClient_Valve_WeaponList;
+      message_begin_count = 0;
+
+      g_eng_hooks.pfnMessageBegin(MSG_ONE, MOCK_MSG_WEAPONLIST, NULL, entity);
+
+      ASSERT_PTR_NULL((void*)botMsgFunction);
+      ASSERT_PTR_NULL((void*)botMsgEndFunction);
+      ASSERT_INT(message_begin_count, 1);
+   }
+
+   PASS();
+   return 0;
+}
+
 static int test_MessageBegin_other_dest_WeaponList(void)
 {
    TEST("pfnMessageBegin: other dest + WeaponList -> Steam compat");
@@ -1665,7 +1727,7 @@ static int test_Cmd_Args_without_isFakeClientCommand(void)
 
 static int test_Cmd_Argv_with_isFakeClientCommand(void)
 {
-   TEST("pfnCmd_Argv: isFakeClientCommand -> returns g_arg1/2/3");
+   TEST("pfnCmd_Argv: isFakeClientCommand -> g_arg1/2/3 or empty");
 
    test_reset();
 
@@ -1685,7 +1747,7 @@ static int test_Cmd_Argv_with_isFakeClientCommand(void)
    ASSERT_STR(r2, "param2");
 
    const char *r3 = g_eng_hooks.pfnCmd_Argv(3);
-   ASSERT_PTR_NULL((void*)r3);
+   ASSERT_STR(r3, "");
    ASSERT_INT(gpMetaGlobals->mres, MRES_SUPERCEDE);
 
    isFakeClientCommand = FALSE;
@@ -1934,6 +1996,7 @@ int main(void)
    fail |= test_PlaybackEvent_non_bot_no_recoil();
    fail |= test_PlaybackEvent_deathmatch_0();
    fail |= test_PlaybackEvent_zero_volume_no_sound();
+   fail |= test_EventIndicesReset();
 
    // EmitSound tests
    fail |= test_EmitSound_item_health();
@@ -1965,6 +2028,7 @@ int main(void)
    fail |= test_MessageBegin_MSG_ALL_SVC_INTERMISSION();
    fail |= test_MessageBegin_bot_unknown_msg_clears();
    fail |= test_MessageBegin_non_bot_player();
+   fail |= test_MessageBegin_drops_unfinished();
    fail |= test_MessageBegin_other_dest_WeaponList();
 
    // MessageEnd tests

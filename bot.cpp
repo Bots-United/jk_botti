@@ -3113,6 +3113,7 @@ void BotThink( bot_t &pBot )
    {
       pBot.need_to_initialize = TRUE;
       pBot.f_bot_spawn_time = gpGlobals->time;
+      pBot.killer_edict = NULL;  // not every death has a message
    }
 
    BotCheckTeleport(pBot);

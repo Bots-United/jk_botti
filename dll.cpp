@@ -225,6 +225,7 @@ static void SpawnInitWorld(void)
    UTIL_FreeFuncBreakables();  // ServerDeactivate is not called if loading of previous map failed
    LiftsReset();
    TeleportsReset();
+   EventIndicesReset();
    WaypointInit();
    WaypointLoad(NULL);
 

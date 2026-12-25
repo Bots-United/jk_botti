@@ -2844,7 +2844,7 @@ static int test_BotThink_say_message(void)
 
 static int test_BotThink_sets_need_init_on_alive(void)
 {
-   TEST("BotThink: alive -> sets need_to_initialize");
+   TEST("BotThink: alive -> sets need_to_initialize, no killer");
    setup_engine_funcs();
 
    edict_t *e = mock_alloc_edict();
@@ -2864,10 +2864,13 @@ static int test_BotThink_sets_need_init_on_alive(void)
       skill_settings[i].random_longjump_frequency = 0;
    }
 
+   bot.killer_edict = mock_alloc_edict();
+
    BotThink(bot);
 
    ASSERT_TRUE(bot.need_to_initialize == TRUE);
    ASSERT_TRUE(bot.f_bot_spawn_time == gpGlobals->time);
+   ASSERT_PTR_NULL(bot.killer_edict);
 
    PASS();
    return 0;
