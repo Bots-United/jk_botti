@@ -20,7 +20,8 @@ is printed. Metamod has to be installed in HLDS. Linux only.
 
 With --fast servers do not wait for the clock, and --time is in seconds of the
 game. Starting takes about a second, after that game runs over 100 times faster
-on a free processor. --binary has to be the server itself, not a script that runs
+on a free processor. Server that is less than 5 times faster than the clock can be
+stopped before --time. --binary has to be the server itself, not a script that runs
 other programs before it. Bots get stuck more in long games, so use the same time
 when results are compared.
 """
@@ -44,6 +45,7 @@ CROSS_COMPILER = 'i686-linux-gnu-'
 COMPILER_32BIT = ['gcc', '-m32']
 FAST_CLOCK = os.path.join(REPOSITORY, 'tools', 'fast_clock.c')
 START_TIME = 120  # seconds for --fast server to run without getting ready
+FAST_SPEED = 5  # slowest --fast server that is waited for, game seconds in a second
 QUIT_TIME = 15  # seconds for server to stop by itself
 COPY_SIZE = 1024 * 1024  # larger files are linked
 
@@ -598,10 +600,12 @@ def compare(args):
             with open(os.path.join(output, log_name(name, map_name, number)), 'wb') as log:
                 return start_server(directory, args, map_name, args.port + slot, log, fast_clock)
 
+        late = []
         if args.fast:
             print('running %d servers, %d at the same time' % (len(jobs), max_running), flush=True)
-            run_servers(jobs, args.time + START_TIME, max_running, start,
+            run_servers(jobs, START_TIME + args.time / FAST_SPEED, max_running, start,
                         lambda job: os.path.exists(done_path(server_directory(job))))
+            late = [job for job in jobs if not os.path.exists(done_path(server_directory(job)))]
         else:
             print('running %d servers, %d at the same time, about %d s' %
                   (len(jobs), max_running, math.ceil(len(jobs) / max_running) * args.time), flush=True)
@@ -614,7 +618,10 @@ def compare(args):
         json.dump({'versions': names, 'maps': args.maps, 'servers': args.servers}, file)
 
     print('logs are in %s\n' % output)
-    return print_report(output)
+    is_good = print_report(output)
+    if late:
+        print('\nDid not run for the whole --time:\n  ' + '\n  '.join('%s %s server %d' % job for job in late))
+    return is_good and not late
 
 
 def parse_args(arguments):
