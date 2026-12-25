@@ -163,12 +163,17 @@ static void find_links(void)
       JumpLinksThink(UTIL_GetSecs() + 10);
 }
 
-static qboolean has_link(int src, int dst)
+static const jump_link_t *find_link(int src, int dst, int type = JUMP_LINK_LONGJUMP)
 {
-   for (int i = 0; i < num_jump_links; i++)
-      if (jump_links[i].src == src && jump_links[i].dst == dst)
-         return TRUE;
-   return FALSE;
+   for (int i = 0; i < jump_tables[type].count; i++)
+      if (jump_tables[type].links[i].src == src && jump_tables[type].links[i].dst == dst)
+         return &jump_tables[type].links[i];
+   return NULL;
+}
+
+static qboolean has_link(int src, int dst, int type = JUMP_LINK_LONGJUMP)
+{
+   return find_link(src, dst, type) != NULL;
 }
 
 // Turn towards ideal angles and move like player on the ground or in the air. Returns TRUE after landing.
@@ -285,7 +290,7 @@ static int test_links_over_gap(void)
    ASSERT_FALSE(has_link(1, 2));
 
    // take-off and landing are on the platforms and not at the edge
-   const jump_link_t &link = jump_links[0];
+   const jump_link_t &link = jump_tables[JUMP_LINK_LONGJUMP].links[0];
    ASSERT_INT(link.src, 0);
    ASSERT_TRUE(link.v_launch.x < -16 && link.v_launch.x > -120);
    ASSERT_TRUE(link.v_land.x > 316 && link.v_land.x < 420);
@@ -301,7 +306,7 @@ static int test_links_rejected(void)
 
    setup_platforms(500, 0);  // too long
    find_links();
-   ASSERT_INT(num_jump_links, 0);
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, 0);
 
    setup_platforms(300, 70);  // too high in one direction
    find_links();
@@ -312,7 +317,7 @@ static int test_links_rejected(void)
    set_route(0, 2, 750);
    set_route(1, 3, 750);
    find_links();
-   ASSERT_INT(num_jump_links, 0);
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, 0);
 
    setup_platforms(300, 0);  // no way back
    dist[1][0] = WAYPOINT_UNREACHABLE;
@@ -322,16 +327,16 @@ static int test_links_rejected(void)
    setup_platforms(300, 0);  // wall between
    add_box(100, -300, -500, 200, 300, 500);
    find_links();
-   ASSERT_INT(num_jump_links, 0);
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, 0);
 
    setup_platforms(300, 0);  // pillar beside the flight path
    add_box(100, 20, -500, 200, 300, 500);
    find_links();
-   ASSERT_INT(num_jump_links, 0);
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, 0);
 
    setup_platforms(-10, 0);  // no gap
    find_links();
-   ASSERT_INT(num_jump_links, 0);
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, 0);
 
    PASS();
    return 0;
@@ -374,7 +379,7 @@ static int test_links_hazards(void)
    setup_platforms(300, 0);
    mock_point_contents_fn = water_on_right;
    find_links();
-   ASSERT_INT(num_jump_links, 0);
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, 0);
 
    setup_platforms(300, 0);
    edict_t *hurt = mock_alloc_edict();
@@ -383,7 +388,7 @@ static int test_links_hazards(void)
    hurt->v.absmin = Vector(100, -300, 0);
    hurt->v.absmax = Vector(200, 300, 200);
    find_links();
-   ASSERT_INT(num_jump_links, 0);
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, 0);
 
    // switched off
    hurt->v.solid = SOLID_NOT;
@@ -430,7 +435,7 @@ static int test_links_ladders(void)
    setup_platforms(300, 0);
    mock_alloc_ladder(Vector(140, -50, 0), Vector(150, 50, 200));
    find_links();
-   ASSERT_INT(num_jump_links, 0);
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, 0);
 
    setup_platforms(300, 0);
    mock_alloc_ladder(Vector(140, 64, 0), Vector(150, 100, 200));
@@ -482,7 +487,7 @@ static int test_links_moving_floor(void)
    mock_set_classname(box_edicts[num_boxes], "func_breakable");
    add_box(0, -300, -64, 300, 300, 0);
    find_links();
-   ASSERT_INT(num_jump_links, 0);
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, 0);
 
    PASS();
    return 0;
@@ -506,12 +511,12 @@ static int test_links_wait_for_matrix(void)
    ASSERT_TRUE(JumpLinksThink(UTIL_GetSecs() + 60));
    ASSERT_INT(jump_search_state, SEARCH_DONE);
 
-   int count = num_jump_links;
+   int count = jump_tables[JUMP_LINK_LONGJUMP].count;
    JumpLinksThink(0);
-   ASSERT_INT(num_jump_links, count);
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, count);
 
    JumpLinksReset();
-   ASSERT_INT(num_jump_links, 0);
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, 0);
 
    num_waypoints = 0;
    ASSERT_TRUE(JumpLinksThink(0));
@@ -528,13 +533,13 @@ static int test_links_slow_steps(void)
 
    ASSERT_FALSE(JumpSearchNext());  // to itself
    ASSERT_TRUE(JumpSearchNext());   // over the gap
-   ASSERT_INT(num_jump_links, 1);
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, 1);
 
    // place without floor is also a slow one
    setup_platforms(300, 0);
    waypoints[1].origin.z += 75;
    ASSERT_TRUE(JumpFindLinkBetween(0, 1));
-   ASSERT_INT(num_jump_links, 0);
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, 0);
 
    PASS();
    return 0;
@@ -545,7 +550,7 @@ static int test_links_gravity_change(void)
    TEST("JumpLinksThink: searches again when gravity changes");
    setup_platforms(500, 0);
    find_links();
-   ASSERT_INT(num_jump_links, 0);
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, 0);
 
    mock_cvar_sv_gravity_val = 400;
    find_links();
@@ -561,6 +566,7 @@ static int test_links_keep_best(void)
    setup_platforms(300, 0);
 
    jump_link_t link;
+   link.type = JUMP_LINK_LONGJUMP;
    link.v_launch = link.v_land = Vector(0, 0, 0);
    link.src = 0;
    link.f_charge = 0;
@@ -570,17 +576,24 @@ static int test_links_keep_best(void)
       link.dst = i;
       waypoints[i].origin = waypoints[1].origin;
       dist[0][i] = 1000 + 100 * i;
-      JumpAddLink(link, JumpLinkSaving(link), 0, MAX_JUMP_LINKS);
+      JumpAddLink(link);
    }
 
-   ASSERT_INT(num_jump_links, MAX_JUMPS_PER_WAYPOINT);
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, MAX_JUMPS_PER_WAYPOINT);
    ASSERT_FALSE(has_link(0, 1));
    ASSERT_FALSE(has_link(0, 2));
    ASSERT_TRUE(has_link(0, MAX_JUMPS_PER_WAYPOINT + 2));
 
    link.dst = 1;
-   JumpAddLink(link, JumpLinkSaving(link), 0, MAX_JUMP_LINKS);
+   JumpAddLink(link);
    ASSERT_FALSE(has_link(0, 1));
+   PASS();
+
+   TEST("JumpAddLink: limits are for each type");
+   link.type = JUMP_LINK_GAUSS;
+   JumpAddLink(link);
+   ASSERT_TRUE(has_link(0, 1, JUMP_LINK_GAUSS));
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, MAX_JUMPS_PER_WAYPOINT);
 
    PASS();
    return 0;
@@ -1148,30 +1161,30 @@ static int test_gauss_links(void)
 
    setup_high_platform(300);
    find_links();
-   ASSERT_TRUE(has_link(0, 1));
-   ASSERT_FALSE(has_link(1, 0));
-   float low_charge = jump_links[0].f_charge;
+   ASSERT_TRUE(has_link(0, 1, JUMP_LINK_GAUSS));
+   ASSERT_FALSE(has_link(1, 0, JUMP_LINK_GAUSS));
+   float low_charge = find_link(0, 1, JUMP_LINK_GAUSS)->f_charge;
    ASSERT_TRUE(low_charge >= 0.5f && low_charge < 1.5f);
 
    setup_high_platform(400);
    find_links();
-   ASSERT_TRUE(has_link(0, 1));
-   ASSERT_TRUE(jump_links[0].f_charge > low_charge);
+   ASSERT_TRUE(has_link(0, 1, JUMP_LINK_GAUSS));
+   ASSERT_TRUE(find_link(0, 1, JUMP_LINK_GAUSS)->f_charge > low_charge);
 
    setup_high_platform(300);  // low ceiling
    add_box(-600, -300, 200, 90, 300, 210);
    find_links();
-   ASSERT_FALSE(has_link(0, 1));
+   ASSERT_FALSE(has_link(0, 1, JUMP_LINK_GAUSS));
 
    setup_high_platform(300);  // no floor around the landing place
    boxes[1].mins[1] = -4;
    boxes[1].maxs[1] = 4;
    find_links();
-   ASSERT_FALSE(has_link(0, 1));
+   ASSERT_FALSE(has_link(0, 1, JUMP_LINK_GAUSS));
 
    setup_high_platform(800);  // too high
    find_links();
-   ASSERT_INT(num_jump_links, 0);
+   ASSERT_INT(jump_tables[JUMP_LINK_GAUSS].count, 0);
 
    PASS();
    return 0;

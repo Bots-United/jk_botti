@@ -578,16 +578,21 @@ static void MapInitEngine(const char *bsp_path)
 
 static void PrintLinks(void)
 {
-   for (int i = 0; i < num_jump_links; i++)
-   {
-      const jump_link_t &link = jump_links[i];
+   static const char *names[JUMP_LINK_TYPES] = { "jump", "gaussjump" };
 
-      printf("%s %d -> %d saving %.0f launch %.0f %.0f %.0f land %.0f %.0f %.0f",
-             link.f_charge > 0.0f ? "gaussjump" : "jump", link.src, link.dst, JumpLinkSaving(link),
-             link.v_launch.x, link.v_launch.y, link.v_launch.z, link.v_land.x, link.v_land.y, link.v_land.z);
-      if (link.f_charge > 0.0f)
-         printf(" charge %.2f", link.f_charge);
-      printf("\n");
+   for (int type = 0; type < JUMP_LINK_TYPES; type++)
+   {
+      for (int i = 0; i < jump_tables[type].count; i++)
+      {
+         const jump_link_t &link = jump_tables[type].links[i];
+
+         printf("%s %d -> %d saving %.0f launch %.0f %.0f %.0f land %.0f %.0f %.0f",
+                names[type], link.src, link.dst, JumpLinkSaving(link),
+                link.v_launch.x, link.v_launch.y, link.v_launch.z, link.v_land.x, link.v_land.y, link.v_land.z);
+         if (link.f_charge > 0.0f)
+            printf(" charge %.2f", link.f_charge);
+         printf("\n");
+      }
    }
 }
 

@@ -20,7 +20,7 @@
 #define GAUSS_MAX_CHARGE   1.5f
 #define GAUSS_MAX_KICK     1000.0f
 
-#define MAX_JUMP_LINKS     1024  // for each type
+#define MAX_JUMP_LINKS     1024  // of each type
 
 void JumpLinksReset(void);
 qboolean JumpLinksThink(double end_time);

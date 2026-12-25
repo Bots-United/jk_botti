@@ -144,13 +144,19 @@ typedef struct
 #define JUMP_RUN_UP  1
 #define JUMP_FLYING  2
 
+// jump_link_t.type
+#define JUMP_LINK_LONGJUMP 0
+#define JUMP_LINK_GAUSS    1
+#define JUMP_LINK_TYPES    2
+
 typedef struct
 {
+   int type;
    int src;          // waypoints
    int dst;
    Vector v_launch;
    Vector v_land;
-   float f_charge;   // charge time of gauss, 0 for long jump
+   float f_charge;   // charge time of gauss, 0 for others
 } jump_link_t;
 
 // jump_link_t.src for jumps in combat, no waypoints

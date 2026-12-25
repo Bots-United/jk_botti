@@ -75,13 +75,17 @@ typedef struct
 
 enum { SEARCH_LONGJUMPS, SEARCH_GAUSSJUMPS, SEARCH_DONE };
 
-static jump_link_t jump_links[2 * MAX_JUMP_LINKS];
-static int num_jump_links = 0;
-static int num_gauss_links = 0;
+typedef struct
+{
+   jump_link_t links[MAX_JUMP_LINKS];
+   int count;
+   int first_of_src;  // links of the waypoint that is searched now
+} jump_link_table_t;
+
+static jump_link_table_t jump_tables[JUMP_LINK_TYPES];
 static int jump_search_state = SEARCH_LONGJUMPS;
 static int jump_link_next_src = -1;  // -1 = search not started
 static int jump_link_next_dst = 0;
-static int jump_links_first_of_src = 0;
 static float jump_links_gravity = 0;  // sv_gravity that links were made for
 
 static jump_hazard_t jump_hazards[MAX_JUMP_HAZARDS];
@@ -90,12 +94,12 @@ static int num_jump_hazards = -1;    // -1 = not searched yet
 
 void JumpLinksReset(void)
 {
-   num_jump_links = 0;
-   num_gauss_links = 0;
+   for (int type = 0; type < JUMP_LINK_TYPES; type++)
+      jump_tables[type].count = jump_tables[type].first_of_src = 0;
+
    jump_search_state = SEARCH_LONGJUMPS;
    jump_link_next_src = -1;
    jump_link_next_dst = 0;
-   jump_links_first_of_src = 0;
    num_jump_hazards = -1;
 }
 
@@ -290,7 +294,7 @@ static qboolean JumpWaypointIsUsable(int index)
 // Jump is faster than running, but charging and aiming gauss takes time
 static float JumpLinkCost(const jump_link_t &link)
 {
-   return (waypoints[link.dst].origin - waypoints[link.src].origin).Length() * 0.6f + (link.f_charge > 0.0f ? 400.0f : 50.0f);
+   return (waypoints[link.dst].origin - waypoints[link.src].origin).Length() * 0.6f + (link.type == JUMP_LINK_GAUSS ? 400.0f : 50.0f);
 }
 
 
@@ -450,21 +454,22 @@ static qboolean JumpFindGaussjump(const Vector &v_src, const Vector &v_dst, jump
 }
 
 
-static void JumpAddLink(const jump_link_t &link, float saving, int first_of_src, int max_links)
+static void JumpAddLink(const jump_link_t &link)
 {
+   jump_link_table_t &table = jump_tables[link.type];
    int worst = -1;
-   float worst_saving = saving;
+   float worst_saving = JumpLinkSaving(link);
 
-   if (num_jump_links < max_links && num_jump_links - first_of_src < MAX_JUMPS_PER_WAYPOINT)
+   if (table.count < MAX_JUMP_LINKS && table.count - table.first_of_src < MAX_JUMPS_PER_WAYPOINT)
    {
-      jump_links[num_jump_links++] = link;
+      table.links[table.count++] = link;
       return;
    }
 
    // keep the most useful ones
-   for (int i = first_of_src; i < num_jump_links; i++)
+   for (int i = table.first_of_src; i < table.count; i++)
    {
-      float other = JumpLinkSaving(jump_links[i]);
+      float other = JumpLinkSaving(table.links[i]);
 
       if (other < worst_saving)
       {
@@ -474,7 +479,7 @@ static void JumpAddLink(const jump_link_t &link, float saving, int first_of_src,
    }
 
    if (worst != -1)
-      jump_links[worst] = link;
+      table.links[worst] = link;
 }
 
 
@@ -493,13 +498,13 @@ static qboolean JumpFindLinkBetween(int src, int dst)
       return FALSE;
 
    jump_link_t link;
+   link.type = is_gauss ? JUMP_LINK_GAUSS : JUMP_LINK_LONGJUMP;
    link.src = src;
    link.dst = dst;
    link.f_charge = is_gauss ? GAUSS_MIN_CHARGE : 0.0f;
 
    // never jump to a place that has no way back
-   float saving = JumpLinkSaving(link);
-   if (saving < (is_gauss ? GAUSS_MIN_SAVING : JUMP_MIN_SAVING) || WaypointDistanceFromTo(dst, src) >= WAYPOINT_MAX_DISTANCE)
+   if (JumpLinkSaving(link) < (is_gauss ? GAUSS_MIN_SAVING : JUMP_MIN_SAVING) || WaypointDistanceFromTo(dst, src) >= WAYPOINT_MAX_DISTANCE)
       return FALSE;
 
    Vector v_src, v_dst;
@@ -508,7 +513,7 @@ static qboolean JumpFindLinkBetween(int src, int dst)
       return TRUE;
 
    if (is_gauss ? JumpFindGaussjump(v_src, v_dst, link) : JumpFindLongjump(v_src, v_dst, link))
-      JumpAddLink(link, saving, jump_links_first_of_src, is_gauss ? num_jump_links - num_gauss_links + MAX_JUMP_LINKS : MAX_JUMP_LINKS);
+      JumpAddLink(link);
 
    return TRUE;
 }
@@ -517,19 +522,16 @@ static qboolean JumpFindLinkBetween(int src, int dst)
 // Returns TRUE when the step was a slow one.
 static qboolean JumpSearchNext(void)
 {
-   int previous_count = num_jump_links;
    qboolean is_slow = FALSE;
 
    if (jump_link_next_dst == 0)
-      jump_links_first_of_src = num_jump_links;
+      for (int type = 0; type < JUMP_LINK_TYPES; type++)
+         jump_tables[type].first_of_src = jump_tables[type].count;
 
    if (JumpWaypointIsUsable(jump_link_next_src))
       is_slow = JumpFindLinkBetween(jump_link_next_src, jump_link_next_dst);
    else
       jump_link_next_dst = num_waypoints;
-
-   if (jump_search_state == SEARCH_GAUSSJUMPS)
-      num_gauss_links += num_jump_links - previous_count;
 
    if (++jump_link_next_dst < num_waypoints)
       return is_slow;
@@ -543,7 +545,7 @@ static qboolean JumpSearchNext(void)
 
    if (++jump_search_state == SEARCH_DONE)
       UTIL_ConsolePrintf("Found %d places for long jump over gaps and %d for gauss jump.\n",
-                         num_jump_links - num_gauss_links, num_gauss_links);
+                         jump_tables[JUMP_LINK_LONGJUMP].count, jump_tables[JUMP_LINK_GAUSS].count);
 
    return is_slow;
 }
@@ -626,9 +628,19 @@ qboolean BotWantsRouteLongjump(bot_t &pBot)
 }
 
 
+static qboolean JumpHasLinks(void)
+{
+   for (int type = 0; type < JUMP_LINK_TYPES; type++)
+      if (jump_tables[type].count > 0)
+         return TRUE;
+
+   return FALSE;
+}
+
+
 static qboolean BotWantsJumpLinks(bot_t &pBot)
 {
-   if (num_jump_links == 0 || pBot.pBotEnemy != NULL || pBot.b_in_water || pBot.b_on_ladder)
+   if (!JumpHasLinks() || pBot.pBotEnemy != NULL || pBot.b_in_water || pBot.b_on_ladder)
       return FALSE;
 
    BotDecideJumpsForGoal(pBot);
@@ -639,7 +651,17 @@ static qboolean BotWantsJumpLinks(bot_t &pBot)
 
 static const char *BotJumpName(const bot_t &pBot)
 {
-   return pBot.jump_link.f_charge > 0.0f ? "gauss" : "";
+   return pBot.jump_link.type == JUMP_LINK_GAUSS ? "gauss" : "";
+}
+
+
+static qboolean BotCanUseJumpLink(bot_t &pBot, const jump_link_t &link)
+{
+   if (link.type == JUMP_LINK_GAUSS && !BotCanGaussJump(pBot, link.f_charge))
+      return FALSE;
+
+   // bot ducks near the mines and cannot jump
+   return !BotIsNearTeamTripmine(pBot, link.v_launch, JUMP_MIN_MARGIN, 0.0f);
 }
 
 
@@ -649,43 +671,41 @@ int BotJumpSelectRoute(bot_t &pBot, int next_waypoint)
 {
    int src = pBot.curr_waypoint_index;
    int goal = pBot.waypoint_goal;
-   int best = -1;
+   const jump_link_t *pBest = NULL;
 
    pBot.jump_launch_waypoint = -1;
 
    if (!BotWantsJumpLinks(pBot))
       return next_waypoint;
 
-   qboolean use_longjump = BotWantsRouteLongjump(pBot);
-   qboolean use_gauss = pBot.b_gaussjump_for_goal && BotCanGaussJump(pBot, GAUSS_MIN_CHARGE);
+   qboolean use_type[JUMP_LINK_TYPES];
+   use_type[JUMP_LINK_LONGJUMP] = BotWantsRouteLongjump(pBot);
+   use_type[JUMP_LINK_GAUSS] = pBot.b_gaussjump_for_goal && BotCanGaussJump(pBot, GAUSS_MIN_CHARGE);
 
    float best_distance = WaypointDistanceFromTo(src, goal) - JUMP_MIN_SAVING;
 
-   for (int i = 0; i < num_jump_links; i++)
+   for (int type = 0; type < JUMP_LINK_TYPES; type++)
    {
-      const jump_link_t &link = jump_links[i];
-
-      if (link.f_charge > 0.0f ? !use_gauss : !use_longjump)
-         continue;
-
-      float distance = WaypointDistanceFromTo(src, link.src) + JumpLinkCost(link) + WaypointDistanceFromTo(link.dst, goal);
-
-      // bot ducks near the mines and cannot jump
-      if (distance < best_distance && (link.f_charge <= 0.0f || BotCanGaussJump(pBot, link.f_charge)) &&
-          !BotIsNearTeamTripmine(pBot, link.v_launch, JUMP_MIN_MARGIN, 0.0f))
+      for (int i = 0; use_type[type] && i < jump_tables[type].count; i++)
       {
-         best = i;
-         best_distance = distance;
+         const jump_link_t &link = jump_tables[type].links[i];
+         float distance = WaypointDistanceFromTo(src, link.src) + JumpLinkCost(link) + WaypointDistanceFromTo(link.dst, goal);
+
+         if (distance < best_distance && BotCanUseJumpLink(pBot, link))
+         {
+            pBest = &link;
+            best_distance = distance;
+         }
       }
    }
 
-   if (best == -1)
+   if (pBest == NULL)
       return next_waypoint;
 
-   pBot.jump_launch_waypoint = jump_links[best].src;
+   pBot.jump_launch_waypoint = pBest->src;
 
-   if (jump_links[best].src != src)
-      return WaypointRouteFromTo(src, jump_links[best].src);
+   if (pBest->src != src)
+      return WaypointRouteFromTo(src, pBest->src);
 
    // waypoint is passed also when bot runs below it
    Vector v_offset = waypoints[src].origin - pBot.pEdict->v.origin;
@@ -693,7 +713,7 @@ int BotJumpSelectRoute(bot_t &pBot, int next_waypoint)
       return next_waypoint;
 
    pBot.jump_state = JUMP_RUN_UP;
-   pBot.jump_link = jump_links[best];
+   pBot.jump_link = *pBest;
    pBot.f_jump_state_time = gpGlobals->time;
    pBot.f_gauss_charge_start = 0;
 
@@ -920,8 +940,9 @@ static void BotGaussCombatRunUp(bot_t &pBot)
 }
 
 
-static void BotStartCombatJump(bot_t &pBot, int type, const Vector &v_dir, float charge)
+static void BotStartCombatJump(bot_t &pBot, int type, const Vector &v_dir, int link_type, float charge)
 {
+   pBot.jump_link.type = link_type;
    pBot.jump_link.src = pBot.jump_link.dst = type;
    pBot.jump_link.v_launch = pBot.pEdict->v.origin;
    pBot.jump_link.f_charge = charge;
@@ -971,7 +992,7 @@ static qboolean BotStartCombatGaussJump(bot_t &pBot)
        (pBot.jump_link.v_land - pEdict->v.origin).Make2D().Length() < GAUSS_COMBAT_MIN_JUMP)
       return FALSE;
 
-   BotStartCombatJump(pBot, type, v_dir, charge);
+   BotStartCombatJump(pBot, type, v_dir, JUMP_LINK_GAUSS, charge);
 
    return TRUE;
 }
@@ -1126,7 +1147,7 @@ static qboolean BotStartCombatLongjump(bot_t &pBot)
    if (v_best_dir.is_zero_vector())
       return FALSE;
 
-   BotStartCombatJump(pBot, type, v_best_dir, 0.0f);
+   BotStartCombatJump(pBot, type, v_best_dir, JUMP_LINK_LONGJUMP, 0.0f);
 
    return TRUE;
 }
@@ -1188,7 +1209,7 @@ static void BotJumpRunUp(bot_t &pBot)
    edict_t *pEdict = pBot.pEdict;
    const jump_link_t &link = pBot.jump_link;
 
-   if (link.src < 0 && link.f_charge <= 0.0f)
+   if (link.src < 0 && link.type == JUMP_LINK_LONGJUMP)
    {
       BotCombatLongjumpRunUp(pBot);
       return;
@@ -1209,7 +1230,7 @@ static void BotJumpRunUp(bot_t &pBot)
       return;
    }
 
-   if (link.f_charge > 0.0f)
+   if (link.type == JUMP_LINK_GAUSS)
    {
       BotGaussJumpRunUp(pBot);
       return;
