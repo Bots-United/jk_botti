@@ -66,7 +66,7 @@ static HANDLE FindDirectory(HANDLE hFile, char *dirname, int sizeof_dirname, cha
     return hFile; // bugfix
       }
 
-      while (pFindFileData.dwFileAttributes != FILE_ATTRIBUTE_DIRECTORY)
+      while (!(pFindFileData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
       {
          if (FindNextFile(hFile, &pFindFileData) == 0)
          {
@@ -89,7 +89,7 @@ static HANDLE FindDirectory(HANDLE hFile, char *dirname, int sizeof_dirname, cha
          return hFile;
       }
 
-      while (pFindFileData.dwFileAttributes != FILE_ATTRIBUTE_DIRECTORY)
+      while (!(pFindFileData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
       {
          if (FindNextFile(hFile, &pFindFileData) == 0)
          {
@@ -116,7 +116,7 @@ static void CloseDirectory(HANDLE hFile)
 // Linux directory wildcard routines...
 static DIR *FindDirectory(DIR *directory, char *dirname, int sizeof_dirname, char *dirspec)
 {
-   char pathname[256];
+   char pathname[MAX_PATH];
    struct dirent *dirent;
    struct stat stat_str;
 
@@ -204,13 +204,17 @@ void LoadBotModels(void)
       if ((strcmp(dirname, ".") == 0) || (strcmp(dirname, "..") == 0))
          continue;
 
+      // a shortened name would not match any model
+      if (strlen(dirname) >= sizeof(bot_skins[0].model_name))
+         continue;
+
       safevoid_snprintf(filename, sizeof(filename), "%s/%s/%s.mdl", path, dirname, dirname);
 
       if (stat(filename, &stat_str) == 0)
       {
          // add this model to the array of models...
          for (index=0; dirname[index]; index++)
-            dirname[index] = tolower(dirname[index]);
+            dirname[index] = tolower((unsigned char)dirname[index]);
 
          // check for duplicate...
          for (index=0; index < number_skins; index++)
@@ -224,7 +228,7 @@ void LoadBotModels(void)
             // add this model to the bot_skins array...
             safe_strcopy(bot_skins[number_skins].model_name, sizeof(bot_skins[number_skins].model_name), dirname);
 
-            dirname[0] = toupper(dirname[0]);
+            dirname[0] = toupper((unsigned char)dirname[0]);
             safe_strcopy(bot_skins[number_skins].bot_name, sizeof(bot_skins[number_skins].bot_name), dirname);
 
             number_skins++;

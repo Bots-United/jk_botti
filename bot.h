@@ -96,7 +96,7 @@ typedef int BOOL;
 #define DMG_SLOWFREEZE     (1 << 22)   // in a subzero freezer
 
 
-#define BOT_SKIN_LEN MAX_TEAMNAME_LENGTH
+#define BOT_SKIN_LEN 32
 #define BOT_NAME_LEN 32
 
 #define MAX_BOT_CHAT 100
@@ -483,7 +483,7 @@ typedef struct {
 typedef struct
 {
    qboolean skin_used;
-   char model_name[32];
+   char model_name[BOT_SKIN_LEN];
    char bot_name[32];
 } skin_t;
 
