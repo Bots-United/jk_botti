@@ -32,8 +32,30 @@ ssize_t sendto_hook(int socket, const void *message, size_t length, int flags,
    return (ssize_t)length;
 }
 
+#include <sys/mman.h>
+
+// Record the range passed to mprotect
+static unsigned long last_mprotect_addr = 0;
+static size_t last_mprotect_len = 0;
+
+static int recording_mprotect(void *addr, size_t len, int prot)
+{
+   last_mprotect_addr = (unsigned long)addr;
+   last_mprotect_len = len;
+   return mprotect(addr, len, prot);
+}
+
+// Lets tests choose the address that the hook sees as &sendto
+typedef ssize_t (*test_sendto_t)(int, const void *, size_t, int,
+                                 const struct sockaddr *, socklen_t);
+static test_sendto_t test_sendto_entry = &sendto;
+
 // Include the source under test
+#define mprotect recording_mprotect
+#define sendto (*test_sendto_entry)
 #include "../bot_query_hook_linux.cpp"
+#undef sendto
+#undef mprotect
 
 #include "test_common.h"
 
@@ -170,6 +192,126 @@ static int test_hook_already_hooked(void)
    return 0;
 }
 
+// Hooks a fake sendto at `offset` from the start of the middle one of three
+// pages, and checks which pages were made writable. The first page is unmapped.
+static int check_hook_pages(long offset, long first_page, size_t num_pages)
+{
+   unsigned char *pages = (unsigned char *)mmap(NULL, PAGE_SIZE * 3,
+      PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
+   ASSERT_TRUE(pages != MAP_FAILED);
+   memset(pages, 0x90, PAGE_SIZE * 3);
+   ASSERT_INT(mprotect(pages, PAGE_SIZE * 3, PROT_READ|PROT_EXEC), 0);
+   ASSERT_INT(munmap(pages, PAGE_SIZE), 0);
+
+   unsigned char *entry = pages + PAGE_SIZE + offset;
+
+   is_sendto_hook_setup = false;
+   test_sendto_entry = (test_sendto_t)entry;
+   bool ok = hook_sendto_function();
+   test_sendto_entry = &sendto;
+
+   ASSERT_TRUE(ok);
+   ASSERT_PTR_EQ((void *)sendto_original, (void *)entry);
+   ASSERT_INT(entry[0], 0xE9);
+   ASSERT_INT((int)(last_mprotect_addr - (unsigned long)pages), (int)(first_page * PAGE_SIZE));
+   ASSERT_INT((int)last_mprotect_len, (int)(num_pages * PAGE_SIZE));
+
+   ASSERT_TRUE(unhook_sendto_function());
+   ASSERT_INT(entry[0], 0x90);
+
+   munmap(pages + PAGE_SIZE, PAGE_SIZE * 2);
+   return 0;
+}
+
+static int test_hook_page_aligned_entry(void)
+{
+   TEST("hook_sendto_function: entry at start of page");
+   if (check_hook_pages(0, 1, 1))
+      return 1;
+   PASS();
+   return 0;
+}
+
+static int test_hook_entry_at_page_end(void)
+{
+   TEST("hook_sendto_function: 8 byte window at end of page");
+   if (check_hook_pages((long)PAGE_SIZE - 8, 1, 1))
+      return 1;
+   PASS();
+   return 0;
+}
+
+static int test_hook_entry_crosses_page(void)
+{
+   TEST("hook_sendto_function: 8 byte window crosses page end");
+   if (check_hook_pages((long)PAGE_SIZE - 7, 1, 2))
+      return 1;
+   PASS();
+   return 0;
+}
+
+// Hooks through a PLT entry `jmp *got`, with or without endbr32 before it
+static int check_hook_follows_plt(bool endbr)
+{
+   static void *got;
+   unsigned char *page = (unsigned char *)mmap(NULL, PAGE_SIZE,
+      PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
+   ASSERT_TRUE(page != MAP_FAILED);
+   memset(page, 0x90, PAGE_SIZE);
+
+   unsigned char endbr32[ENDBR32_SIZE] = { 0xf3, 0x0f, 0x1e, 0xfb };
+   unsigned char plt[ENDBR32_SIZE + 6];
+   size_t plt_size = 0;
+   void **got_addr = &got;
+
+   if (endbr)
+   {
+      memcpy(plt, endbr32, ENDBR32_SIZE);
+      plt_size += ENDBR32_SIZE;
+   }
+   plt[plt_size++] = 0xff;
+   plt[plt_size++] = 0x25;
+   memcpy(plt + plt_size, &got_addr, sizeof(got_addr));
+   plt_size += sizeof(got_addr);
+   memcpy(page, plt, plt_size);
+
+   unsigned char *target = page + 64;
+   memcpy(target, endbr32, ENDBR32_SIZE);
+   got = target;
+
+   is_sendto_hook_setup = false;
+   test_sendto_entry = (test_sendto_t)page;
+   bool ok = hook_sendto_function();
+   test_sendto_entry = &sendto;
+
+   ASSERT_TRUE(ok);
+   ASSERT_PTR_EQ((void *)sendto_original, (void *)(target + ENDBR32_SIZE));
+   ASSERT_INT(target[ENDBR32_SIZE], 0xE9);
+   ASSERT_INT(memcmp(page, plt, plt_size), 0);
+
+   ASSERT_TRUE(unhook_sendto_function());
+   munmap(page, PAGE_SIZE);
+   return 0;
+}
+
+static int test_hook_follows_plt(void)
+{
+   TEST("hook_sendto_function: follows PLT entry");
+   if (check_hook_follows_plt(false))
+      return 1;
+   PASS();
+   return 0;
+}
+
+static int test_hook_follows_endbr32_plt(void)
+{
+   TEST("hook_sendto_function: follows PLT entry with endbr32");
+   if (check_hook_follows_plt(true))
+      return 1;
+   PASS();
+   return 0;
+}
+
 static int test_call_original_sendto_via_sendmsg(void)
 {
    TEST("call_original_sendto: uses sendmsg internally");
@@ -204,6 +346,11 @@ int main(void)
    fail |= test_unhook_when_not_hooked();
    fail |= test_hook_sendto();
    fail |= test_hook_already_hooked();
+   fail |= test_hook_page_aligned_entry();
+   fail |= test_hook_entry_at_page_end();
+   fail |= test_hook_entry_crosses_page();
+   fail |= test_hook_follows_plt();
+   fail |= test_hook_follows_endbr32_plt();
    fail |= test_call_original_sendto_via_sendmsg();
 
    printf("\n%d/%d tests passed\n", tests_passed, tests_run);

@@ -47,6 +47,7 @@ struct sendto_hook_t
    sendto_func original;                 //patched sendto
    unsigned char new_bytes[BYTES_SIZE];  //jmp to __replacement_sendto
    unsigned char old_bytes[BYTES_SIZE];  //saved original bytes
+   DWORD old_protect;                    //saved page protection
 };
 
 static sendto_hook_t sendto_hooks[2];
@@ -54,6 +55,36 @@ static int num_sendto_hooks = 0;
 
 //Mutex for our protection
 static CRITICAL_SECTION mutex_replacement_sendto;
+
+// atomic_patch_sendto() accesses this many bytes at the sendto entry
+#define PATCH_WINDOW_SIZE sizeof(unsigned long long)
+
+//restores page protection of first 'count' hooks
+static void restore_sendto_protection(int count)
+{
+   DWORD tmp = 0;
+
+   // Newest first, in case that two entries share a page.
+   for(int i = count - 1; i >= 0; i--)
+      VirtualProtect((void*)sendto_hooks[i].original, PATCH_WINDOW_SIZE, sendto_hooks[i].old_protect, &tmp);
+}
+
+//makes sendto entries writable
+static bool unprotect_sendto(void)
+{
+   for(int i = 0; i < num_sendto_hooks; i++)
+   {
+      // Keep it executable: another thread can run code on the same page.
+      if(!VirtualProtect((void*)sendto_hooks[i].original, PATCH_WINDOW_SIZE, PAGE_EXECUTE_READWRITE, &sendto_hooks[i].old_protect))
+      {
+         UTIL_ConsolePrintf("Couldn't change sendto hook, VirtualProtect failed: %i.\n", (int)GetLastError());
+         restore_sendto_protection(i);
+         return(false);
+      }
+   }
+
+   return(true);
+}
 
 // Atomically publish `patch` (<= 8 bytes) over the 8-byte window at the sendto
 // entry, preserving the untouched trailing bytes, so a concurrent caller never
@@ -130,8 +161,6 @@ ssize_t PASCAL call_original_sendto(int socket, const void *message, size_t leng
 //
 bool hook_sendto_function(void)
 {
-   DWORD tmp = 0;
-
    if(is_sendto_hook_setup)
       return(true);
 
@@ -184,19 +213,20 @@ bool hook_sendto_function(void)
 
       //Construct new bytes: "jmp offset[replacement_sendto] @ sendto"
       construct_jmp_instruction((void*)&sendto_hooks[i].new_bytes[0], (void*)sendto_hooks[i].original, (void*)&__replacement_sendto);
+   }
 
-      //Remove readonly restriction
-      if(!VirtualProtect((void*)sendto_hooks[i].original, BYTES_SIZE, PAGE_READWRITE, &tmp))
-      {
-         UTIL_ConsolePrintf("Couldn't initialize sendto hook, VirtualProtect failed: %i.  Exiting...\n", GetLastError());
-         DeleteCriticalSection(&mutex_replacement_sendto);
-         num_sendto_hooks = 0;
-         return(false);
-      }
+   //Remove readonly restriction
+   if(!unprotect_sendto())
+   {
+      DeleteCriticalSection(&mutex_replacement_sendto);
+      num_sendto_hooks = 0;
+      return(false);
    }
 
    //Write our own jmp-forwarders on "sendto"
    reset_sendto_hook();
+
+   restore_sendto_protection(num_sendto_hooks);
 
    is_sendto_hook_setup = true;
 
@@ -210,11 +240,16 @@ bool unhook_sendto_function(void)
    if(!is_sendto_hook_setup)
       return(true);
 
+   if(!unprotect_sendto())
+      return(false);
+
    //Lock before modifing original sendto
    EnterCriticalSection(&mutex_replacement_sendto);
 
    //reset sendto hook
    restore_original_sendto();
+
+   restore_sendto_protection(num_sendto_hooks);
 
    //unlock
    LeaveCriticalSection(&mutex_replacement_sendto);

@@ -169,7 +169,7 @@ Bots     byte  Number of bots on the server.
    ssize_t len = length - 5;
    unsigned char * msg = (unsigned char*)newmsg + 5;
 
-   bool is_mod;
+   unsigned char is_mod;
 
    // skip IP address and port
    while (len > 0) {
@@ -332,16 +332,16 @@ Bots     byte  Number of bots on the server.
          goto out;
 
       // long, version
+      if (len <= 4)
+         goto out;
       msg+=4;
       len-=4;
-      if (len <= 0)
-         goto out;
 
       // long, size
+      if (len <= 4)
+         goto out;
       msg+=4;
       len-=4;
-      if (len <= 0)
-         goto out;
 
       // type, single&multi player == 0, multi only == 1
       if (*msg != 0 && *msg != 1)
