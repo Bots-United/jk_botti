@@ -6,6 +6,7 @@ import io
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -295,13 +296,38 @@ class RunTest(unittest.TestCase):
         with open(os.path.join(self.output, 'child')) as file:
             state = '/proc/%s/stat' % file.read().strip()
         for _ in range(50):
-            if not os.path.exists(state):
+            try:
+                with open(state) as file:
+                    if ' Z ' in file.read():
+                        return
+            # the read fails when the process ends after the open
+            except (FileNotFoundError, ProcessLookupError):
                 return
-            with open(state) as file:
-                if ' Z ' in file.read():
-                    return
             time.sleep(0.1)
         self.fail('server is still running')
+
+    def test_child_ends_during_check(self):
+        for ends_before_open in (True, False):
+            with self.subTest(ends_before_open=ends_before_open), subprocess.Popen(['sleep', '60']) as child:
+                os.makedirs(self.output, exist_ok=True)
+                with open(os.path.join(self.output, 'child'), 'w') as file:
+                    file.write(str(child.pid))
+
+                def end_child():
+                    child.kill()
+                    child.wait()
+
+                def open_and_end(path):
+                    if not path.startswith('/proc/'):
+                        return io.open(path)
+                    if ends_before_open:
+                        end_child()
+                    file = io.open(path)
+                    end_child()
+                    return file
+
+                with mock.patch.object(sys.modules[__name__], 'open', open_and_end, create=True):
+                    self.assert_child_is_stopped()
 
     def test_interrupted(self):
         sleep = time.sleep
