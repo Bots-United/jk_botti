@@ -5020,25 +5020,34 @@ static int test_head_toward_visibility_ladder(void)
       PASS();
    }
 
-   TEST("ladder: turning after getting off does not pass waypoint");
-   for (int i = 0; i < 2; i++)
+   static const struct { const char *name; float height, since; qboolean in_water, expect; } turns[] = {
+      { "ladder: waypoint on upper floor is not passed at once", 49, 0.5f, FALSE, FALSE },
+      { "ladder: waypoint on lower floor is not passed at once", -49, 0.5f, FALSE, FALSE },
+      { "ladder: waypoint on another floor is passed later", 49, 1.5f, FALSE, TRUE },
+      { "ladder: waypoint on the same floor is passed at once", 0, 0.5f, FALSE, TRUE },
+      { "ladder: waypoint a bit higher is passed at once", 47, 0.5f, FALSE, TRUE },
+      { "ladder: waypoint is not passed at once in water", 0, 0.5f, TRUE, FALSE },
+   };
+   for (const auto &c : turns)
    {
+      TEST(c.name);
       mock_reset();
       reset_navigate_mocks();
 
       edict_t *pEdict = mock_alloc_edict();
       bot_t bot;
       setup_bot_for_test(bot, pEdict);
-      setup_waypoint(0, Vector(80, 0, 0));
+      setup_waypoint(0, Vector(80, 0, c.height));
       bot.curr_waypoint_index = bot.prev_distance_waypoint = 0;
       bot.waypoint_goal = 1;
       bot.prev_waypoint_distance = 79;
       bot.b_on_ground = TRUE;
+      bot.b_in_water = c.in_water;
       bot.f_exit_water_time = 0;
-      bot.f_end_use_ladder_time = gpGlobals->time - (i ? 1.5f : 0.5f);
-      ASSERT_INT(BotHeadTowardWaypointCalcTouching(bot), i);
+      bot.f_end_use_ladder_time = gpGlobals->time - c.since;
+      ASSERT_INT(BotHeadTowardWaypointCalcTouching(bot), c.expect);
+      PASS();
    }
-   PASS();
    return 0;
 }
 

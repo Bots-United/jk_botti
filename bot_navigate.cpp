@@ -1343,8 +1343,9 @@ static qboolean BotHeadTowardWaypointCalcTouching(bot_t &pBot)
    if (swim_to_ladder)
       waypoint_distance = (pEdict->v.origin - waypoints[pBot.curr_waypoint_index].origin).Make2D().Length();
 
-   // small moves on ladder, or when turning right after getting off, do not mean that waypoint was passed
-   qboolean leaving_ladder = BotIsLeavingLadder(pBot) || (pBot.b_on_ladder && !(waypoints[pBot.curr_waypoint_index].flags & W_FL_LADDER));
+   // small moves on ladder, or when turning right after getting off, do not mean that waypoint was passed.
+   // On the right floor they do, going back to waypoint at the edge of a narrow floor makes bot fall.
+   qboolean leaving_ladder = (BotIsLeavingLadder(pBot) && !BotIsDoneWithLadder(pBot)) || (pBot.b_on_ladder && !(waypoints[pBot.curr_waypoint_index].flags & W_FL_LADDER));
 
    // bot has to get on the lift
    qboolean is_lift = (waypoints[pBot.curr_waypoint_index].flags & (W_FL_LIFT_START | W_FL_LIFT_END)) != 0;
