@@ -120,6 +120,19 @@ static int test_random_long_distribution(void)
       ASSERT_TRUE(buckets[i] > 9000 && buckets[i] < 11000);
    PASS();
 
+   TEST("roughly uniform over [-7, 2] (100k samples, 10 buckets)");
+   fast_random_seed(99);
+   for (i = 0; i < 10; i++)
+      buckets[i] = 0;
+   for (i = 0; i < 100000; i++) {
+      int v = RANDOM_LONG2(-7, 2);
+      ASSERT_TRUE(v >= -7 && v <= 2);
+      buckets[v + 7]++;
+   }
+   for (i = 0; i < 10; i++)
+      ASSERT_TRUE(buckets[i] > 9000 && buckets[i] < 11000);
+   PASS();
+
    return 0;
 }
 
