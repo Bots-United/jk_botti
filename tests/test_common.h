@@ -74,9 +74,10 @@ static int tests_passed = 0;
    } \
 } while(0)
 
+// float checks are written as !(diff <= eps), so that NaN fails
 #define ASSERT_FLOAT_NEAR(actual, expected, eps) do { \
    float _a = (actual), _e = (expected), _eps = (eps); \
-   if (fabs(_a - _e) > _eps) { \
+   if (!(fabs(_a - _e) <= _eps)) { \
       printf("FAIL\n    expected: %f (+/- %f)\n    got:      %f\n", \
              (double)_e, (double)_eps, (double)_a); \
       return 1; \
@@ -89,7 +90,7 @@ static int tests_passed = 0;
 
 #define ASSERT_FLOAT(actual, expected) do { \
    float _a = (actual), _e = (expected); \
-   if (fabsf(_a - _e) > EPSILON) { \
+   if (!(fabsf(_a - _e) <= EPSILON)) { \
       printf("FAIL\n    expected: %f\n    got:      %f\n", \
              (double)_e, (double)_a); \
       return 1; \
@@ -97,11 +98,12 @@ static int tests_passed = 0;
 } while(0)
 
 #define ASSERT_VEC(v, ex, ey, ez) do { \
-   if (fabsf((v).x - (float)(ex)) > EPSILON || \
-       fabsf((v).y - (float)(ey)) > EPSILON || \
-       fabsf((v).z - (float)(ez)) > EPSILON) { \
+   const Vector _v = (v); \
+   if (!(fabsf(_v.x - (float)(ex)) <= EPSILON && \
+         fabsf(_v.y - (float)(ey)) <= EPSILON && \
+         fabsf(_v.z - (float)(ez)) <= EPSILON)) { \
       printf("FAIL\n    expected: (%f, %f, %f)\n    got:      (%f, %f, %f)\n", \
-             (float)(ex), (float)(ey), (float)(ez), (v).x, (v).y, (v).z); \
+             (float)(ex), (float)(ey), (float)(ez), _v.x, _v.y, _v.z); \
       return 1; \
    } \
 } while(0)

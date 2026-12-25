@@ -18,12 +18,108 @@ qboolean is_team_play;
 
 #define ASSERT_DOUBLE_NEAR(actual, expected, eps) do { \
    double _a = (actual), _e = (expected), _eps = (eps); \
-   if (fabs(_a - _e) > _eps) { \
+   if (!(fabs(_a - _e) <= _eps)) { \
       printf("FAIL\n    expected: %.15e (+/- %.2e)\n    got:      %.15e\n    diff:     %.2e\n", \
              _e, _eps, _a, fabs(_a - _e)); \
       return 1; \
    } \
 } while(0)
+
+// ============================================================
+// test macro tests
+// ============================================================
+
+// failures are expected here, do not print them
+#define printf(...) ((void)0)
+
+static int check_float_near(float value)
+{
+   ASSERT_FLOAT_NEAR(value, 1.0f, 0.5f);
+   return 0;
+}
+
+static int check_float(float value)
+{
+   ASSERT_FLOAT(value, 1.0f);
+   return 0;
+}
+
+static int check_double_near(double value)
+{
+   ASSERT_DOUBLE_NEAR(value, 1.0, 0.5);
+   return 0;
+}
+
+static int check_vec(float x, float y, float z)
+{
+   ASSERT_VEC(Vector(x, y, z), 1, 2, 3);
+   return 0;
+}
+
+static int vec_calls;
+
+static Vector counted_vec(void)
+{
+   vec_calls++;
+   return Vector(1, 2, 3);
+}
+
+static int check_vec_calls(void)
+{
+   ASSERT_VEC(counted_vec(), 1, 2, 3);
+   return 0;
+}
+
+#undef printf
+
+static int test_float_assertions(void)
+{
+   const float nan_value = __builtin_nanf("");
+
+   printf("float assertions:\n");
+
+   TEST("near values pass");
+   ASSERT_INT(check_float_near(1.25f), 0);
+   ASSERT_INT(check_float(1.0f), 0);
+   ASSERT_INT(check_double_near(1.25), 0);
+   ASSERT_INT(check_vec(1, 2, 3), 0);
+   PASS();
+
+   TEST("far values fail");
+   ASSERT_INT(check_float_near(1.75f), 1);
+   ASSERT_INT(check_float(1.01f), 1);
+   ASSERT_INT(check_double_near(1.75), 1);
+   ASSERT_INT(check_vec(1.01f, 2, 3), 1);
+   ASSERT_INT(check_vec(1, 2.01f, 3), 1);
+   ASSERT_INT(check_vec(1, 2, 3.01f), 1);
+   PASS();
+
+   TEST("NaN fails ASSERT_FLOAT_NEAR");
+   ASSERT_INT(check_float_near(nan_value), 1);
+   PASS();
+
+   TEST("NaN fails ASSERT_FLOAT");
+   ASSERT_INT(check_float(nan_value), 1);
+   PASS();
+
+   TEST("NaN fails ASSERT_DOUBLE_NEAR");
+   ASSERT_INT(check_double_near(nan_value), 1);
+   PASS();
+
+   TEST("NaN in any component fails ASSERT_VEC");
+   ASSERT_INT(check_vec(nan_value, 2, 3), 1);
+   ASSERT_INT(check_vec(1, nan_value, 3), 1);
+   ASSERT_INT(check_vec(1, 2, nan_value), 1);
+   PASS();
+
+   TEST("ASSERT_VEC evaluates the vector once");
+   vec_calls = 0;
+   ASSERT_INT(check_vec_calls(), 0);
+   ASSERT_INT(vec_calls, 1);
+   PASS();
+
+   return 0;
+}
 
 // ============================================================
 // fsincos_x87 tests (lightweight, verify against libm)
@@ -203,7 +299,7 @@ static int test_fsincos_sse_bot_angles(void)
       double x = deg * (M_PI * 2 / 360);
       fsincos_sse(x, s_sse, c_sse);
       fsincos_x87(x, s_x87, c_x87);
-      if (fabs(s_sse - s_x87) > eps || fabs(c_sse - c_x87) > eps)
+      if (!(fabs(s_sse - s_x87) <= eps && fabs(c_sse - c_x87) <= eps))
       {
          printf("FAIL at deg=%d (x=%.6f)\n"
                 "    sin: sse=%.15e x87=%.15e diff=%.2e\n"
@@ -222,7 +318,7 @@ static int test_fsincos_sse_bot_angles(void)
       double x = (i * 0.1) * (M_PI * 2 / 360);
       fsincos_sse(x, s_sse, c_sse);
       fsincos_x87(x, s_x87, c_x87);
-      if (fabs(s_sse - s_x87) > eps || fabs(c_sse - c_x87) > eps)
+      if (!(fabs(s_sse - s_x87) <= eps && fabs(c_sse - c_x87) <= eps))
       {
          printf("FAIL at deg=%.1f (x=%.6f)\n"
                 "    sin: sse=%.15e x87=%.15e diff=%.2e\n"
@@ -258,7 +354,7 @@ static int test_fsincos_sse_octant_boundaries(void)
       double x = boundaries[i];
       fsincos_sse(x, s_sse, c_sse);
       fsincos_x87(x, s_x87, c_x87);
-      if (fabs(s_sse - s_x87) > eps || fabs(c_sse - c_x87) > eps)
+      if (!(fabs(s_sse - s_x87) <= eps && fabs(c_sse - c_x87) <= eps))
       {
          printf("FAIL at x=%.15e\n"
                 "    sin: sse=%.15e x87=%.15e diff=%.2e\n"
@@ -277,7 +373,7 @@ static int test_fsincos_sse_octant_boundaries(void)
       double x = -boundaries[i];
       fsincos_sse(x, s_sse, c_sse);
       fsincos_x87(x, s_x87, c_x87);
-      if (fabs(s_sse - s_x87) > eps || fabs(c_sse - c_x87) > eps)
+      if (!(fabs(s_sse - s_x87) <= eps && fabs(c_sse - c_x87) <= eps))
       {
          printf("FAIL at x=%.15e\n"
                 "    sin: sse=%.15e x87=%.15e diff=%.2e\n"
@@ -309,6 +405,7 @@ static int test_fsincos_sse_max_error(void)
       fsincos_x87(x, s_x87, c_x87);
       double se = fabs(s_sse - s_x87);
       double ce = fabs(c_sse - c_x87);
+      ASSERT_FALSE(isnan(se) || isnan(ce));
       if (se > max_sin_err)
          max_sin_err = se;
       if (ce > max_cos_err)
@@ -339,7 +436,7 @@ static int test_fsincos_sse_identity(void)
       double x = deg * (M_PI * 2 / 360);
       fsincos_sse(x, s, c);
       double sum = s*s + c*c;
-      if (fabs(sum - 1.0) > 1e-14)
+      if (!(fabs(sum - 1.0) <= 1e-14))
       {
          printf("FAIL at deg=%d: sin^2+cos^2 = %.15e\n", deg, sum);
          return 1;
@@ -355,7 +452,7 @@ static int test_fsincos_sse_identity(void)
       double sp, cp, sn, cn;
       fsincos_sse(x, sp, cp);
       fsincos_sse(-x, sn, cn);
-      if (fabs(sn + sp) > 2.5e-16 || fabs(cn - cp) > 2.5e-16)
+      if (!(fabs(sn + sp) <= 2.5e-16 && fabs(cn - cp) <= 2.5e-16))
       {
          printf("FAIL at deg=%d\n"
                 "    sin(%d)=%.15e sin(%d)=%.15e sum=%.2e\n"
@@ -515,7 +612,7 @@ static int test_fcos_sse_consistency_with_fsincos(void)
       fsincos_sse(x, s, c);
       double err = fabs(got - c);
       if (err > max_err) max_err = err;
-      if (err > 0)
+      if (!(err <= 0))
       {
          printf("FAIL at %d deg: fcos=%.15e fsincos.c=%.15e diff=%.2e\n",
                 deg, got, c, err);
@@ -609,7 +706,7 @@ static int test_fatan_sse_special_values(void)
    {
       double pos = fatan_sse(vals[i]);
       double neg = fatan_sse(-vals[i]);
-      if (fabs(pos + neg) > 2e-16)
+      if (!(fabs(pos + neg) <= 2e-16))
       {
          printf("FAIL: fatan(%.3f)=%.15e, fatan(-%.3f)=%.15e, sum=%.2e\n",
                 vals[i], pos, vals[i], neg, fabs(pos + neg));
@@ -800,6 +897,8 @@ static int test_fatan2_dispatch(void)
 int main(void)
 {
    int fail = 0;
+
+   fail |= test_float_assertions();
 
    fail |= test_fsincos_x87();
    fail |= test_fsincos_sse_special_angles();

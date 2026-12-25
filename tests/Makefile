@@ -2,17 +2,28 @@
 
 ZLIB_LIB ?= ../zlib/libz.a
 COVERAGE_FLAGS ?=
-GCOV ?= $(subst g++,gcov,$(firstword $(CXX)))
+comma := ,
+# CXX can start with a wrapper like ccache; "clang++" has "g++" in it too
+CXX_NAME = $(firstword $(foreach w,$(CXX),$(if $(findstring g++,$(w)),$(w))))
+ifneq ($(findstring clang++,$(CXX)),)
+GCOV ?= $(subst clang++,llvm-cov,$(CXX_NAME))$(comma)gcov
+# lcov takes generated functions of clang, at line 0, as errors
+LCOV_IGNORE = ,format,category
+else
+GCOV ?= $(subst g++,gcov,$(CXX_NAME))
+endif
 
 PARENT_INCLUDES = -I"../metamod" -I"../common" -I"../dlls" -I"../engine" -I"../pm_shared"
-TEST_CXXFLAGS = ${CXXFLAGS} ${PARENT_INCLUDES} -I".." $(COVERAGE_FLAGS)
+TEST_CXXFLAGS = ${CXXFLAGS} ${PARENT_INCLUDES} -I".." $(COVERAGE_FLAGS) -MMD -MP
+
+.PHONY: all run valgrind sanitize coverage coverage-clean clean
 
 # Simple self-contained tests
-test_name_sanitize: test_name_sanitize.cpp ../bot_name_sanitize.h
-	${CXX} -Wall $(COVERAGE_FLAGS) -o $@ $<
+test_name_sanitize: test_name_sanitize.o
+	${CXX} $(COVERAGE_FLAGS) -o $@ test_name_sanitize.o
 
-test_posdata_list: test_posdata_list.cpp ../posdata_list.h
-	${CXX} -Wall $(COVERAGE_FLAGS) -o $@ $<
+test_posdata_list: test_posdata_list.o
+	${CXX} $(COVERAGE_FLAGS) -o $@ test_posdata_list.o
 
 # Engine-mock based tests
 BOT_COMBAT_OBJS = engine_mock.o test_bot_combat.o \
@@ -183,14 +194,14 @@ test_bot_query_hook: $(BOT_QUERY_HOOK_OBJS)
 
 # bot_query_hook_linux tests (bot_query_hook_linux.cpp is #included in test file)
 test_bot_query_hook_linux.o: test_bot_query_hook_linux.cpp ../bot_query_hook_linux.cpp ../bot_query_hook.h
-	${CXX} -Wall -I".." $(COVERAGE_FLAGS) -c $< -o $@
+	${CXX} ${TEST_CXXFLAGS} -c $< -o $@
 
 test_bot_query_hook_linux: test_bot_query_hook_linux.o
 	${CXX} $(COVERAGE_FLAGS) -o $@ test_bot_query_hook_linux.o -lpthread
 
 # bot_query_hook_win32 tests (source #included with -D_WIN32, mock Win32 headers)
 test_bot_query_hook_win32.o: test_bot_query_hook_win32.cpp ../bot_query_hook_win32.cpp ../bot_query_hook.h windows.h winsock2.h
-	${CXX} -Wall -D_WIN32 -I. -I".." $(COVERAGE_FLAGS) -c $< -o $@
+	${CXX} -D_WIN32 -I. ${TEST_CXXFLAGS} -c $< -o $@
 
 test_bot_query_hook_win32: test_bot_query_hook_win32.o
 	${CXX} $(COVERAGE_FLAGS) -o $@ test_bot_query_hook_win32.o
@@ -384,21 +395,26 @@ coverage:
 	$(MAKE) COVERAGE_FLAGS="--coverage" run
 	lcov --capture --directory . --output-file coverage.info \
 	    --gcov-tool $(GCOV) --branch-coverage \
-	    --ignore-errors inconsistent,deprecated
+	    --ignore-errors inconsistent,deprecated$(LCOV_IGNORE)
 	lcov --remove coverage.info '*/tests/*' '*/zlib/*' '*/engine/*' \
 	    '*/metamod/*' '*/common/*' '*/dlls/*' '*/pm_shared/*' \
 	    '/usr/*' \
 	    --output-file coverage.info --branch-coverage \
-	    --ignore-errors inconsistent,deprecated,unused
+	    --ignore-errors inconsistent,deprecated$(LCOV_IGNORE),unused
 	genhtml coverage.info --output-directory coverage_report \
-	    --branch-coverage --ignore-errors inconsistent,deprecated
+	    --branch-coverage --ignore-errors inconsistent,deprecated$(LCOV_IGNORE)
 	lcov --summary coverage.info --branch-coverage \
-	    --ignore-errors inconsistent,deprecated
+	    --ignore-errors inconsistent,deprecated$(LCOV_IGNORE)
 
 coverage-clean:
 	rm -f *.gcda *.gcno coverage.info
 	rm -rf coverage_report
 
 clean:
-	rm -f $(ALL_TESTS) ../tools/jump_links *.o *.gcda *.gcno *.gcov coverage.info
+	rm -f $(ALL_TESTS) ../tools/jump_links *.o *.d *.gcda *.gcno *.gcov coverage.info
 	rm -rf coverage_report
+
+# flags are set here, so objects of an older Makefile are out of date
+$(wildcard *.o): Makefile
+
+-include $(wildcard *.d)
