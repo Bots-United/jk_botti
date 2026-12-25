@@ -66,6 +66,9 @@ static void reset_stubs(void)
       stub_last_function = (void(*)(void*,int))name; \
    }
 
+static int message_begin_count = 0;
+void BotClient_MessageBegin(void) { message_begin_count++; }
+
 DEFINE_TRACKING_STUB(BotClient_Valve_WeaponList)
 DEFINE_TRACKING_STUB(BotClient_Valve_CurrentWeapon)
 DEFINE_TRACKING_STUB(BotClient_Valve_AmmoX)
@@ -554,9 +557,6 @@ static int test_PlaybackEvent_deathmatch_0(void)
    return 0;
 }
 
-static int test_PlaybackEvent_zero_volume_no_sound(void)
-{
-   TEST("PlaybackEvent: event with volume=0 -> no SaveSound");
 static int test_EventIndicesReset(void)
 {
    TEST("EventIndicesReset: next map can reuse the event index");
@@ -586,6 +586,9 @@ static int test_EventIndicesReset(void)
    return 0;
 }
 
+static int test_PlaybackEvent_zero_volume_no_sound(void)
+{
+   TEST("PlaybackEvent: event with volume=0 -> no SaveSound");
 
    test_reset();
    gpGlobals->deathmatch = 1;
@@ -1301,6 +1304,36 @@ static int test_MessageBegin_non_bot_player(void)
    return 0;
 }
 
+static int test_MessageBegin_drops_unfinished(void)
+{
+   TEST("pfnMessageBegin: unfinished message is always dropped");
+
+   test_reset();
+   edict_t *entity = NULL;
+
+   // not a client
+   gpGlobals->maxClients = 1;
+   for (int i = 0; i < 2; i++)
+      entity = mock_alloc_edict();
+
+   for (int deathmatch = 0; deathmatch < 2; deathmatch++)
+   {
+      gpGlobals->deathmatch = deathmatch;
+      botMsgFunction = BotClient_Valve_WeaponList;
+      botMsgEndFunction = BotClient_Valve_WeaponList;
+      message_begin_count = 0;
+
+      g_eng_hooks.pfnMessageBegin(MSG_ONE, MOCK_MSG_WEAPONLIST, NULL, entity);
+
+      ASSERT_PTR_NULL((void*)botMsgFunction);
+      ASSERT_PTR_NULL((void*)botMsgEndFunction);
+      ASSERT_INT(message_begin_count, 1);
+   }
+
+   PASS();
+   return 0;
+}
+
 static int test_MessageBegin_other_dest_WeaponList(void)
 {
    TEST("pfnMessageBegin: other dest + WeaponList -> Steam compat");
@@ -1963,6 +1996,7 @@ int main(void)
    fail |= test_PlaybackEvent_non_bot_no_recoil();
    fail |= test_PlaybackEvent_deathmatch_0();
    fail |= test_PlaybackEvent_zero_volume_no_sound();
+   fail |= test_EventIndicesReset();
 
    // EmitSound tests
    fail |= test_EmitSound_item_health();
@@ -1994,9 +2028,9 @@ int main(void)
    fail |= test_MessageBegin_MSG_ALL_SVC_INTERMISSION();
    fail |= test_MessageBegin_bot_unknown_msg_clears();
    fail |= test_MessageBegin_non_bot_player();
+   fail |= test_MessageBegin_drops_unfinished();
    fail |= test_MessageBegin_other_dest_WeaponList();
 
-   fail |= test_EventIndicesReset();
    // MessageEnd tests
    fail |= test_MessageEnd_calls_botMsgEndFunction();
    fail |= test_MessageEnd_no_end_function();

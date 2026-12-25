@@ -54,6 +54,39 @@ static void msg_float(void (*fn)(void *, int), int bot_index, float val)
    fn((void *)&val, bot_index);
 }
 
+static void send_WeaponList(const char *name, int ammo1, int ammo2, int id)
+{
+   BotClient_MessageBegin();
+   msg_str(BotClient_Valve_WeaponList, 0, name);
+   msg_int(BotClient_Valve_WeaponList, 0, ammo1);
+   msg_int(BotClient_Valve_WeaponList, 0, 100);   // ammo1max
+   msg_int(BotClient_Valve_WeaponList, 0, ammo2);
+   msg_int(BotClient_Valve_WeaponList, 0, 10);    // ammo2max
+   msg_int(BotClient_Valve_WeaponList, 0, 1);     // slot
+   msg_int(BotClient_Valve_WeaponList, 0, 2);     // position
+   msg_int(BotClient_Valve_WeaponList, 0, id);
+   msg_int(BotClient_Valve_WeaponList, 0, 0);     // flags
+}
+
+static void send_ints(void (*fn)(void *, int), int bot_index, const int *values, int count)
+{
+   BotClient_MessageBegin();
+   for (int i = 0; i < count; i++)
+      msg_int(fn, bot_index, values[i]);
+}
+
+static void send_CurrentWeapon(int bot_index, int active, int id, int clip)
+{
+   const int values[] = { active, id, clip };
+   send_ints(BotClient_Valve_CurrentWeapon, bot_index, values, 3);
+}
+
+static void send_ammo(void (*fn)(void *, int), int bot_index, int ammo_index, int ammount)
+{
+   const int values[] = { ammo_index, ammount };
+   send_ints(fn, bot_index, values, 2);
+}
+
 // ============================================================
 // WeaponList tests
 // ============================================================
@@ -62,6 +95,7 @@ static int test_WeaponList_basic(void)
 {
    TEST("WeaponList: registers weapon definition");
    mock_reset();
+   BotClient_MessageBegin();
 
    int bi = 0;  // bot_index (not used by WeaponList but required param)
 
@@ -95,6 +129,7 @@ static int test_WeaponList_multiple(void)
 {
    TEST("WeaponList: multiple weapons registered correctly");
    mock_reset();
+   BotClient_MessageBegin();
 
    int bi = 0;
 
@@ -110,6 +145,7 @@ static int test_WeaponList_multiple(void)
    msg_int(BotClient_Valve_WeaponList, bi, 0);    // flags
 
    // Register crowbar
+   BotClient_MessageBegin();
    msg_str(BotClient_Valve_WeaponList, bi, "weapon_crowbar");
    msg_int(BotClient_Valve_WeaponList, bi, -1);   // ammo1
    msg_int(BotClient_Valve_WeaponList, bi, -1);   // ammo1max
@@ -130,6 +166,65 @@ static int test_WeaponList_multiple(void)
    return 0;
 }
 
+static int test_WeaponList_bad_index(void)
+{
+   TEST("WeaponList: bad weapon and ammo indices are rejected");
+   mock_reset();
+
+   bot_weapon_t old_defs[MAX_WEAPONS];
+   memcpy(old_defs, weapon_defs, sizeof(old_defs));
+
+   send_WeaponList("weapon_bad", 1, 1, -1);
+   send_WeaponList("weapon_bad", 1, 1, MAX_WEAPONS);
+   send_WeaponList("weapon_bad", 1, 1, 1000000);
+   ASSERT_INT(memcmp(old_defs, weapon_defs, sizeof(old_defs)), 0);
+
+   send_WeaponList("weapon_mp5", 255, MAX_AMMO_SLOTS, MAX_WEAPONS - 1);
+   ASSERT_STR(weapon_defs[MAX_WEAPONS - 1].szClassname, "weapon_mp5");
+   ASSERT_INT(weapon_defs[MAX_WEAPONS - 1].iAmmo1, -1);
+   ASSERT_INT(weapon_defs[MAX_WEAPONS - 1].iAmmo2, -1);
+
+   send_WeaponList("weapon_mp5", -2, MAX_AMMO_SLOTS - 1, MAX_WEAPONS - 1);
+   ASSERT_INT(weapon_defs[MAX_WEAPONS - 1].iAmmo1, -1);
+   ASSERT_INT(weapon_defs[MAX_WEAPONS - 1].iAmmo2, MAX_AMMO_SLOTS - 1);
+
+   PASS();
+   return 0;
+}
+
+static int test_message_length_is_not_trusted(void)
+{
+   TEST("Parsers: short and long messages do not shift the next");
+   mock_reset();
+
+   bots[0].pEdict = mock_alloc_edict();
+   weapon_defs[0].iAmmo1 = -1;
+   weapon_defs[0].iAmmo2 = -1;
+
+   // message ends early
+   const int values[] = { 5, 50, 6, 60 };
+   send_ints(BotClient_Valve_AmmoX, 0, values, 1);
+   send_ammo(BotClient_Valve_AmmoX, 0, 7, 70);
+   ASSERT_INT(bots[0].m_rgAmmo[5], 0);
+   ASSERT_INT(bots[0].m_rgAmmo[7], 70);
+
+   // message has more fields than expected
+   send_ints(BotClient_Valve_AmmoX, 0, values, 4);
+   ASSERT_INT(bots[0].m_rgAmmo[5], 50);
+   ASSERT_INT(bots[0].m_rgAmmo[6], 0);
+
+   // string is expected first in the next message
+   int extra = 1;
+   send_WeaponList("weapon_python", 2, -1, VALVE_WEAPON_PYTHON);
+   BotClient_Valve_WeaponList(&extra, 0);
+   send_WeaponList("weapon_rpg", 4, -1, VALVE_WEAPON_RPG);
+   ASSERT_STR(weapon_defs[VALVE_WEAPON_RPG].szClassname, "weapon_rpg");
+   ASSERT_INT(weapon_defs[VALVE_WEAPON_RPG].iAmmo1, 4);
+
+   PASS();
+   return 0;
+}
+
 // ============================================================
 // CurrentWeapon tests
 // ============================================================
@@ -138,6 +233,7 @@ static int test_CurrentWeapon_active(void)
 {
    TEST("CurrentWeapon: active weapon sets bot state");
    mock_reset();
+   BotClient_MessageBegin();
    InitWeaponSelect(SUBMOD_HLDM);
 
    int bi = 0;
@@ -172,6 +268,7 @@ static int test_CurrentWeapon_inactive(void)
 {
    TEST("CurrentWeapon: inactive weapon (state=0) no update");
    mock_reset();
+   BotClient_MessageBegin();
    InitWeaponSelect(SUBMOD_HLDM);
 
    int bi = 0;
@@ -194,6 +291,48 @@ static int test_CurrentWeapon_inactive(void)
    return 0;
 }
 
+static int test_CurrentWeapon_bad_id(void)
+{
+   TEST("CurrentWeapon: bad weapon id is ignored");
+   mock_reset();
+   InitWeaponSelect(SUBMOD_HLDM);
+
+   bots[0].pEdict = mock_alloc_edict();
+   bots[0].current_weapon.iId = VALVE_WEAPON_CROWBAR;
+
+   send_CurrentWeapon(0, 1, -1, 5);
+   ASSERT_INT(bots[0].current_weapon.iId, VALVE_WEAPON_CROWBAR);
+   send_CurrentWeapon(0, 1, MAX_WEAPONS, 5);
+   ASSERT_INT(bots[0].current_weapon.iId, VALVE_WEAPON_CROWBAR);
+
+   PASS();
+   return 0;
+}
+
+static int test_CurrentWeapon_not_selectable(void)
+{
+   TEST("CurrentWeapon: tripmine forgets the previous weapon index");
+   mock_reset();
+   InitWeaponSelect(SUBMOD_HLDM);
+
+   bots[0].pEdict = mock_alloc_edict();
+   weapon_defs[VALVE_WEAPON_SHOTGUN].iAmmo1 = 3;
+   weapon_defs[VALVE_WEAPON_SHOTGUN].iAmmo2 = -1;
+   weapon_defs[VALVE_WEAPON_TRIPMINE].iAmmo1 = 9;
+   weapon_defs[VALVE_WEAPON_TRIPMINE].iAmmo2 = -1;
+
+   send_CurrentWeapon(0, 1, VALVE_WEAPON_SHOTGUN, 8);
+   ASSERT_TRUE(bots[0].current_weapon_index >= 0);
+   ASSERT_INT(weapon_select[bots[0].current_weapon_index].iId, VALVE_WEAPON_SHOTGUN);
+
+   send_CurrentWeapon(0, 1, VALVE_WEAPON_TRIPMINE, -1);
+   ASSERT_INT(bots[0].current_weapon.iId, VALVE_WEAPON_TRIPMINE);
+   ASSERT_INT(bots[0].current_weapon_index, -1);
+
+   PASS();
+   return 0;
+}
+
 // ============================================================
 // AmmoX tests
 // ============================================================
@@ -202,6 +341,7 @@ static int test_AmmoX_updates_reserve(void)
 {
    TEST("AmmoX: updates ammo reserve and current weapon ammo");
    mock_reset();
+   BotClient_MessageBegin();
 
    int bi = 0;
    edict_t *bot_edict = mock_alloc_edict();
@@ -223,6 +363,30 @@ static int test_AmmoX_updates_reserve(void)
    return 0;
 }
 
+static int test_ammo_bad_index(void)
+{
+   TEST("AmmoX, AmmoPickup: bad ammo index is ignored");
+   mock_reset();
+
+   bots[1].pEdict = mock_alloc_edict();
+   bots[1].need_to_initialize = TRUE;
+
+   bot_t old_bots[3];
+   memcpy((void *)old_bots, (void *)bots, sizeof(old_bots));
+
+   send_ammo(BotClient_Valve_AmmoX, 1, -1, 77);
+   send_ammo(BotClient_Valve_AmmoX, 1, MAX_AMMO_SLOTS, 77);
+   send_ammo(BotClient_Valve_AmmoPickup, 1, -1, 77);
+   send_ammo(BotClient_Valve_AmmoPickup, 1, MAX_AMMO_SLOTS, 77);
+   ASSERT_INT(memcmp((void *)old_bots, (void *)bots, sizeof(old_bots)), 0);
+
+   send_ammo(BotClient_Valve_AmmoX, 1, MAX_AMMO_SLOTS - 1, 77);
+   ASSERT_INT(bots[1].m_rgAmmo[MAX_AMMO_SLOTS - 1], 77);
+
+   PASS();
+   return 0;
+}
+
 // ============================================================
 // AmmoPickup tests
 // ============================================================
@@ -231,6 +395,7 @@ static int test_AmmoPickup_updates(void)
 {
    TEST("AmmoPickup: updates ammo reserve");
    mock_reset();
+   BotClient_MessageBegin();
 
    int bi = 0;
    edict_t *bot_edict = mock_alloc_edict();
@@ -255,6 +420,7 @@ static int test_AmmoPickup_adds_to_existing(void)
 {
    TEST("AmmoPickup: adds to existing ammo, not replaces");
    mock_reset();
+   BotClient_MessageBegin();
 
    int bi = 0;
    edict_t *bot_edict = mock_alloc_edict();
@@ -277,6 +443,7 @@ static int test_AmmoPickup_adds_to_existing(void)
 
    // items are counted from three messages
    bots[bi].need_to_initialize = TRUE;
+   BotClient_MessageBegin();
    msg_int(BotClient_Valve_AmmoPickup, bi, 3);
    msg_int(BotClient_Valve_AmmoPickup, bi, 8);
    ASSERT_INT(bots[bi].stats.items, 1);
@@ -299,6 +466,7 @@ static int test_ItemPickup_longjump(void)
 {
    TEST("ItemPickup: item_longjump sets b_longjump");
    mock_reset();
+   BotClient_MessageBegin();
 
    int bi = 0;
    edict_t *bot_edict = mock_alloc_edict();
@@ -318,6 +486,7 @@ static int test_ItemPickup_other(void)
 {
    TEST("ItemPickup: non-longjump item does nothing");
    mock_reset();
+   BotClient_MessageBegin();
 
    int bi = 0;
    edict_t *bot_edict = mock_alloc_edict();
@@ -340,6 +509,7 @@ static int test_Damage_from_enemy(void)
 {
    TEST("Damage: non-ignore damage sets f_last_time_attacked");
    mock_reset();
+   BotClient_MessageBegin();
 
    int bi = 0;
    edict_t *bot_edict = mock_alloc_edict();
@@ -371,6 +541,7 @@ static int test_Damage_ignored_type(void)
 {
    TEST("Damage: DMG_CRUSH is ignored");
    mock_reset();
+   BotClient_MessageBegin();
 
    int bi = 0;
    edict_t *bot_edict = mock_alloc_edict();
@@ -401,6 +572,7 @@ static int test_Damage_zero_both(void)
 {
    TEST("Damage: zero armor and zero taken -> no update");
    mock_reset();
+   BotClient_MessageBegin();
 
    int bi = 0;
    edict_t *bot_edict = mock_alloc_edict();
@@ -435,6 +607,7 @@ static int test_DeathMsg_bot_killed(void)
 {
    TEST("DeathMsg: bot killed by player -> stores killer_edict");
    mock_reset();
+   BotClient_MessageBegin();
    InitWeaponSelect(SUBMOD_HLDM);
 
    // Setup: bot at index 2, killer at index 1
@@ -464,6 +637,7 @@ static int test_DeathMsg_bot_suicide(void)
 {
    TEST("DeathMsg: bot suicide -> killer_edict = NULL");
    mock_reset();
+   BotClient_MessageBegin();
    InitWeaponSelect(SUBMOD_HLDM);
 
    int bi = 1;
@@ -488,6 +662,7 @@ static int test_DeathMsg_world_kill(void)
 {
    TEST("DeathMsg: killed by world (index 0) -> killer_edict = NULL");
    mock_reset();
+   BotClient_MessageBegin();
    InitWeaponSelect(SUBMOD_HLDM);
 
    int bi = 1;
@@ -515,6 +690,7 @@ static int test_ScreenFade_sets_blinded_time(void)
 {
    TEST("ScreenFade: sets blinded_time from duration+hold");
    mock_reset();
+   BotClient_MessageBegin();
 
    int bi = 0;
    edict_t *bot_edict = mock_alloc_edict();
@@ -556,6 +732,7 @@ static int test_ScreenFade_sub_second_not_truncated(void)
 {
    TEST("ScreenFade: sub-second duration not truncated to zero");
    mock_reset();
+   BotClient_MessageBegin();
 
    int bi = 0;
    edict_t *bot_edict = mock_alloc_edict();
@@ -599,9 +776,14 @@ int main(void)
 
    fail |= test_WeaponList_basic();
    fail |= test_WeaponList_multiple();
+   fail |= test_WeaponList_bad_index();
+   fail |= test_message_length_is_not_trusted();
    fail |= test_CurrentWeapon_active();
    fail |= test_CurrentWeapon_inactive();
+   fail |= test_CurrentWeapon_bad_id();
+   fail |= test_CurrentWeapon_not_selectable();
    fail |= test_AmmoX_updates_reserve();
+   fail |= test_ammo_bad_index();
    fail |= test_AmmoPickup_updates();
    fail |= test_AmmoPickup_adds_to_existing();
    fail |= test_ItemPickup_longjump();
