@@ -166,6 +166,7 @@ echo 70 > steam_appid.txt
 echo x >> valve/server.cfg
 test -e valve/maps/$map.bsp || { echo "map change failed: '$map' not found on server."; read -r line; exit 0; }
 cat valve/log_$(cat valve/addons/jk_botti/compare.so).txt
+test -z "$FAST_CLOCK_DONE" || echo "$LD_PRELOAD $FAST_CLOCK_SECONDS" > "$FAST_CLOCK_DONE"
 test $map = crash && kill -SEGV $$
 if test $map = stuck; then sleep 100 & echo $! > ../../child; wait; fi
 read -r line
@@ -240,6 +241,15 @@ class RunTest(unittest.TestCase):
         with contextlib.redirect_stdout(report):
             self.assertEqual(hlds_compare.main(['--report', self.output]), 0)
         self.assertTrue(output.endswith(report.getvalue()))
+
+    def test_fast(self):
+        with mock.patch.object(hlds_compare, 'build_fast_clock'), mock.patch.dict(os.environ, LD_PRELOAD='libc.so.6'):
+            begin = time.monotonic()
+            status, output = self.run_tool('--maps', 'good', '--servers', '2', '--fast', '--time', '1000', '--keep', 'old=v1')
+        self.assertEqual(status, 0, output)
+        self.assertLess(time.monotonic() - begin, 60)
+        with open(os.path.join(self.output, 'work', 'old.good.2', 'fast_clock_done')) as file:
+            self.assertEqual(file.read(), os.path.join(self.output, 'work', 'fast_clock.so') + ' libc.so.6 1000\n')
 
     def test_problems(self):
         before = self.files()
@@ -339,6 +349,138 @@ case "$1 $2" in
    *) exit 128 ;;
 esac
 '''
+
+
+CLOCK_USER = r'''
+#include <errno.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/select.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
+
+static double start;
+
+static double monotonic(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
+static double today(void) { struct timeval t; gettimeofday(&t, NULL); return t.tv_sec + t.tv_usec / 1e6; }
+
+static void *worker(void *seen)
+{
+   usleep(300000);
+   *(double *)seen = monotonic() - start;
+   return NULL;
+}
+
+int main(int argc, char **argv)
+{
+   double start_today = today(), seen, used;
+   struct timeval timeout = { 0, 200000 }, long_timeout = { 1000, 0 }, bad_timeout = { -1, 0 };
+   struct timespec ts = { 0, 100000000 }, bad = { 0, -1 };
+   time_t seconds = time(NULL);
+   int fds[2], failed;
+   fd_set set;
+   pthread_t thread;
+
+   (void)argc;
+   start = monotonic();
+   for (int i = 0; i < 100; i++)
+      usleep(1000);
+   select(0, NULL, NULL, NULL, &timeout);
+   sleep(atoi(argv[1]));
+   used = monotonic();
+   while (monotonic() < used + 0.1);
+   printf("%.1f %.1f %d", monotonic() - start, today() - start_today, time(NULL) - seconds >= atoi(argv[1]));
+   nanosleep(&ts, NULL);
+   printf(" %.1f %d\n", monotonic() - start, (int)timeout.tv_usec);
+
+   used = monotonic();
+   errno = 0;
+   failed = nanosleep(&bad, NULL) == -1 && errno == EINVAL;
+   errno = 0;
+   failed += select(0, NULL, NULL, NULL, &bad_timeout) == -1 && errno == EINVAL;
+   if (pipe(fds) || write(fds[1], "x", 1) != 1)
+      return 1;
+   FD_ZERO(&set);
+   FD_SET(fds[0], &set);
+   printf("%d %d", failed, select(fds[0] + 1, &set, NULL, NULL, &long_timeout));
+   used = monotonic() - used;
+   printf(" %d\n", used >= 0 && used < 1);
+
+   pthread_create(&thread, NULL, worker, &seen);
+   pthread_join(thread, NULL);
+   printf("%.1f\n", seen);
+   return 0;
+}
+'''
+
+
+class FastClockTests:
+    compiler = None
+
+    def setUp(self):
+        self.directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.directory)
+        self.library = os.path.join(self.directory, 'fast_clock.so')
+        self.program = os.path.join(self.directory, 'program')
+        self.done = os.path.join(self.directory, 'done')
+        with mock.patch.object(hlds_compare.shutil, 'which', return_value=None), \
+                mock.patch.object(hlds_compare, 'COMPILER_32BIT', [self.compiler, '-Wall', '-Wextra', '-Werror']):
+            hlds_compare.build_fast_clock(self.library)
+        with open(self.program + '.c', 'w') as file:
+            file.write(CLOCK_USER)
+        subprocess.run([self.compiler, '-o', self.program, self.program + '.c', '-pthread'], check=True)
+
+    def run_program(self, seconds, **environment):
+        begin = time.monotonic()
+        output = subprocess.run([self.program, str(seconds)], stdout=subprocess.PIPE, check=True, universal_newlines=True,
+                                env=dict(os.environ, LD_PRELOAD=self.library, FAST_CLOCK_DONE=self.done, **environment)).stdout
+        return output.splitlines(), time.monotonic() - begin
+
+    def test_does_not_wait(self):
+        (clock, calls, worker), real_time = self.run_program(3600, FAST_CLOCK_SECONDS='10000')
+        self.assertEqual(clock, '3600.4 3600.4 1 3600.5 0')
+        self.assertEqual(calls, '2 1 1')
+        # sleep of the other thread does not move the clock, but takes time
+        self.assertEqual(worker, '3600.5')
+        self.assertGreater(real_time, 0.3)
+        self.assertLess(real_time, 5)
+        self.assertFalse(os.path.exists(self.done))
+
+    def test_normal_speed_after_limit(self):
+        (clock, calls, worker), real_time = self.run_program(3600, FAST_CLOCK_SECONDS='3600')
+        self.assertRegex(clock, r'^3600\.\d 3600\.\d 1 3600\.\d 0$')
+        self.assertEqual(calls, '2 1 1')
+        self.assertGreater(float(worker), 3600.75)
+        self.assertGreater(real_time, 0.5)
+        self.assertTrue(os.path.exists(self.done))
+
+    def test_not_used_without_limit(self):
+        (clock, calls, _), real_time = self.run_program(0)
+        self.assertRegex(clock, r'^\d\.\d \d\.\d 1 \d\.\d 0$')
+        self.assertEqual(calls, '2 1 1')
+        self.assertGreater(real_time, 0.8)
+        self.assertFalse(os.path.exists(self.done))
+
+
+@unittest.skipUnless(shutil.which('gcc'), 'needs gcc')
+class NativeFastClockTest(FastClockTests, unittest.TestCase):
+    compiler = 'gcc'
+
+
+@unittest.skipUnless(shutil.which('i686-linux-gnu-gcc'), 'needs i686-linux-gnu-gcc')
+class ServerFastClockTest(FastClockTests, unittest.TestCase):
+    compiler = 'i686-linux-gnu-gcc'
+
+
+class FastClockBuildTest(unittest.TestCase):
+    def test_build_fails(self):
+        for compiler in ('false', 'no-such-compiler'):
+            with mock.patch.object(hlds_compare.shutil, 'which', return_value=None), \
+                    mock.patch.object(hlds_compare, 'COMPILER_32BIT', [compiler]):
+                with self.assertRaisesRegex(SystemExit, 'cannot build'):
+                    hlds_compare.build_fast_clock('unused.so')
 
 
 class BuildTest(unittest.TestCase):

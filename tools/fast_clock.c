@@ -1,0 +1,182 @@
+/*
+ * Clock for running HLDS faster than real time, for LD_PRELOAD. Used by hlds_compare.py.
+ *
+ * When the main thread sleeps, clock is moved forward instead of waiting. After FAST_CLOCK_SECONDS clock
+ * runs at normal speed and file FAST_CLOCK_DONE is created. Other threads see the same clock, but really
+ * sleep: they are not part of the game, and have to give processor time to it.
+ *
+ * gcc -m32 -O2 -shared -fPIC -o fast_clock.so fast_clock.c -ldl
+ */
+
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <sys/select.h>
+#include <sys/syscall.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
+
+#define SECOND 1000000000LL
+
+enum { REAL_SPEED, FAST, FINISHED };
+
+static int state = REAL_SPEED;
+static int64_t start[2];   /* realtime and monotonic clock */
+static int64_t forward;    /* from start */
+static int64_t ahead;      /* of the real clock after finishing, from start */
+static int64_t limit;
+static const char *done_path;
+
+static int64_t real_clock(clockid_t id)
+{
+   struct timespec ts;
+
+   syscall(SYS_clock_gettime, id, &ts);
+   return ts.tv_sec * SECOND + ts.tv_nsec;
+}
+
+static int is_main_thread(void)
+{
+   static __thread int is_main = -1;
+
+   if (is_main < 0)
+      is_main = syscall(SYS_gettid) == getpid();
+   return is_main;
+}
+
+static int is_fast(void)
+{
+   return __atomic_load_n(&state, __ATOMIC_ACQUIRE) == FAST && is_main_thread();
+}
+
+/* Only the main thread calls this. */
+static void move_forward(int64_t ns)
+{
+   int64_t moved = __atomic_add_fetch(&forward, ns, __ATOMIC_RELAXED);
+   int saved_errno = errno;
+   int fd;
+
+   if (moved < limit)
+      return;
+
+   ahead = moved - real_clock(CLOCK_MONOTONIC);
+   __atomic_store_n(&state, FINISHED, __ATOMIC_RELEASE);
+
+   if (done_path && (fd = open(done_path, O_CREAT | O_WRONLY, 0644)) >= 0)
+      close(fd);
+   errno = saved_errno;
+}
+
+__attribute__((constructor)) static void fast_clock_init(void)
+{
+   const char *seconds = getenv("FAST_CLOCK_SECONDS");
+
+   if (!seconds || atoll(seconds) <= 0)
+      return;
+
+   limit = atoll(seconds) * SECOND;
+   done_path = getenv("FAST_CLOCK_DONE");
+   start[0] = real_clock(CLOCK_REALTIME);
+   start[1] = real_clock(CLOCK_MONOTONIC);
+   __atomic_store_n(&state, FAST, __ATOMIC_RELEASE);
+}
+
+int clock_gettime(clockid_t id, struct timespec *ts)
+{
+   int is_monotonic = id == CLOCK_MONOTONIC || id == CLOCK_MONOTONIC_RAW || id == CLOCK_MONOTONIC_COARSE || id == CLOCK_BOOTTIME;
+   int64_t ns;
+
+   if (__atomic_load_n(&state, __ATOMIC_ACQUIRE) == REAL_SPEED || (!is_monotonic && id != CLOCK_REALTIME && id != CLOCK_REALTIME_COARSE))
+      return syscall(SYS_clock_gettime, id, ts);
+
+   /* loop that waits by reading the clock has to end */
+   if (is_fast())
+      move_forward(1000);
+
+   if (__atomic_load_n(&state, __ATOMIC_ACQUIRE) == FINISHED)
+      ns = ahead + real_clock(CLOCK_MONOTONIC);
+   else
+      ns = __atomic_load_n(&forward, __ATOMIC_RELAXED);
+   ns += start[is_monotonic];
+
+   ts->tv_sec = ns / SECOND;
+   ts->tv_nsec = ns % SECOND;
+   return 0;
+}
+
+int gettimeofday(struct timeval *restrict tv, void *restrict zone)
+{
+   struct timespec ts;
+
+   (void)zone;
+   clock_gettime(CLOCK_REALTIME, &ts);
+   tv->tv_sec = ts.tv_sec;
+   tv->tv_usec = ts.tv_nsec / 1000;
+   return 0;
+}
+
+time_t time(time_t *result)
+{
+   struct timespec ts;
+
+   clock_gettime(CLOCK_REALTIME, &ts);
+   if (result)
+      *result = ts.tv_sec;
+   return ts.tv_sec;
+}
+
+int nanosleep(const struct timespec *wanted, struct timespec *left)
+{
+   /* kernel returns the error for bad time */
+   if (!is_fast() || !wanted || wanted->tv_sec < 0 || wanted->tv_nsec < 0 || wanted->tv_nsec >= SECOND)
+      return syscall(SYS_nanosleep, wanted, left);
+
+   move_forward(wanted->tv_sec * SECOND + wanted->tv_nsec);
+   return 0;
+}
+
+int usleep(useconds_t us)
+{
+   struct timespec ts = { us / 1000000, us % 1000000 * 1000 };
+
+   return nanosleep(&ts, NULL);
+}
+
+unsigned int sleep(unsigned int seconds)
+{
+   struct timespec ts = { seconds, 0 };
+
+   nanosleep(&ts, NULL);
+   return 0;
+}
+
+int select(int count, fd_set *restrict readable, fd_set *restrict writable, fd_set *restrict failed, struct timeval *restrict timeout)
+{
+   typedef int (*select_t)(int, fd_set *, fd_set *, fd_set *, struct timeval *);
+   static select_t next_select;
+   select_t real_select = __atomic_load_n(&next_select, __ATOMIC_RELAXED);
+   struct timeval now = { 0, 0 };
+   int ready;
+
+   /* other libraries can call this before our constructor is run */
+   if (!real_select)
+   {
+      real_select = (select_t)dlsym(RTLD_NEXT, "select");
+      __atomic_store_n(&next_select, real_select, __ATOMIC_RELAXED);
+   }
+
+   if (!timeout || timeout->tv_sec < 0 || timeout->tv_usec < 0 || !is_fast())
+      return real_select(count, readable, writable, failed, timeout);
+
+   ready = real_select(count, readable, writable, failed, &now);
+   if (ready == 0)
+   {
+      move_forward(timeout->tv_sec * SECOND + timeout->tv_usec * 1000LL);
+      *timeout = now;
+   }
+   return ready;
+}
