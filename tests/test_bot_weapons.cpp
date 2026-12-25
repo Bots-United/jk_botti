@@ -153,6 +153,39 @@ static void setup_weapon_defs_valve(void)
 }
 
 // ============================================================
+// mock_reset test
+// ============================================================
+
+static int test_mock_reset(void)
+{
+   extern qboolean checked_teamplay;
+   extern int num_logos;
+   extern int m_spriteTexture;
+
+   TEST("mock_reset: globals of plugin get their first values");
+   weapon_defs[3].iId = 3;
+   submod_id = SUBMOD_OP4;
+   submod_weaponflag = WEAPON_SUBMOD_OP4;
+   checked_teamplay = TRUE;
+   num_logos = 5;
+   m_spriteTexture = 7;
+   gpMetaGlobals->mres = MRES_SUPERCEDE;
+
+   mock_reset();
+
+   ASSERT_INT(weapon_defs[3].iId, 0);
+   ASSERT_INT(submod_id, SUBMOD_HLDM);
+   ASSERT_INT(submod_weaponflag, WEAPON_SUBMOD_HLDM);
+   ASSERT_INT(checked_teamplay, FALSE);
+   ASSERT_INT(num_logos, 0);
+   ASSERT_INT(m_spriteTexture, 0);
+   ASSERT_INT(gpMetaGlobals->mres, MRES_UNSET);
+   PASS();
+
+   return 0;
+}
+
+// ============================================================
 // 1. SubmodToSubmodWeaponFlag tests
 // ============================================================
 
@@ -1372,6 +1405,7 @@ int main(void)
 
    printf("=== bot_weapons.cpp unit tests ===\n\n");
 
+   rc |= test_mock_reset();
    rc |= test_SubmodToSubmodWeaponFlag();
    printf("\n");
    rc |= test_InitWeaponSelect_GetWeaponSelect();
