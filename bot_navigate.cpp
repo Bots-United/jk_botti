@@ -226,13 +226,14 @@ float BotChangeYaw( bot_t &pBot, float speed )
 }
 
 
-static void BotFindWaypoint_RankByDistance( bot_t &pBot, float *min_distance, int *min_index )
+static void BotFindWaypoint_RankByDistance( bot_t &pBot, float *min_distance, int *min_index, qboolean is_hurting )
 {
    int index;
    int path_index = -1;
    float distance;
 
    edict_t *pEdict = pBot.pEdict;
+   const float gravity = MAX(CVAR_GET_FLOAT("sv_gravity"), 1.0f);
 
    index = WaypointFindPath(path_index, pBot.curr_waypoint_index);
 
@@ -245,7 +246,8 @@ static void BotFindWaypoint_RankByDistance( bot_t &pBot, float *min_distance, in
           (index != pBot.prev_waypoint_index[1]) &&
           (index != pBot.prev_waypoint_index[2]) &&
           (index != pBot.prev_waypoint_index[3]) &&
-          (index != pBot.prev_waypoint_index[4]))
+          (index != pBot.prev_waypoint_index[4]) &&
+          WaypointPathHurts(pBot.curr_waypoint_index, index, gravity) == is_hurting)
       {
          // find the distance from the bot to this waypoint
          distance = (pEdict->v.origin - waypoints[index].origin).Length();
@@ -346,7 +348,11 @@ static qboolean BotFindWaypoint( bot_t &pBot )
       min_index[index] = -1;
    }
 
-   BotFindWaypoint_RankByDistance(pBot, min_distance, min_index);
+   BotFindWaypoint_RankByDistance(pBot, min_distance, min_index, FALSE);
+
+   // go down a ledge that hurts only when there is no other way
+   if (min_index[0] == -1)
+      BotFindWaypoint_RankByDistance(pBot, min_distance, min_index, TRUE);
 
    select_index = BotFindWaypoint_SelectFromRanked(pBot, min_distance, min_index);
 
@@ -3299,6 +3305,37 @@ qboolean BotEdgeForward( bot_t &pBot, const Vector &v_move_dir )
 
    //
    return(TRUE);
+}
+
+
+// Way goes down a ledge that is so high that jumping there makes the landing hurt. When floor below the edge is lower
+// than the waypoint, there is a gap that bot has to jump over.
+qboolean BotJumpHurtsAtEdge(const bot_t &pBot, const Vector &v_move_dir)
+{
+   if (pBot.curr_waypoint_index == -1)
+      return FALSE;
+
+   const edict_t *pEdict = pBot.pEdict;
+   const WAYPOINT &waypoint = waypoints[pBot.curr_waypoint_index];
+   const float half_height = (waypoint.flags & W_FL_CROUCH) ? 18.0f : 36.0f;
+   float waypoint_floor = waypoint.origin.z - half_height;
+   TraceResult tr;
+
+   // waypoints of items can be high above the floor
+   UTIL_TraceDuck(waypoint.origin, waypoint.origin - Vector(0, 0, 100), ignore_monsters, pEdict->v.pContainingEntity, &tr);
+   if (!tr.fStartSolid && tr.flFraction < 1.0f)
+      waypoint_floor = MIN(waypoint_floor, tr.vecEndPos.z - 18.0f);
+
+   if (pEdict->v.origin.z - 36.0f - waypoint_floor <= JumpSafeHeight(MAX(CVAR_GET_FLOAT("sv_gravity"), 1.0f)))
+      return FALSE;
+
+   Vector v_ahead = pEdict->v.origin + Vector(v_move_dir.x, v_move_dir.y, 0).Normalize() * 32.0f;
+   Vector v_floor = v_ahead;
+   v_floor.z = waypoint_floor;  // center of the hull, bot can walk up from 18 units below the waypoint
+
+   UTIL_TraceDuck(v_ahead, v_floor, ignore_monsters, pEdict->v.pContainingEntity, &tr);
+
+   return !tr.fStartSolid && tr.flFraction < 1.0f;
 }
 
 

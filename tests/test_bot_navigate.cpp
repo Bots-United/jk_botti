@@ -98,6 +98,13 @@ int WaypointFindReachable(edict_t *pEntity, float range)
    return mock_WaypointFindReachable_result;
 }
 
+static int mock_WaypointPathHurts_dst = -1;
+qboolean WaypointPathHurts(int src, int dst, float gravity)
+{
+   (void)src; (void)gravity;
+   return dst == mock_WaypointPathHurts_dst;
+}
+
 int WaypointRouteFromTo(int src, int dest)
 {
    (void)src; (void)dest;
@@ -113,6 +120,8 @@ float WaypointDistanceFromTo(int src, int dest)
 int WaypointFindPath(int &path_index, int waypoint_index)
 {
    (void)waypoint_index;
+   if (path_index == -1)
+      mock_WaypointFindPath_call = 0;
    if (mock_WaypointFindPath_call < mock_WaypointFindPath_count)
    {
       path_index = mock_WaypointFindPath_call;
@@ -275,6 +284,7 @@ static void reset_navigate_mocks(void)
    mock_WaypointFindNearest_result = -1;
    mock_WaypointFindNearest_fn = NULL;
    mock_WaypointFindReachable_result = -1;
+   mock_WaypointPathHurts_dst = -1;
    mock_WaypointRouteFromTo_result = WAYPOINT_UNREACHABLE;
    mock_WaypointRouteFromTo_next = NULL;
    mock_breakable = NULL;
@@ -1023,6 +1033,52 @@ static int test_edge_forward_solid(void)
    qboolean result = BotEdgeForward(bot, Vector(100, 0, 0));
    ASSERT_INT(result, FALSE);
    PASS();
+   return 0;
+}
+
+static int test_jump_hurts_at_edge(void)
+{
+   // floor is below the edge, waypoint stands on floor at 0
+   const struct { const char *name; float height, floor, gravity; int flags; qboolean hurts; float above; } cases[] = {
+      { "BotJumpHurtsAtEdge: high ledge -> TRUE",                       170,     0, 800, 0,           TRUE },
+      { "BotJumpHurtsAtEdge: low ledge -> FALSE",                       160,     0, 800, 0,           FALSE },
+      { "BotJumpHurtsAtEdge: low gravity -> FALSE",                     170,     0, 400, 0,           FALSE },
+      { "BotJumpHurtsAtEdge: floor in the middle -> TRUE",              170,    80, 800, 0,           TRUE },
+      { "BotJumpHurtsAtEdge: gap before waypoint -> FALSE",             170, -1000, 800, 0,           FALSE },
+      { "BotJumpHurtsAtEdge: bot can walk up to waypoint -> TRUE",      170,   -15, 800, 0,           TRUE },
+      { "BotJumpHurtsAtEdge: shallow gap before waypoint -> FALSE",     170,   -25, 800, 0,           FALSE },
+      { "BotJumpHurtsAtEdge: crouch waypoint, high ledge -> TRUE",      170,     0, 800, W_FL_CROUCH, TRUE },
+      { "BotJumpHurtsAtEdge: crouch waypoint, low ledge -> FALSE",      160,     0, 800, W_FL_CROUCH, FALSE },
+      { "BotJumpHurtsAtEdge: crouch waypoint, shallow gap -> FALSE",    170,   -25, 800, W_FL_CROUCH, FALSE },
+      { "BotJumpHurtsAtEdge: no waypoint -> FALSE",                     170,     0, 800, -1,          FALSE },
+      { "BotJumpHurtsAtEdge: waypoint high above floor -> TRUE",        170,     0, 800, 0,           TRUE,  55 },
+      { "BotJumpHurtsAtEdge: waypoint in the air -> FALSE",             170,     0, 800, 0,           FALSE, 150 },
+   };
+
+   for (const auto &c : cases)
+   {
+      TEST(c.name);
+      mock_reset();
+      reset_navigate_mocks();
+      box_world_reset();
+      add_box(-400, -200, -1100, 10, 200, c.height);
+      add_box(10, -200, -1100, 100, 200, c.floor);
+      add_box(100, -200, -1100, 400, 200, 0);
+
+      edict_t *pEdict = mock_alloc_edict();
+      bot_t bot;
+      setup_bot_for_test(bot, pEdict);
+      mock_cvar_sv_gravity_val = c.gravity;
+      pEdict->v.origin = Vector(0, 0, c.height + 36);
+      waypoints[0].flags = (c.flags == -1) ? 0 : c.flags;
+      waypoints[0].origin = Vector(200, 0, ((c.flags == W_FL_CROUCH) ? 18 : 36) + c.above);
+      num_waypoints = 1;
+      bot.curr_waypoint_index = (c.flags == -1) ? -1 : 0;
+
+      ASSERT_INT(BotJumpHurtsAtEdge(bot, Vector(300, 0, 0)), c.hurts);
+      PASS();
+   }
+   waypoints[0].flags = 0;
    return 0;
 }
 
@@ -1807,6 +1863,21 @@ static int test_find_waypoint_closest_of_multiple(void)
    qboolean result = BotFindWaypoint(bot);
    ASSERT_INT(result, TRUE);
    ASSERT_INT(bot.curr_waypoint_index, 2); // closest one
+   PASS();
+
+   TEST("BotFindWaypoint: fall that hurts only when no others");
+   mock_WaypointPathHurts_dst = 2;
+   for (int count = 3; count >= 1; count -= 2)
+   {
+      bot.curr_waypoint_index = 0;
+      bot.prev_waypoint_index[0] = -1;
+      mock_WaypointFindPath_results[0] = 2;
+      mock_WaypointFindPath_results[1] = 1;
+      mock_WaypointFindPath_count = count;
+      mock_WaypointFindPath_call = 0;
+      ASSERT_INT(BotFindWaypoint(bot), TRUE);
+      ASSERT_INT(bot.curr_waypoint_index, (count == 3) ? 3 : 2);
+   }
    PASS();
    return 0;
 }
@@ -7910,6 +7981,7 @@ int main(void)
    printf("=== BotEdge tests ===\n");
    failures += test_edge_forward_drop();
    failures += test_edge_forward_solid();
+   failures += test_jump_hurts_at_edge();
    failures += test_edge_right_drop();
    failures += test_edge_right_solid();
    failures += test_edge_left_drop();

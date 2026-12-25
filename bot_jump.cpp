@@ -35,7 +35,6 @@ extern int submod_id;
 #define MAX_JUMP_HAZARDS       64
 
 #define JUMP_MIN_SAVING        150.0f  // how much shorter the route must get
-#define JUMP_MAX_FALL_SPEED    580.0f  // faster landing hurts
 #define JUMP_MIN_DISTANCE      200.0f
 #define JUMP_MAX_DISTANCE      800.0f  // between waypoints, including running before and after the jump
 #define JUMP_MIN_MARGIN        24.0f   // from launch and landing to the edge
@@ -284,7 +283,7 @@ qboolean JumpFindLanding(const Vector &v_start, const Vector &v_velocity, IGNORE
    Vector v_from = v_start;
    TraceResult tr;
 
-   for (float t = JUMP_FLIGHT_STEP; gravity * (t - JUMP_FLIGHT_STEP) - v_velocity.z <= JUMP_MAX_FALL_SPEED && t < JUMP_MAX_FLIGHT_TIME; t += JUMP_FLIGHT_STEP)
+   for (float t = JUMP_FLIGHT_STEP; gravity * (t - JUMP_FLIGHT_STEP) - v_velocity.z <= FALL_HURT_SPEED && t < JUMP_MAX_FLIGHT_TIME; t += JUMP_FLIGHT_STEP)
    {
       Vector v_to = v_start + v_velocity * t;
       v_to.z -= 0.5f * gravity * t * t;
@@ -304,7 +303,7 @@ qboolean JumpFindLanding(const Vector &v_start, const Vector &v_velocity, IGNORE
          if (tr.vecPlaneNormal.z < -0.7f)
             fall_speed = 0.0f;
 
-         return fall_speed * fall_speed + 2.0f * gravity * (tr.vecEndPos.z - v_land.z) <= JUMP_MAX_FALL_SPEED * JUMP_MAX_FALL_SPEED;
+         return fall_speed * fall_speed + 2.0f * gravity * (tr.vecEndPos.z - v_land.z) <= FALL_HURT_SPEED * FALL_HURT_SPEED;
       }
 
       v_from = v_to;
@@ -417,7 +416,7 @@ static jump_flight_t JumpFlightOfType(int type)
    }
 
    const jump_flight_t longjump = { LONGJUMP_UP_SPEED, (float)(LONGJUMP_SPEED * fcos(deg2rad(LONGJUMP_MAX_PITCH))), LONGJUMP_SPEED,
-      LONGJUMP_SPEED * 0.97f, JUMP_MAX_FALL_SPEED, 0.0f };
+      LONGJUMP_SPEED * 0.97f, FALL_HURT_SPEED, 0.0f };
 
    return longjump;
 }
@@ -671,7 +670,7 @@ static float JumpGaussPitch(float kick, float distance, float height, float &tim
 
       if (reached >= distance)
       {
-         if (gravity * time - up_speed > JUMP_MAX_FALL_SPEED)
+         if (gravity * time - up_speed > FALL_HURT_SPEED)
             return 0.0f;
 
          return pitch + (reached - distance) / (reached - previous);
@@ -1344,7 +1343,7 @@ static void BotGaussJumpRunUp(bot_t &pBot)
    // less skilled do not aim as well
    Vector v_miss = pEdict->v.origin + v_velocity * time - link.v_land;
    if (time <= 0.0f || v_miss.Make2D().Length() > JUMP_MAX_MISS + 8.0f * pBot.bot_skill ||
-       CVAR_GET_FLOAT("sv_gravity") * time - v_velocity.z > JUMP_MAX_FALL_SPEED ||
+       CVAR_GET_FLOAT("sv_gravity") * time - v_velocity.z > FALL_HURT_SPEED ||
        !JumpFlightIsClear(pEdict->v.origin + Vector(0, 0, 1), v_velocity, time, dont_ignore_monsters, pEdict))
       return;
 
