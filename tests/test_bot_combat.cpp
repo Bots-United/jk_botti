@@ -49,6 +49,14 @@ float mock_RANDOM_FLOAT2(float low, float high)
 // Test helpers
 // ============================================================
 
+// Weapon that bot has switched to
+static char last_selected_item[64];
+
+void FakeClientCommand(edict_t *, const char *arg1, const char *, const char *)
+{
+   safe_strcopy(last_selected_item, sizeof(last_selected_item), arg1);
+}
+
 static qboolean mock_is_leaving_water = FALSE;
 qboolean BotIsLeavingWater(const bot_t &) { return mock_is_leaving_water; }
 
@@ -2140,15 +2148,15 @@ static int test_bot_fire_selected_weapon(void)
    select.primary_fire_hold = FALSE;
    PASS();
 
-   TEST("satchel primary sets detonation tracking");
+   TEST("satchel primary is held, satchel is not out yet");
    pBotEdict->v.button = 0;
    select.iId = VALVE_WEAPON_SATCHEL;
    delay.iId = VALVE_WEAPON_SATCHEL;
    result = BotFireSelectedWeapon(testbot, select, delay, TRUE, FALSE);
    ASSERT_INT(result, TRUE);
-   ASSERT_TRUE(testbot.f_satchel_detonate_time > 0);
-   ASSERT_TRUE(testbot.f_satchel_check_time > 0);
-   ASSERT_INT(testbot.current_weapon_index, -1);
+   ASSERT_TRUE(testbot.f_satchel_throw_time > gpGlobals->time);
+   ASSERT_FLOAT_NEAR(testbot.f_shoot_time, gpGlobals->time, 0.001f);
+   ASSERT_FLOAT_NEAR(testbot.f_satchel_detonate_time, 0.0f, 0.001f);
    PASS();
 
    TEST("zoom weapon uses secondary first");
@@ -5606,6 +5614,434 @@ static int test_bot_point_gun_aim_smoothing(void)
 }
 
 // ============================================================
+// Group 11: Weapon choice, deployed satchels and lost enemies
+// ============================================================
+
+static int weapon_index(int iId)
+{
+   for (int i = 0; weapon_select[i].iId; i++)
+      if (weapon_select[i].iId == iId)
+         return i;
+
+   return -1;
+}
+
+// Bot with an enemy in front of it. Each weapon has ammo slots of its own.
+static edict_t *setup_weapon_bot(bot_t &pBot, float distance)
+{
+   mock_reset();
+   setup_skill_settings();
+   mock_trace_line_fn = trace_nohit;
+   mock_trace_hull_fn = trace_nohit;
+
+   edict_t *pEdict = mock_alloc_edict();
+   setup_bot_for_test(pBot, pEdict);
+   pBot.weapon_skill = 1;
+   pBot.pBotEnemy = create_enemy_player(Vector(distance, 0, 0));
+   pEdict->v.fov = 1;  // zoom does not need the secondary attack
+   last_selected_item[0] = 0;
+
+   for (int i = 0; weapon_select[i].iId; i++)
+   {
+      weapon_defs[weapon_select[i].iId].iId = weapon_select[i].iId;
+      weapon_defs[weapon_select[i].iId].iAmmo1 = -1;
+      weapon_defs[weapon_select[i].iId].iAmmo2 = -1;
+   }
+
+   return pEdict;
+}
+
+static void carry_weapon(bot_t &pBot, int iId, int slot1, int ammo1, int slot2, int ammo2)
+{
+   pBot.pEdict->v.weapons |= 1u << iId;
+   weapon_defs[iId].iAmmo1 = slot1;
+   weapon_defs[iId].iAmmo2 = slot2;
+   if (slot1 >= 0)
+      pBot.m_rgAmmo[slot1] = ammo1;
+   if (slot2 >= 0)
+      pBot.m_rgAmmo[slot2] = ammo2;
+}
+
+static int test_weapon_table_attacks(void)
+{
+   printf("BotFireWeapon attack of each weapon, skill and ammo:\n");
+
+   bot_t testbot;
+   int primary_count = 0, secondary_count = 0, none_count = 0;
+
+   TEST("fired attack has ammo, and skill if weapon is avoided");
+   // 3 distances: too close for most, normal, too far for most
+   for (int d = 0; d < 3; d++)
+   for (int index = 0; weapon_select[index].iId; index++)
+   for (int avoid = 0; avoid < 2; avoid++)
+   for (int skill = 1; skill <= 5; skill++)
+   for (int ammo = 0; ammo < 4; ammo++)
+   for (int choice = 0; choice < 2; choice++)
+   {
+      const float distances[3] = { 30.0f, 400.0f, 6000.0f };
+      const Vector v_enemy(distances[d], 0, 0);
+      edict_t *pEdict = setup_weapon_bot(testbot, distances[d]);
+      bot_weapon_select_t &select = weapon_select[index];
+
+      select.supported_submods = WEAPON_SUBMOD_ALL;
+      select.avoid_this_gun = avoid;
+      testbot.weapon_skill = skill;
+      carry_weapon(testbot, select.iId, 3, (ammo & 1) ? 100 : 0, 4, (ammo & 2) ? 100 : 0);
+
+      // first with a new weapon, then with the current one
+      for (int again = 0; again < 2; again++)
+      {
+         pEdict->v.button = 0;
+         testbot.f_primary_charging = testbot.f_secondary_charging = -1;
+         testbot.f_satchel_detonate_time = 0;
+
+         const qboolean can_primary = IsValidPrimaryAttack(testbot, select, distances[d], 0, TRUE) &&
+                                      (!avoid || BotSkilledEnoughForPrimaryAttack(testbot, select));
+         const qboolean can_secondary = IsValidSecondaryAttack(testbot, select, distances[d], 0, TRUE) &&
+                                        (!avoid || BotSkilledEnoughForSecondaryAttack(testbot, select));
+         const qboolean fired = BotFireWeapon(v_enemy, testbot, choice ? select.iId : 0);
+         const int attack = pEdict->v.button & (IN_ATTACK | IN_ATTACK2);
+         const qboolean is_waiting = again && testbot.current_weapon_index == index;
+
+         if (fired && !(is_waiting && attack == 0 && (select.type & WEAPON_MELEE)))
+            ASSERT_TRUE(attack == IN_ATTACK || attack == IN_ATTACK2);
+         if (attack == IN_ATTACK)
+            ASSERT_TRUE(can_primary);
+         // aim spot is switched on with the secondary attack
+         if (attack == IN_ATTACK2 && select.iId != GEARBOX_WEAPON_EAGLE)
+            ASSERT_TRUE(can_secondary);
+         if (!again)
+            ASSERT_INT(fired, can_primary || can_secondary);
+
+         primary_count += attack == IN_ATTACK;
+         secondary_count += attack == IN_ATTACK2;
+         none_count += attack == 0;
+      }
+   }
+   ASSERT_TRUE(primary_count > 0 && secondary_count > 0 && none_count > 0);
+   PASS();
+
+   return 0;
+}
+
+static int test_reuse_current_weapon_checks(void)
+{
+   printf("BotFireWeapon checks of the current weapon:\n");
+
+   bot_t testbot;
+   edict_t *pEdict;
+
+   TEST("no choice: current weapon is used again");
+   pEdict = setup_weapon_bot(testbot, 500);
+   carry_weapon(testbot, VALVE_WEAPON_SHOTGUN, 3, 50, -1, 0);
+   carry_weapon(testbot, VALVE_WEAPON_MP5, 4, 50, -1, 0);
+   testbot.current_weapon_index = weapon_index(VALVE_WEAPON_SHOTGUN);
+   testbot.current_weapon.iId = VALVE_WEAPON_SHOTGUN;
+   ASSERT_INT(BotFireWeapon(Vector(500, 0, 0), testbot, 0), TRUE);
+   ASSERT_INT(testbot.current_weapon_index, weapon_index(VALVE_WEAPON_SHOTGUN));
+   ASSERT_TRUE(pEdict->v.button & IN_ATTACK2);
+   PASS();
+
+   TEST("no choice: weapon that is gone is changed at once");
+   pEdict = setup_weapon_bot(testbot, 500);
+   carry_weapon(testbot, VALVE_WEAPON_SHOTGUN, 3, 50, -1, 0);
+   carry_weapon(testbot, VALVE_WEAPON_MP5, 4, 50, -1, 0);
+   pEdict->v.weapons &= ~(1u << VALVE_WEAPON_SHOTGUN);
+   testbot.current_weapon_index = weapon_index(VALVE_WEAPON_SHOTGUN);
+   testbot.f_weaponchange_time = gpGlobals->time + 10.0f;
+   ASSERT_INT(BotFireWeapon(Vector(500, 0, 0), testbot, 0), TRUE);
+   ASSERT_INT(testbot.current_weapon_index, weapon_index(VALVE_WEAPON_MP5));
+   ASSERT_STR(last_selected_item, "weapon_9mmAR");
+   PASS();
+
+   TEST("no choice: weapon of other mod is not used");
+   setup_weapon_bot(testbot, 500);
+   carry_weapon(testbot, GEARBOX_WEAPON_M249, 3, 50, -1, 0);
+   testbot.current_weapon_index = weapon_index(GEARBOX_WEAPON_M249);
+   ASSERT_INT(BotFireWeapon(Vector(500, 0, 0), testbot, 0), FALSE);
+   ASSERT_INT(testbot.current_weapon_index, -1);
+   PASS();
+
+   TEST("no choice: deployed satchel is not thrown again");
+   pEdict = setup_weapon_bot(testbot, 500);
+   carry_weapon(testbot, VALVE_WEAPON_SATCHEL, 3, 5, -1, 0);
+   carry_weapon(testbot, VALVE_WEAPON_MP5, 4, 50, -1, 0);
+   testbot.f_satchel_detonate_time = gpGlobals->time + 30.0f;
+   testbot.current_weapon_index = weapon_index(VALVE_WEAPON_SATCHEL);
+   testbot.current_weapon.iId = VALVE_WEAPON_SATCHEL;
+   testbot.f_weaponchange_time = gpGlobals->time + 10.0f;
+   ASSERT_INT(BotFireWeapon(Vector(500, 0, 0), testbot, 0), TRUE);
+   ASSERT_INT(testbot.current_weapon_index, weapon_index(VALVE_WEAPON_MP5));
+   PASS();
+
+   TEST("chosen weapon replaces the current one");
+   setup_weapon_bot(testbot, 500);
+   carry_weapon(testbot, VALVE_WEAPON_SHOTGUN, 3, 50, -1, 0);
+   carry_weapon(testbot, VALVE_WEAPON_GLOCK, 4, 50, -1, 0);
+   testbot.current_weapon_index = weapon_index(VALVE_WEAPON_SHOTGUN);
+   testbot.current_weapon.iId = VALVE_WEAPON_SHOTGUN;
+   testbot.f_weaponchange_time = gpGlobals->time + 10.0f;
+   ASSERT_INT(BotFireWeapon(Vector(500, 0, 0), testbot, VALVE_WEAPON_GLOCK), TRUE);
+   ASSERT_INT(testbot.current_weapon_index, weapon_index(VALVE_WEAPON_GLOCK));
+   ASSERT_STR(last_selected_item, "weapon_9mmhandgun");
+   PASS();
+
+   TEST("chosen weapon is missing: current one is not fired");
+   pEdict = setup_weapon_bot(testbot, 500);
+   carry_weapon(testbot, VALVE_WEAPON_SHOTGUN, 3, 50, -1, 0);
+   testbot.current_weapon_index = weapon_index(VALVE_WEAPON_SHOTGUN);
+   testbot.current_weapon.iId = VALVE_WEAPON_SHOTGUN;
+   ASSERT_INT(BotFireWeapon(Vector(500, 0, 0), testbot, VALVE_WEAPON_GLOCK), FALSE);
+   ASSERT_INT(pEdict->v.button & (IN_ATTACK | IN_ATTACK2), 0);
+   PASS();
+
+   return 0;
+}
+
+static int test_fallback_weapon_choice(void)
+{
+   printf("BotFireWeapon fallback:\n");
+
+   bot_t testbot;
+   edict_t *pEdict;
+
+   TEST("avoided weapon without usable attack is not fired");
+   pEdict = setup_weapon_bot(testbot, 200);
+   carry_weapon(testbot, VALVE_WEAPON_HORNETGUN, 3, 100, 4, 0);
+   {
+      bot_weapon_select_t &select = weapon_select[weapon_index(VALVE_WEAPON_HORNETGUN)];
+      select.avoid_this_gun = TRUE;
+      select.secondary_use_primary_ammo = FALSE;
+      select.primary_skill_level = SKILL2;
+      select.secondary_skill_level = SKILL5;
+   }
+   testbot.weapon_skill = 4;  // enough only for the attack without ammo
+   ASSERT_INT(BotFireWeapon(Vector(200, 0, 0), testbot, 0), FALSE);
+   ASSERT_INT(pEdict->v.button & (IN_ATTACK | IN_ATTACK2), 0);
+   PASS();
+
+   TEST("easiest weapon: attack without ammo does not count");
+   pEdict = setup_weapon_bot(testbot, 200);
+   testbot.weapon_skill = 6;  // only fallback is possible
+   carry_weapon(testbot, VALVE_WEAPON_GAUSS, 3, 0, 4, 100);
+   carry_weapon(testbot, VALVE_WEAPON_PYTHON, 5, 100, -1, 0);
+   {
+      bot_weapon_select_t &select = weapon_select[weapon_index(VALVE_WEAPON_GAUSS)];
+      select.secondary_use_primary_ammo = FALSE;
+      select.secondary_fire_charge = FALSE;
+   }
+   ASSERT_INT(BotFireWeapon(Vector(200, 0, 0), testbot, 0), TRUE);
+   ASSERT_INT(testbot.current_weapon_index, weapon_index(VALVE_WEAPON_PYTHON));
+   ASSERT_TRUE(pEdict->v.button & IN_ATTACK);
+   PASS();
+
+   TEST("avoided weapon: the better attack is compared");
+   setup_weapon_bot(testbot, 200);
+   testbot.weapon_skill = 1;
+   carry_weapon(testbot, VALVE_WEAPON_GAUSS, 3, 100, -1, 0);
+   carry_weapon(testbot, VALVE_WEAPON_PYTHON, 5, 100, -1, 0);
+   weapon_select[weapon_index(VALVE_WEAPON_GAUSS)].avoid_this_gun = TRUE;
+   weapon_select[weapon_index(VALVE_WEAPON_PYTHON)].avoid_this_gun = TRUE;
+   ASSERT_INT(BotFireWeapon(Vector(200, 0, 0), testbot, 0), TRUE);
+   ASSERT_INT(testbot.current_weapon_index, weapon_index(VALVE_WEAPON_GAUSS));
+   PASS();
+
+   TEST("deployed satchel is not selected");
+   pEdict = setup_weapon_bot(testbot, 200);
+   carry_weapon(testbot, VALVE_WEAPON_SATCHEL, 3, 5, -1, 0);
+   testbot.f_satchel_detonate_time = gpGlobals->time + 30.0f;
+   ASSERT_INT(BotFireWeapon(Vector(200, 0, 0), testbot, 0), FALSE);
+   ASSERT_STR(last_selected_item, "");
+   ASSERT_INT(pEdict->v.button & IN_ATTACK, 0);
+   PASS();
+
+   TEST("weapon that does not work underwater is not selected");
+   pEdict = setup_weapon_bot(testbot, 200);
+   carry_weapon(testbot, VALVE_WEAPON_SHOTGUN, 3, 50, -1, 0);
+   testbot.b_in_water = TRUE;
+   ASSERT_INT(BotFireWeapon(Vector(200, 0, 0), testbot, 0), FALSE);
+   testbot.b_in_water = FALSE;
+   ASSERT_INT(BotFireWeapon(Vector(200, 0, 0), testbot, 0), TRUE);
+   PASS();
+
+   return 0;
+}
+
+// Satchel and weapon switching of the game, messages reach bot in the next frame
+typedef struct
+{
+   int active;
+   int ammo;
+   int charge_ready;     // 0 = throws, 1 = detonates, 2 = ignores attack
+   float deploy_delay;
+   float next_attack;
+   float next_primary;
+   float next_idle;
+   int throws;
+   int detonations;
+   float throw_time;
+} satchel_game_t;
+
+static void setup_satchel_game(satchel_game_t &game, bot_t &pBot, float deploy_delay)
+{
+   setup_weapon_bot(pBot, 400);
+   carry_weapon(pBot, VALVE_WEAPON_SATCHEL, 3, 2, -1, 0);
+   carry_weapon(pBot, VALVE_WEAPON_MP5, 4, 50, -1, 0);
+   pBot.current_weapon.iId = VALVE_WEAPON_MP5;
+
+   memset(&game, 0, sizeof(game));
+   game.active = VALVE_WEAPON_MP5;
+   game.ammo = 2;
+   game.deploy_delay = deploy_delay;
+}
+
+static void run_satchel_game(satchel_game_t &game, bot_t &pBot, float duration, qboolean sees_enemy)
+{
+   const float frame_time = 0.01f;
+
+   for (int i = 0; i < (int)(duration / frame_time + 0.5f); i++)
+   {
+      gpGlobals->time += frame_time;
+      pBot.pEdict->v.button = 0;
+      last_selected_item[0] = 0;
+      players[ENTINDEX(pBot.pBotEnemy) - 1].last_time_not_facing_wall = gpGlobals->time;
+
+      BotDetonateSatchel(pBot);
+      if (sees_enemy && pBot.f_shoot_time <= gpGlobals->time)
+         BotFireWeapon(Vector(400, 0, 0), pBot, 0);
+
+      const bot_weapon_select_t *pSelect = last_selected_item[0] ? &weapon_select[0] : NULL;
+      while (pSelect && strcmp(pSelect->weapon_name, last_selected_item) != 0)
+         pSelect++;
+      if (pSelect && pSelect->iId != game.active)
+      {
+         game.active = pSelect->iId;
+         game.next_attack = game.deploy_delay;
+      }
+
+      pBot.m_rgAmmo[3] = game.ammo;
+      if (pBot.current_weapon.iId != game.active)
+      {
+         pBot.current_weapon.iId = game.active;
+         pBot.current_weapon_index = weapon_index(game.active);
+      }
+
+      if (game.active == VALVE_WEAPON_SATCHEL && (pBot.pEdict->v.button & IN_ATTACK) &&
+          game.next_attack <= 0.0f && game.next_primary <= 0.0f)
+      {
+         if (game.charge_ready == 0)
+         {
+            game.ammo--;
+            game.throws++;
+            game.throw_time = gpGlobals->time;
+            game.charge_ready = 1;
+            game.next_primary = 1.0f;
+
+            edict_t *pSatchel = mock_alloc_edict();
+            mock_set_classname(pSatchel, "monster_satchel");
+            pSatchel->v.owner = pBot.pEdict;
+            pSatchel->v.origin = Vector(300, 0, 0);
+         }
+         else if (game.charge_ready == 1)
+         {
+            game.detonations++;
+            game.charge_ready = 2;
+            game.next_idle = 0.5f;
+
+            edict_t *pSatchel = NULL;
+            while ((pSatchel = UTIL_FindEntityByClassname(pSatchel, "monster_satchel")) != NULL)
+               pSatchel->v.owner = NULL;
+         }
+      }
+      else if (game.active == VALVE_WEAPON_SATCHEL && !(pBot.pEdict->v.button & IN_ATTACK) &&
+               game.next_attack <= 0.0f && game.charge_ready == 2 && game.next_idle <= 0.0f)
+         game.charge_ready = 0;
+
+      game.next_attack -= frame_time;
+      game.next_primary -= frame_time;
+      game.next_idle -= frame_time;
+   }
+}
+
+static int test_satchel_throw(void)
+{
+   printf("BotFireWeapon satchel is held until it is thrown:\n");
+
+   bot_t testbot;
+   satchel_game_t game;
+   const float delays[] = { 0.0f, 0.5f, 1.0f, 1.45f };
+
+   TEST("one throw, then tracking and other weapon");
+   for (int i = 0; i < 4; i++)
+   {
+      setup_satchel_game(game, testbot, delays[i]);
+      run_satchel_game(game, testbot, delays[i] + 0.1f, TRUE);
+      ASSERT_INT(game.throws, 1);
+      ASSERT_INT(game.active, VALVE_WEAPON_MP5);
+      ASSERT_FLOAT_NEAR(testbot.f_satchel_detonate_time, game.throw_time + 30.0f, 0.05f);
+      ASSERT_FLOAT_NEAR(testbot.f_satchel_throw_time, 0.0f, 0.001f);
+
+      run_satchel_game(game, testbot, 1.8f, TRUE);
+      ASSERT_INT(game.throws, 1);
+      ASSERT_INT(game.detonations, 0);
+      ASSERT_INT(game.active, VALVE_WEAPON_MP5);
+   }
+   PASS();
+
+   TEST("nothing is tracked before the throw");
+   setup_satchel_game(game, testbot, 0.5f);
+   run_satchel_game(game, testbot, 0.4f, TRUE);
+   ASSERT_INT(game.active, VALVE_WEAPON_SATCHEL);
+   ASSERT_FLOAT_NEAR(testbot.f_satchel_detonate_time, 0.0f, 0.001f);
+   PASS();
+
+   TEST("satchel picked up during the throw");
+   game.ammo++;
+   run_satchel_game(game, testbot, 0.2f, TRUE);
+   ASSERT_INT(game.throws, 1);
+   ASSERT_INT(game.ammo, 2);
+   ASSERT_TRUE(testbot.f_satchel_detonate_time > 0);
+   PASS();
+
+   TEST("enemy is lost before the throw and found later");
+   setup_satchel_game(game, testbot, 0.5f);
+   run_satchel_game(game, testbot, 0.4f, TRUE);
+   run_satchel_game(game, testbot, 2.0f, FALSE);
+   ASSERT_INT(game.throws, 0);
+   ASSERT_FLOAT_NEAR(testbot.f_satchel_throw_time, 0.0f, 0.001f);
+   ASSERT_FLOAT_NEAR(testbot.f_satchel_detonate_time, 0.0f, 0.001f);
+   run_satchel_game(game, testbot, 0.1f, TRUE);
+   ASSERT_INT(game.throws, 1);
+   ASSERT_TRUE(testbot.f_satchel_detonate_time > 0);
+   PASS();
+
+   TEST("bot gives up when game does not throw");
+   setup_satchel_game(game, testbot, 0.5f);
+   game.charge_ready = 2;
+   game.next_idle = 100.0f;
+   run_satchel_game(game, testbot, 1.4f, TRUE);
+   ASSERT_TRUE(testbot.pEdict->v.button & IN_ATTACK);
+   run_satchel_game(game, testbot, 0.4f, TRUE);
+   ASSERT_INT(testbot.pEdict->v.button & IN_ATTACK, 0);
+   mock_random_long_ret = 100;  // the other weapon
+   run_satchel_game(game, testbot, 0.4f, TRUE);
+   ASSERT_INT(game.active, VALVE_WEAPON_MP5);
+   ASSERT_FLOAT_NEAR(testbot.f_satchel_detonate_time, 0.0f, 0.001f);
+   PASS();
+
+   TEST("weapon is lost during the throw");
+   setup_satchel_game(game, testbot, 0.5f);
+   run_satchel_game(game, testbot, 0.3f, TRUE);
+   testbot.pEdict->v.weapons &= ~(1u << VALVE_WEAPON_SATCHEL);
+   run_satchel_game(game, testbot, 0.1f, TRUE);
+   ASSERT_INT(game.throws, 0);
+   ASSERT_INT(game.active, VALVE_WEAPON_MP5);
+   PASS();
+
+   return 0;
+}
+
+// ============================================================
 // Main
 // ============================================================
 
@@ -5779,6 +6215,16 @@ int main(void)
 
    // Group 10: Numerical validation
    rc |= test_bot_point_gun_aim_smoothing();
+   printf("\n");
+
+   // Group 11: Weapon choice, deployed satchels and lost enemies
+   rc |= test_weapon_table_attacks();
+   printf("\n");
+   rc |= test_reuse_current_weapon_checks();
+   printf("\n");
+   rc |= test_fallback_weapon_choice();
+   printf("\n");
+   rc |= test_satchel_throw();
 
    printf("\n%d/%d tests passed.\n", tests_passed, tests_run);
 

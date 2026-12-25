@@ -1444,6 +1444,17 @@ static void BotFireSelectedWeaponSetupSpecial(bot_t &pBot, const bot_weapon_sele
 }
 
 
+// how long bot tries to throw satchel, attack is not held during the last 0.5 seconds
+#define SATCHEL_THROWING_TIME 2.0f
+
+static int BotSatchelAmmo(const bot_t &pBot)
+{
+   const int index = weapon_defs[VALVE_WEAPON_SATCHEL].iAmmo1;
+
+   return (index >= 0 && index < MAX_AMMO_SLOTS) ? pBot.m_rgAmmo[index] : 0;
+}
+
+
 // Set shoot time for primary or secondary fire (charge, hold, or delay)
 static void BotFireSelectedWeaponSetShootTime(bot_t &pBot, const bot_weapon_select_t &select, const bot_fire_delay_t &delay, qboolean is_primary)
 {
@@ -1496,12 +1507,15 @@ static void BotFireSelectedWeaponSetShootTime(bot_t &pBot, const bot_weapon_sele
             pBot.f_shoot_time = gpGlobals->time + base_delay + RANDOM_FLOAT2(min_delay, max_delay);
       }
 
-      // after throwing satchel, set up detonation tracking and switch to better weapon
+      // game ignores attack right after weapon switch, hold it until satchel is thrown
       if (is_primary && iId == VALVE_WEAPON_SATCHEL)
       {
-         pBot.f_satchel_detonate_time = gpGlobals->time + 30.0;  // 30s force-detonate deadline
-         pBot.f_satchel_check_time = gpGlobals->time + 2.0;      // first check after throw settles
-         pBot.current_weapon_index = -1;  // force re-eval -> switch to better weapon
+         if (pBot.f_satchel_throw_time <= 0)
+         {
+            pBot.f_satchel_throw_time = gpGlobals->time + SATCHEL_THROWING_TIME;
+            pBot.satchel_throw_ammo = BotSatchelAmmo(pBot);
+         }
+         pBot.f_shoot_time = gpGlobals->time;
       }
    }
 }
@@ -1635,11 +1649,17 @@ static int BotFireWeaponTryReuseCurrent(bot_t &pBot, const bot_weapon_select_t *
    qboolean use_primary = FALSE;
    qboolean use_secondary = FALSE;
 
+   // no need to wait for the time of weapon change when this weapon cannot be fired at all
+   if (!IsValidWeaponChoose(pBot, pSelect[select_index]) ||
+       !IsValidToFireAtTheMoment(pBot, pSelect[select_index]))
+   {
+      pBot.current_weapon_index = -1;
+      return -1;
+   }
+
    // Check if we can use this weapon
-   if ((weapon_choice == pSelect[select_index].iId || weapon_choice == 0) ||
-       (IsValidWeaponChoose(pBot, pSelect[select_index]) &&
-        BotCanUseWeapon(pBot, pSelect[select_index]) &&
-        IsValidToFireAtTheMoment(pBot, pSelect[select_index])))
+   if ((weapon_choice == pSelect[select_index].iId || weapon_choice == 0) &&
+       BotCanUseWeapon(pBot, pSelect[select_index]))
    {
       int better_index = -1;
 
@@ -1796,15 +1816,8 @@ static void BotFireWeaponFallbackSearch_ScanWeapons(bot_t &pBot, const bot_weapo
          continue;
 
       if(!IsValidWeaponChoose(pBot, pSelect[select_index]) ||
-         !BotIsCarryingWeapon(pBot, pSelect[select_index].iId))
+         !IsValidToFireAtTheMoment(pBot, pSelect[select_index]))
          continue;
-
-      // Underwater: only use avoidable weapon if can be used underwater
-      if(pBot.b_in_water)
-      {
-         if(!pSelect[select_index].can_use_underwater)
-            continue;
-      }
 
       // Check if this weapon is ok for current contitions
       qboolean use_primary = IsValidPrimaryAttack(pBot, pSelect[select_index], distance, height, TRUE);
@@ -1813,11 +1826,17 @@ static void BotFireWeaponFallbackSearch_ScanWeapons(bot_t &pBot, const bot_weapo
       {
          if(pSelect[select_index].avoid_this_gun)
          {
-            if(((use_primary && pSelect[select_index].primary_skill_level < avoid_skill) ||
-               (use_secondary && pSelect[select_index].secondary_skill_level < avoid_skill)) &&
-               BotCanUseWeapon(pBot, pSelect[select_index]))
+            // check if bot has enough skill for attack
+            if(use_primary && !BotSkilledEnoughForPrimaryAttack(pBot, pSelect[select_index]))
+               use_primary = FALSE;
+            if(use_secondary && !BotSkilledEnoughForSecondaryAttack(pBot, pSelect[select_index]))
+               use_secondary = FALSE;
+
+            if((use_primary && pSelect[select_index].primary_skill_level < avoid_skill) ||
+               (use_secondary && pSelect[select_index].secondary_skill_level < avoid_skill))
             {
-               avoid_skill = MAX(pSelect[select_index].primary_skill_level, pSelect[select_index].secondary_skill_level);
+               avoid_skill = MIN(use_primary ? pSelect[select_index].primary_skill_level : avoid_skill,
+                                 use_secondary ? pSelect[select_index].secondary_skill_level : avoid_skill);
                avoid_index = select_index;
                avoid_use_primary = use_primary;
                avoid_use_secondary = use_secondary;
@@ -1826,7 +1845,8 @@ static void BotFireWeaponFallbackSearch_ScanWeapons(bot_t &pBot, const bot_weapo
          else if((use_primary && pSelect[select_index].primary_skill_level > min_skill) ||
             (use_secondary && pSelect[select_index].secondary_skill_level > min_skill))
          {
-            min_skill = MAX(pSelect[select_index].primary_skill_level, pSelect[select_index].secondary_skill_level);
+            min_skill = MAX(use_primary ? pSelect[select_index].primary_skill_level : min_skill,
+                            use_secondary ? pSelect[select_index].secondary_skill_level : min_skill);
             min_index = select_index;
             min_use_primary = use_primary;
             min_use_secondary = use_secondary;
@@ -1835,26 +1855,15 @@ static void BotFireWeaponFallbackSearch_ScanWeapons(bot_t &pBot, const bot_weapo
    }
 }
 
-static void BotFireWeaponFallbackSearch_SelectAttackType(bot_t &pBot, const bot_weapon_select_t &pWeapon, qboolean &use_primary, qboolean &use_secondary, qboolean is_avoid_weapon)
+static void BotFireWeaponFallbackSearch_SelectAttackType(const bot_weapon_select_t &pWeapon, qboolean &use_primary, qboolean &use_secondary)
 {
-   if(is_avoid_weapon)
+   if(use_primary && use_secondary)
    {
-      // check if bot has enough skill for attack
-      if(use_primary && !BotSkilledEnoughForPrimaryAttack(pBot, pWeapon))
+      //use least skilled
+      if(pWeapon.primary_skill_level < pWeapon.secondary_skill_level)
          use_primary = FALSE;
-      if(use_secondary && !BotSkilledEnoughForSecondaryAttack(pBot, pWeapon))
+      else if(pWeapon.primary_skill_level > pWeapon.secondary_skill_level)
          use_secondary = FALSE;
-   }
-   else
-   {
-      if(use_primary && use_secondary)
-      {
-         //use least skilled
-         if(pWeapon.primary_skill_level < pWeapon.secondary_skill_level)
-            use_primary = FALSE;
-         else if(pWeapon.primary_skill_level > pWeapon.secondary_skill_level)
-            use_secondary = FALSE;
-      }
    }
 }
 
@@ -1886,15 +1895,12 @@ static qboolean BotFireWeaponFallbackSearch(bot_t &pBot, const bot_weapon_select
 
    if(min_index > -1 && min_skill > -1)
    {
-      BotFireWeaponFallbackSearch_SelectAttackType(pBot, pSelect[min_index], min_use_primary, min_use_secondary, FALSE);
+      BotFireWeaponFallbackSearch_SelectAttackType(pSelect[min_index], min_use_primary, min_use_secondary);
       return BotFireWeaponFallbackSearch_TryFireWeapon(pBot, pSelect, pDelay, min_index, min_use_primary, min_use_secondary);
    }
 
    if(avoid_index > -1 && avoid_skill < 6)
-   {
-      BotFireWeaponFallbackSearch_SelectAttackType(pBot, pSelect[avoid_index], avoid_use_primary, avoid_use_secondary, TRUE);
       return BotFireWeaponFallbackSearch_TryFireWeapon(pBot, pSelect, pDelay, avoid_index, avoid_use_primary, avoid_use_secondary);
-   }
 
    // didn't have any available weapons or ammo, return FALSE
    return FALSE;
@@ -2211,9 +2217,41 @@ static qboolean BotDetonateSatchel_CheckAndCommit(bot_t &pBot)
    return TRUE;
 }
 
+static void BotWatchSatchelThrow(bot_t &pBot)
+{
+   const int ammo = BotSatchelAmmo(pBot);
+
+   // after throwing satchel, set up detonation tracking and switch to better weapon
+   if (ammo < pBot.satchel_throw_ammo)
+   {
+      pBot.f_satchel_throw_time = 0;
+      pBot.f_satchel_detonate_time = gpGlobals->time + 30.0;  // 30s force-detonate deadline
+      pBot.f_satchel_check_time = gpGlobals->time + 2.0;      // first check after throw settles
+      pBot.current_weapon_index = -1;  // force re-eval -> switch to better weapon
+      return;
+   }
+
+   pBot.satchel_throw_ammo = ammo;  // bot can pick up more
+
+   if (pBot.f_satchel_throw_time <= gpGlobals->time)
+      pBot.f_satchel_throw_time = 0;
+
+   if (pBot.current_weapon.iId != VALVE_WEAPON_SATCHEL)
+      return;
+
+   if (pBot.f_satchel_throw_time <= 0)
+      pBot.current_weapon_index = -1;
+   // ammo count is late, do not give up right after the last try
+   else if (pBot.f_satchel_throw_time <= gpGlobals->time + 0.5f)
+      pBot.f_shoot_time = pBot.f_satchel_throw_time;
+}
+
 // Called from BotThink - handles full detonation flow
 qboolean BotDetonateSatchel(bot_t &pBot)
 {
+   if (pBot.f_satchel_throw_time > 0)
+      BotWatchSatchelThrow(pBot);
+
    if (pBot.f_satchel_detonate_time <= 0)
       return FALSE;
 
