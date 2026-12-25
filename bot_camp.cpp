@@ -249,7 +249,8 @@ static int BotFindSnipeSpot(bot_t &pBot)
    float best_rating = 0;
 
    for (int i = 0; i < num_snipe_spots; i++)
-      if (WaypointDistanceFromTo(pBot.curr_waypoint_index, snipe_spots[i].waypoint) <= CAMP_MAX_ROUTE &&
+      if (CampWaypointIsUsable(snipe_spots[i].waypoint) &&
+          WaypointDistanceFromTo(pBot.curr_waypoint_index, snipe_spots[i].waypoint) <= CAMP_MAX_ROUTE &&
           BotCampSpotIsFree(pBot, snipe_spots[i].waypoint))
          spots[count++] = i;
 
@@ -379,7 +380,7 @@ static const char *BotReasonToStopCamping(bot_t &pBot, qboolean did_shoot)
    qboolean sniping = pBot.camp_type == WPT_GOAL_SNIPE;
 
    // waypoints can be changed with commands
-   if (pBot.camp_waypoint >= num_waypoints)
+   if (pBot.camp_waypoint >= num_waypoints || (waypoints[pBot.camp_waypoint].flags & W_FL_DELETED))
       return "no waypoint";
 
    if (pBot.f_camp_end <= gpGlobals->time)

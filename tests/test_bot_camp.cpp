@@ -258,6 +258,19 @@ static int test_goal_snipe(void)
    return 0;
 }
 
+static int test_goal_snipe_deleted(void)
+{
+   TEST("BotFindCampGoal: deleted waypoint is not a sniping spot");
+   bot_t &bot = setup_corridor();
+   find_spots();
+   ASSERT_TRUE(BotFindCampGoal(bot));
+   for (int i = 0; i < num_snipe_spots; i++)
+      waypoints[snipe_spots[i].waypoint].flags = W_FL_DELETED;
+   ASSERT_FALSE(BotFindCampGoal(bot));
+   PASS();
+   return 0;
+}
+
 static int test_goal_conditions(void)
 {
    TEST("BotFindCampGoal: skill, ammo, health, route and time");
@@ -422,7 +435,7 @@ static int test_camp_leave(void)
 {
    TEST("BotCamp: leaves when place is not good anymore");
 
-   enum { TIME, HEALTH, AMMO, CLOSE, ATTACKED, GRENADE, PUSHED, WATER, NO_WAYPOINT, NUM_REASONS };
+   enum { TIME, HEALTH, AMMO, CLOSE, ATTACKED, GRENADE, PUSHED, WATER, NO_WAYPOINT, DELETED, NUM_REASONS };
 
    for (int reason = 0; reason < NUM_REASONS; reason++)
    {
@@ -446,6 +459,7 @@ static int test_camp_leave(void)
       case PUSHED: bot.pEdict->v.origin.x += 120; break;
       case WATER: bot.b_in_water = TRUE; break;
       case NO_WAYPOINT: num_waypoints = 0; break;
+      case DELETED: waypoints[0].flags = W_FL_DELETED; break;
       }
 
       ASSERT_FALSE(BotCamp(bot, FALSE));
@@ -562,6 +576,7 @@ int main(void)
    fail |= test_spots_list();
 
    fail |= test_goal_snipe();
+   fail |= test_goal_snipe_deleted();
    fail |= test_goal_conditions();
    fail |= test_goal_camp();
    fail |= test_sniper_weapons_same_skill();

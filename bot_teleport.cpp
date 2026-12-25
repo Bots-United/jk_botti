@@ -176,16 +176,21 @@ static qboolean TeleportWaypointLeadsTo(int index, const Vector &v_origin)
 static int BotFindTeleportArrival(const bot_t &pBot)
 {
    int path_index = -1;
+   int arrival = -1;
 
    // the one that bot was going to is not always the one that it touched
    if (BotIsUsingTeleport(pBot) && TeleportWaypointLeadsTo(pBot.curr_waypoint_index, pBot.pEdict->v.origin))
-      return WaypointFindPath(path_index, pBot.curr_waypoint_index);
+      arrival = WaypointFindPath(path_index, pBot.curr_waypoint_index);
 
-   for (int i = 0; i < num_waypoints; i++)
+   // paths can be removed with commands
+   for (int i = 0; i < num_waypoints && arrival == -1; i++)
+   {
+      path_index = -1;
       if (TeleportWaypointLeadsTo(i, pBot.pEdict->v.origin))
-         return WaypointFindPath(path_index, i);
+         arrival = WaypointFindPath(path_index, i);
+   }
 
-   return -1;
+   return arrival;
 }
 
 
