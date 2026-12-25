@@ -16,65 +16,74 @@ Options:
 
 import struct
 import gzip
+import zlib
 import math
 import sys
 import json
 import argparse
 
 
+def read_file(path):
+    """Read whole file, unpack if gzipped."""
+    with open(path, 'rb') as f:
+        data = f.read()
+    if data[:2] == b'\x1f\x8b':
+        try:
+            data = gzip.decompress(data)
+        except (OSError, EOFError, zlib.error) as e:
+            raise ValueError(f'{path}: {e}')
+    return data
+
+
 def read_wpt(path):
     """Parse jk_botti .wpt file (possibly gzipped)."""
-    try:
-        f = gzip.open(path, 'rb')
-        f.read(1)
-        f.seek(0)
-    except gzip.BadGzipFile:
-        f = open(path, 'rb')
+    data = read_file(path)
+    if len(data) < 56 or data[:7] != b'jkbotti':
+        raise ValueError(f'{path}: not a jk_botti waypoint file')
 
-    hdr = f.read(56)
-    version, subversion, flags, num_wpts = struct.unpack_from('<iiii', hdr, 8)
-    mapname = hdr[24:56].split(b'\x00')[0].decode('ascii', errors='replace')
+    version, subversion, flags, num_wpts = struct.unpack_from('<iiii', data, 8)
+    if version != 5:
+        raise ValueError(f'{path}: unsupported waypoint file version {version}')
+    if not 0 <= num_wpts <= 1024 or len(data) < 56 + num_wpts * 32:
+        raise ValueError(f'{path}: bad number of waypoints {num_wpts}, or file is cut short')
+    mapname = data[24:56].split(b'\x00')[0].decode('ascii', errors='replace')
 
     waypoints = []
     for i in range(num_wpts):
-        data = f.read(32)
-        wf, x, y, z, ifl = struct.unpack('<ifffi12x', data)
+        wf, x, y, z, ifl = struct.unpack_from('<ifffi12x', data, 56 + i * 32)
         waypoints.append({'idx': i, 'flags': wf, 'x': x, 'y': y, 'z': z, 'itemflags': ifl})
 
-    f.close()
     return {'mapname': mapname, 'waypoints': waypoints}
 
 
 def read_matrix(path, num_wpts):
     """Parse jk_botti .matrix file (gzipped)."""
-    try:
-        f = gzip.open(path, 'rb')
-        f.read(1)
-        f.seek(0)
-    except gzip.BadGzipFile:
-        f = open(path, 'rb')
-
-    magic_a = f.read(16)
-    assert magic_a in (b'jkbotti_matrixA\x00', b'jkbotti_matrixC\x00')
+    data = read_file(path)
     array_size = num_wpts * num_wpts
-    f.read(array_size * 2)  # skip shortest_path
-    magic_b = f.read(16)
-    assert magic_b == b'jkbotti_matrixB\x00'
-    ft_data = f.read(array_size * 2)
-    from_to = struct.unpack(f'<{array_size}H', ft_data)
-    f.close()
+    b_start = 16 + array_size * 2
+
+    if data[:16] not in (b'jkbotti_matrixA\x00', b'jkbotti_matrixC\x00'):
+        raise ValueError(f'{path}: not a jk_botti matrix file')
+    if len(data) != 2 * b_start or data[b_start:b_start + 16] != b'jkbotti_matrixB\x00':
+        raise ValueError(f'{path}: matrix is not for {num_wpts} waypoints, or file is damaged')
+
+    from_to = struct.unpack_from(f'<{array_size}H', data, b_start + 16)
     return {'from_to': from_to, 'num_wpts': num_wpts}
 
 
 def read_bsp_edges(path):
     """Read edges and faces from GoldSrc BSP v30 file."""
     with open(path, 'rb') as f:
-        version = struct.unpack('<I', f.read(4))[0]
-        assert version == 30
+        header = f.read(124)
+        if len(header) < 124 or header[:4] != b'\x1e\x00\x00\x00':
+            raise ValueError(f'{path}: not a GoldSrc BSP v30 file')
+        file_size = f.seek(0, 2)
 
         lumps = []
         for i in range(15):
-            offset, length = struct.unpack('<II', f.read(8))
+            offset, length = struct.unpack_from('<II', header, 4 + i * 8)
+            if offset + length > file_size:
+                raise ValueError(f'{path}: BSP lump {i} is outside of the file')
             lumps.append((offset, length))
 
         # Vertices (lump 3)
@@ -110,6 +119,11 @@ def read_bsp_edges(path):
             planenum, side, firstedge, numedges, texinfo = struct.unpack_from('<hhihh', face_data, i * 20)
             faces.append({'firstedge': firstedge, 'numedges': numedges})
 
+    if (any(not 0 <= f['firstedge'] <= f['firstedge'] + f['numedges'] <= len(surfedges) for f in faces)
+            or any(abs(se) >= len(edges) for se in surfedges)
+            or any(max(e) >= len(vertices) for e in edges)):
+        raise ValueError(f'{path}: BSP face, edge or vertex index out of range')
+
     return vertices, edges, surfedges, faces
 
 
@@ -136,6 +150,7 @@ W_FL_NAMES = {
     1 << 8: 'armor', 1 << 9: 'ammo', 1 << 10: 'weapon',
     1 << 12: 'aiming', 1 << 13: 'spawnadd',
     1 << 14: 'lift_start', 1 << 15: 'lift_end',
+    1 << 16: 'teleport',
 }
 
 
@@ -169,10 +184,12 @@ def generate_html(waypoints, matrix, bsp_data, center, radius, output,
         drawn = set()
         for w in vis_wpts:
             for w2 in vis_wpts:
-                if w['idx'] >= w2['idx']:
+                if w['idx'] == w2['idx']:
                     continue
                 nh = matrix['from_to'][w['idx'] * matrix['num_wpts'] + w2['idx']]
-                if nh == w2['idx']:
+                edge = (min(w['idx'], w2['idx']), max(w['idx'], w2['idx']))
+                if nh == w2['idx'] and edge not in drawn:
+                    drawn.add(edge)
                     path_lines.append([w['x'], w['y'], w['z'], w2['x'], w2['y'], w2['z']])
 
     # Filter BSP edges
@@ -433,6 +450,8 @@ def main():
 
     wpt_data = read_wpt(args.wpt_file)
     waypoints = wpt_data['waypoints']
+    if not 0 <= args.wpt < len(waypoints):
+        parser.error(f'--wpt {args.wpt} does not exist, the file has {len(waypoints)} waypoints')
     print(f"Loaded {len(waypoints)} waypoints from {wpt_data['mapname']}", file=sys.stderr)
 
     matrix = None
@@ -453,4 +472,7 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except (OSError, ValueError) as e:
+        sys.exit(f'error: {e}')

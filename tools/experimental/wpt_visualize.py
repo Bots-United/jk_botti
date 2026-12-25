@@ -12,81 +12,87 @@ Usage:
     python3 wpt_visualize.py <map.wpt> [map.matrix] [map.bsp] [options]
 
 Options:
-    --center X,Y,Z     Center point (default: auto from --wpt)
+    --center=X,Y,Z      Center point (default: auto from --wpt)
     --wpt N             Center on waypoint N
     --radius R          Radius around center to show (default: 500)
     --output FILE       Output SVG file (default: stdout)
-    --z-range LOW,HIGH  Z range filter for BSP vertices (default: auto)
+    --z-range=LOW,HIGH  Z range filter for BSP vertices (default: center Z -/+ radius)
     --top               Top-down view XY (default)
     --side              Side view XZ
+
+The '=' is needed when the first number is negative.
 """
 
 import struct
 import gzip
+import zlib
 import math
 import sys
 import argparse
 
 
+def read_file(path):
+    """Read whole file, unpack if gzipped."""
+    with open(path, 'rb') as f:
+        data = f.read()
+    if data[:2] == b'\x1f\x8b':
+        try:
+            data = gzip.decompress(data)
+        except (OSError, EOFError, zlib.error) as e:
+            raise ValueError(f'{path}: {e}')
+    return data
+
+
 def read_wpt(path):
     """Parse jk_botti .wpt file (possibly gzipped)."""
-    try:
-        f = gzip.open(path, 'rb')
-        f.read(1)
-        f.seek(0)
-    except gzip.BadGzipFile:
-        f = open(path, 'rb')
+    data = read_file(path)
+    if len(data) < 56 or data[:7] != b'jkbotti':
+        raise ValueError(f'{path}: not a jk_botti waypoint file')
 
-    hdr = f.read(56)
-    filetype = hdr[:8]
-    version, subversion, flags, num_wpts = struct.unpack_from('<iiii', hdr, 8)
-    mapname = hdr[24:56].split(b'\x00')[0].decode('ascii', errors='replace')
+    version, subversion, flags, num_wpts = struct.unpack_from('<iiii', data, 8)
+    if version != 5:
+        raise ValueError(f'{path}: unsupported waypoint file version {version}')
+    if not 0 <= num_wpts <= 1024 or len(data) < 56 + num_wpts * 32:
+        raise ValueError(f'{path}: bad number of waypoints {num_wpts}, or file is cut short')
+    mapname = data[24:56].split(b'\x00')[0].decode('ascii', errors='replace')
 
     waypoints = []
     for i in range(num_wpts):
-        data = f.read(32)
-        wf, x, y, z, ifl = struct.unpack('<ifffi12x', data)
+        wf, x, y, z, ifl = struct.unpack_from('<ifffi12x', data, 56 + i * 32)
         waypoints.append({'idx': i, 'flags': wf, 'x': x, 'y': y, 'z': z, 'itemflags': ifl})
 
-    f.close()
     return {'mapname': mapname, 'version': version, 'waypoints': waypoints}
 
 
 def read_matrix(path, num_wpts):
     """Parse jk_botti .matrix file (gzipped)."""
-    try:
-        f = gzip.open(path, 'rb')
-        f.read(1)
-        f.seek(0)
-    except gzip.BadGzipFile:
-        f = open(path, 'rb')
-
-    magic_a = f.read(16)
-    assert magic_a in (b'jkbotti_matrixA\x00', b'jkbotti_matrixC\x00'), f'Bad magic A: {magic_a}'
-
+    data = read_file(path)
     array_size = num_wpts * num_wpts
-    sp_data = f.read(array_size * 2)
-    shortest_path = struct.unpack(f'<{array_size}H', sp_data)
+    b_start = 16 + array_size * 2
 
-    magic_b = f.read(16)
-    assert magic_b == b'jkbotti_matrixB\x00', f'Bad magic B: {magic_b}'
+    if data[:16] not in (b'jkbotti_matrixA\x00', b'jkbotti_matrixC\x00'):
+        raise ValueError(f'{path}: not a jk_botti matrix file')
+    if len(data) != 2 * b_start or data[b_start:b_start + 16] != b'jkbotti_matrixB\x00':
+        raise ValueError(f'{path}: matrix is not for {num_wpts} waypoints, or file is damaged')
 
-    ft_data = f.read(array_size * 2)
-    from_to = struct.unpack(f'<{array_size}H', ft_data)
-
-    f.close()
+    shortest_path = struct.unpack_from(f'<{array_size}H', data, 16)
+    from_to = struct.unpack_from(f'<{array_size}H', data, b_start + 16)
     return {'shortest_path': shortest_path, 'from_to': from_to, 'num_wpts': num_wpts}
 
 
 def read_bsp(path):
     """Read vertices and edges from GoldSrc BSP v30 file."""
     with open(path, 'rb') as f:
-        version = struct.unpack('<I', f.read(4))[0]
-        assert version == 30, f'Not GoldSrc BSP: version {version}'
+        header = f.read(124)
+        if len(header) < 124 or header[:4] != b'\x1e\x00\x00\x00':
+            raise ValueError(f'{path}: not a GoldSrc BSP v30 file')
+        file_size = f.seek(0, 2)
 
         lumps = []
         for i in range(15):
-            offset, length = struct.unpack('<II', f.read(8))
+            offset, length = struct.unpack_from('<II', header, 4 + i * 8)
+            if offset + length > file_size:
+                raise ValueError(f'{path}: BSP lump {i} is outside of the file')
             lumps.append((offset, length))
 
         # Vertices (lump 3)
@@ -122,6 +128,11 @@ def read_bsp(path):
             planenum, side, firstedge, numedges, texinfo = struct.unpack_from('<hhihh', face_data, i * 20)
             faces.append({'firstedge': firstedge, 'numedges': numedges})
 
+    if (any(not 0 <= f['firstedge'] <= f['firstedge'] + f['numedges'] <= len(surfedges) for f in faces)
+            or any(abs(se) >= len(edges) for se in surfedges)
+            or any(max(e) >= len(vertices) for e in edges)):
+        raise ValueError(f'{path}: BSP face, edge or vertex index out of range')
+
     # Build unique edge set from faces
     edge_set = set()
     for face in faces:
@@ -150,6 +161,7 @@ W_FL_NAMES = {
     1 << 8: 'armor', 1 << 9: 'ammo', 1 << 10: 'weapon',
     1 << 12: 'aiming', 1 << 13: 'spawnadd',
     1 << 14: 'lift_start', 1 << 15: 'lift_end',
+    1 << 16: 'teleport',
 }
 
 
@@ -183,7 +195,7 @@ def z_to_color(z, z_min, z_max):
 
 
 def generate_svg(waypoints, matrix, bsp_data, center, radius, view, output,
-                 highlight_wpt=None):
+                 highlight_wpt=None, z_range=None):
     """Generate SVG visualization."""
     cx, cy, cz = center
 
@@ -195,8 +207,8 @@ def generate_svg(waypoints, matrix, bsp_data, center, radius, view, output,
         get_xy = lambda x, y, z: (x, y)
         axis_labels = ('X', 'Y')
     else:  # side
-        get_xy = lambda x, y, z: (y, z)
-        axis_labels = ('Y', 'Z')
+        get_xy = lambda x, y, z: (x, z)
+        axis_labels = ('X', 'Z')
 
     # Collect visible waypoints
     vis_wpts = []
@@ -208,7 +220,8 @@ def generate_svg(waypoints, matrix, bsp_data, center, radius, view, output,
     vis_edges = []
     if bsp_data:
         bsp_verts, bsp_edges = bsp_data
-        z_range = (cz - radius, cz + radius)
+        if z_range is None:
+            z_range = (cz - radius, cz + radius)
         for (x0, y0, z0), (x1, y1, z1) in bsp_edges:
             if (in_range_2d(x0, y0) and z_range[0] <= z0 <= z_range[1] and
                 in_range_2d(x1, y1) and z_range[0] <= z1 <= z_range[1]):
@@ -231,7 +244,7 @@ def generate_svg(waypoints, matrix, bsp_data, center, radius, view, output,
 
     def world_to_svg(x, y, z):
         sx, sy = get_xy(x, y, z)
-        svg_x = margin + (sx - (cx if view == 'top' else cy) + radius) * scale
+        svg_x = margin + (sx - cx + radius) * scale
         svg_y = margin + (-(sy - (cy if view == 'top' else cz)) + radius) * scale
         return svg_x, svg_y
 
@@ -296,12 +309,6 @@ def generate_svg(waypoints, matrix, bsp_data, center, radius, view, output,
         stroke = '#fff'
         stroke_w = 1
 
-        # Highlight the target waypoint
-        if highlight_wpt is not None and w['idx'] == highlight_wpt:
-            stroke = '#ff0'
-            stroke_w = 3
-            r = 9
-
         # Flag-based styling
         flags = w['flags']
         if flags & (1 << 3):  # ladder
@@ -313,6 +320,12 @@ def generate_svg(waypoints, matrix, bsp_data, center, radius, view, output,
             color = '#ffaa00'
         if flags & (1 << 10):  # weapon
             color = '#ff00ff'
+
+        # Highlight the target waypoint
+        if highlight_wpt is not None and w['idx'] == highlight_wpt:
+            stroke = '#ff0'
+            stroke_w = 3
+            r = 9
 
         lines.append(f'<circle cx="{sx:.1f}" cy="{sy:.1f}" r="{r}" '
                      f'fill="{color}" stroke="{stroke}" stroke-width="{stroke_w}" opacity="0.9"/>')
@@ -350,22 +363,41 @@ def generate_svg(waypoints, matrix, bsp_data, center, radius, view, output,
         print(f'Written: {output}', file=sys.stderr)
 
 
+def float_list(count):
+    """Make an argparse type for COUNT comma separated numbers."""
+    def parse(text):
+        values = [float(v) for v in text.split(',')]
+        if len(values) != count:
+            raise argparse.ArgumentTypeError(f'expected {count} comma separated numbers: {text}')
+        return values
+    parse.__name__ = 'number list'
+    return parse
+
+
 def main():
     parser = argparse.ArgumentParser(description='Visualize jk_botti waypoints + BSP geometry')
     parser.add_argument('wpt_file', help='Path to .wpt file')
     parser.add_argument('matrix_file', nargs='?', help='Path to .matrix file')
     parser.add_argument('bsp_file', nargs='?', help='Path to .bsp file')
-    parser.add_argument('--center', help='Center point X,Y,Z')
+    parser.add_argument('--center', type=float_list(3), metavar='X,Y,Z', help='Center point')
     parser.add_argument('--wpt', type=int, help='Center on waypoint N')
     parser.add_argument('--radius', type=float, default=500, help='Radius (default 500)')
     parser.add_argument('--output', '-o', default='-', help='Output SVG file (default stdout)')
-    parser.add_argument('--side', action='store_true', help='Side view (XZ) instead of top-down')
+    parser.add_argument('--z-range', type=float_list(2), metavar='LOW,HIGH',
+                        help='Z range of BSP vertices to show (default: center Z -/+ radius)')
+    view_group = parser.add_mutually_exclusive_group()
+    view_group.add_argument('--top', action='store_true', help='Top-down view (XY), the default')
+    view_group.add_argument('--side', action='store_true', help='Side view (XZ) instead of top-down')
 
     args = parser.parse_args()
+    if not (args.radius > 0 and math.isfinite(args.radius)):
+        parser.error('--radius must be more than 0')
 
     # Load waypoints
     wpt_data = read_wpt(args.wpt_file)
     waypoints = wpt_data['waypoints']
+    if args.wpt is not None and not 0 <= args.wpt < len(waypoints):
+        parser.error(f'--wpt {args.wpt} does not exist, the file has {len(waypoints)} waypoints')
     print(f"Loaded {len(waypoints)} waypoints from {wpt_data['mapname']}", file=sys.stderr)
 
     # Load matrix
@@ -384,7 +416,7 @@ def main():
     # Determine center
     highlight = args.wpt
     if args.center:
-        cx, cy, cz = [float(v) for v in args.center.split(',')]
+        cx, cy, cz = args.center
     elif args.wpt is not None:
         w = waypoints[args.wpt]
         cx, cy, cz = w['x'], w['y'], w['z']
@@ -394,8 +426,11 @@ def main():
     view = 'side' if args.side else 'top'
 
     generate_svg(waypoints, matrix, bsp_data, (cx, cy, cz), args.radius,
-                 view, args.output, highlight_wpt=highlight)
+                 view, args.output, highlight_wpt=highlight, z_range=args.z_range)
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except (OSError, ValueError) as e:
+        sys.exit(f'error: {e}')
