@@ -645,6 +645,70 @@ static int test_touch_button_delay(void)
    return 0;
 }
 
+static int test_touch_button_reach(void)
+{
+   TEST("touch button: bot does not walk off the lift to it");
+   bot_t &bot = setup_lift("func_door", "lift", 0);
+   boxes[1].mins[0] = 200;  // pit beside the lift
+   button = add_control("func_button", Vector(100, -8, 40), Vector(104, 8, 56), "lift");
+   button->v.spawnflags = SF_BUTTON_TOUCH_ONLY;
+   Vector v_stand;
+   ASSERT_PTR_NULL(BotFindLiftControl(bot, lifts[0], TRUE, v_stand));
+   for (int i = 0; i < 100; i++)
+   {
+      step(bot);
+      ASSERT_TRUE(bot.pEdict->v.origin.x < 64.0f);
+   }
+   button->v.spawnflags = 0;  // use key reaches it
+   ASSERT_PTR_EQ(BotFindLiftControl(bot, lifts[0], TRUE, v_stand), button);
+   PASS();
+
+   TEST("touch button: above the bot is not touched");
+   setup_button_lift();
+   button->v.spawnflags = SF_BUTTON_TOUCH_ONLY;
+   button->v.absmin.z = 80;
+   button->v.absmax.z = 90;
+   ASSERT_PTR_NULL(BotFindLiftControl(bot, lifts[0], TRUE, v_stand));
+   place_bot(bot, 0, 44, 36);
+   for (int i = 0; i < 20; i++)
+      step(bot);
+   ASSERT_TRUE(bot.f_lift_use_time <= 0);
+   PASS();
+
+   TEST("touch button: wide one is touched at the nearest point");
+   setup_button_lift();
+   button->v.spawnflags = SF_BUTTON_TOUCH_ONLY;
+   button->v.absmax.x = 400;
+   num_boxes = 2;
+   for (int i = 0; i < 40 && bot.f_lift_use_time <= 0; i++)
+      step(bot);
+   ASSERT_TRUE(bot.f_lift_use_time > 0);
+   ASSERT_FLOAT_NEAR(bot.pEdict->v.origin.x, 0.0f, 1.0f);
+   PASS();
+   return 0;
+}
+
+static int test_touch_button_beside(void)
+{
+   TEST("touch button: needs floor all the way to it");
+   bot_t &bot = setup_lift("func_door", "lift", 0);
+   put_lift_up();
+   place_bot(bot, 200, 0, 36);
+   bot.pEdict->v.groundentity = NULL;
+   button = add_control("func_button", Vector(300, -8, 40), Vector(304, 8, 56), "lift");
+   button->v.spawnflags = SF_BUTTON_TOUCH_ONLY;
+   Vector v_stand;
+   ASSERT_PTR_EQ(BotFindLiftControl(bot, lifts[0], FALSE, v_stand), button);
+   ASSERT_TRUE(v_stand == Vector(300 - LIFT_TOUCH_PLACE, 0, 36));
+
+   boxes[1].maxs[0] = 260;  // enough for standing 40 units from the button
+   ASSERT_PTR_NULL(BotFindLiftControl(bot, lifts[0], FALSE, v_stand));
+   button->v.spawnflags = 0;
+   ASSERT_PTR_EQ(BotFindLiftControl(bot, lifts[0], FALSE, v_stand), button);
+   PASS();
+   return 0;
+}
+
 static int test_ride_up_trigger(void)
 {
    TEST("ride up: walks into trigger");
@@ -1138,6 +1202,8 @@ int main(void)
    fail |= test_ride_up_use_door();
    fail |= test_ride_up_touch_button();
    fail |= test_touch_button_delay();
+   fail |= test_touch_button_reach();
+   fail |= test_touch_button_beside();
    fail |= test_ride_up_trigger();
    fail |= test_ride_up_bad_controls();
    fail |= test_ride_up_broken();

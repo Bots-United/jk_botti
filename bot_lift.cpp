@@ -42,6 +42,9 @@ extern int num_waypoints;
 #define LIFT_AVOID_TIME       30.0f
 #define LIFT_STAND_REACH      60.0f   // select places this close to the control
 #define LIFT_USE_REACH        63.0f   // use key reaches 64 units
+#define LIFT_TOUCH_CLOSER     28.0f   // touch reach is this much shorter, bot must not walk off the lift
+#define LIFT_TOUCH_PLACE      17.0f   // against the button, on each axis
+#define LIFT_TOUCH_HEIGHT     37.0f   // can be under the feet
 #define LIFT_USE_INTERVAL     2.0f    // map logic can have delay before lift moves
 #define LIFT_CONTROL_RANGE    400.0f
 #define LIFT_MAX_SPEED        160.0f
@@ -236,6 +239,12 @@ static qboolean LiftIsButton(edict_t *pent)
 }
 
 
+static qboolean LiftIsTouchButton(edict_t *pent)
+{
+   return LiftIsButton(pent) && (pent->v.spawnflags & SF_BUTTON_TOUCH_ONLY);
+}
+
+
 static qboolean LiftIsTrigger(edict_t *pent)
 {
    return FIsClassname(pent, "trigger_multiple") || FIsClassname(pent, "trigger_once");
@@ -365,7 +374,13 @@ static qboolean LiftControlInReach(edict_t *pControl, const Vector &v_stand, edi
    if (LiftIsTrigger(pControl))
       return fabs(v_nearest.x - v_stand.x) < 16.0f && fabs(v_nearest.y - v_stand.y) < 16.0f && fabs(v_nearest.z - v_stand.z) < 36.0f;
 
-   if ((v_nearest - v_stand).Length() > reach)
+   if (LiftIsTouchButton(pControl))
+   {
+      if (fabs(v_nearest.x - v_stand.x) > reach - LIFT_TOUCH_CLOSER || fabs(v_nearest.y - v_stand.y) > reach - LIFT_TOUCH_CLOSER ||
+          fabs(v_nearest.z - v_stand.z) > LIFT_TOUCH_HEIGHT)
+         return FALSE;
+   }
+   else if ((v_nearest - v_stand).Length() > reach)
       return FALSE;
 
    TraceResult tr;
@@ -432,7 +447,10 @@ static edict_t *BotFindLiftControl(const bot_t &pBot, lift_t &lift, qboolean on_
          continue;
 
       Vector v_place = pEdict->v.origin;
-      if (!LiftIsTrigger(pControl) && distance > 40.0f)
+      if (LiftIsTouchButton(pControl))
+         v_place = v_nearest + Vector(fmaxf(-LIFT_TOUCH_PLACE, fminf(LIFT_TOUCH_PLACE, v_away.x)),
+                                      fmaxf(-LIFT_TOUCH_PLACE, fminf(LIFT_TOUCH_PLACE, v_away.y)), 0);
+      else if (!LiftIsTrigger(pControl) && distance > 40.0f)
          v_place = v_nearest + v_away * (40.0f / distance);
       else if (LiftIsTrigger(pControl))
          v_place = v_nearest;
@@ -520,11 +538,13 @@ static void BotLiftOperateControl(bot_t &pBot, const lift_t &lift)
    Vector v_target = (pControl->v.absmin + pControl->v.absmax) * 0.5f;
    if (pControl == lift.pEdict)
       v_target = Vector(pEdict->v.origin.x, pEdict->v.origin.y, pControl->v.absmax.z);
+   else if (LiftIsTouchButton(pControl))
+      v_target = LiftNearestPoint(pControl, pEdict->v.origin);  // center of a wide button can be beside the lift
 
    BotLiftFace(pBot, v_target);
    pBot.f_move_speed = 0;
 
-   if (LiftIsButton(pControl) && (pControl->v.spawnflags & SF_BUTTON_TOUCH_ONLY))
+   if (LiftIsTouchButton(pControl))
    {
       if (BotLiftIsFacing(pEdict))
          pBot.f_move_speed = 100.0f;
