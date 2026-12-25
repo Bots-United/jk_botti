@@ -105,7 +105,9 @@ void CollectMapSpawnItems(edict_t *pSpawn)
 // bot_combat.cpp functions
 static int free_posdata_list_called = 0;
 void free_posdata_list(int idx) { (void)idx; free_posdata_list_called++; }
-void GatherPlayerData(edict_t *pEdict) { (void)pEdict; }
+static int gather_player_data_called = 0;
+static edict_t *gather_player_data_arg = NULL;
+void GatherPlayerData(edict_t *pEdict) { gather_player_data_called++; gather_player_data_arg = pEdict; }
 
 // commands.cpp functions
 static int process_bot_cfg_file_called = 0;
@@ -445,6 +447,8 @@ static void reset_test_state(void)
    waypoint_think_called = 0;
    waypoint_slow_floyds_state_ret = -1;
    free_posdata_list_called = 0;
+   gather_player_data_called = 0;
+   gather_player_data_arg = NULL;
    free_cfg_bot_record_called = 0;
    process_bot_cfg_file_called = 0;
    bot_kick_called = 0;
@@ -2612,12 +2616,15 @@ static int test_playerpostthink_deathmatch_0(void)
 
    edict_t *pPlayer = mock_alloc_edict();
    pPlayer->v.flags = FL_CLIENT;
-   pPlayer->v.health = 100;
+   pPlayer->v.deadflag = DEAD_DEAD;
 
-   // PlayerPostThink_Post calls CheckPlayerChatProtection (trace-based),
-   // GatherPlayerData, SaveAliveStatus. In deathmatch=0 it should return
-   // immediately. We verify by checking no crash occurs.
    api_post_table.pfnPlayerPostThink(pPlayer);
+
+   // same dead player updates all of these when deathmatch=1
+   ASSERT_INT(gather_player_data_called, 0);
+   ASSERT_FLOAT(players[0].last_time_not_facing_wall, 0.0f);
+   ASSERT_FLOAT(players[0].last_time_dead, 0.0f);
+   ASSERT_INT(gpMetaGlobals->mres, MRES_IGNORED);
 
    PASS();
    return 0;
@@ -2634,16 +2641,22 @@ static int test_playerpostthink_full_path(void)
    memset(pPlayer, 0, sizeof(*pPlayer));
    pPlayer->v.pContainingEntity = pPlayer;
    pPlayer->v.flags = FL_CLIENT;
-   pPlayer->v.health = 100;
+   pPlayer->v.deadflag = DEAD_DEAD;
    pPlayer->v.origin = Vector(0, 0, 0);
    pPlayer->v.view_ofs = Vector(0, 0, 28);
    pPlayer->v.v_angle = Vector(0, 0, 0);
    pPlayer->free = 0;
    players[0].pEdict = pPlayer;
 
-   // Should call CheckPlayerChatProtection, GatherPlayerData, SaveAliveStatus
-   // without crashing
    api_post_table.pfnPlayerPostThink(pPlayer);
+
+   // CheckPlayerChatProtection: no wall in front of the player
+   ASSERT_FLOAT(players[0].last_time_not_facing_wall, 10.0f);
+   ASSERT_INT(gather_player_data_called, 1);
+   ASSERT_PTR_EQ(gather_player_data_arg, pPlayer);
+   // SaveAliveStatus
+   ASSERT_FLOAT(players[0].last_time_dead, 10.0f);
+   ASSERT_INT(gpMetaGlobals->mres, MRES_HANDLED);
 
    PASS();
    return 0;

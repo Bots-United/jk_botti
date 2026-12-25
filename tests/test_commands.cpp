@@ -203,7 +203,8 @@ void BotThink(bot_t &pBot) { (void)pBot; }
 void BotCheckTeamplay(void) {}
 void LoadBotChat(void) {}
 void LoadBotModels(void) {}
-void ResetSkillsToDefault(void) {}
+static int mock_reset_skills_count;
+void ResetSkillsToDefault(void) { mock_reset_skills_count++; }
 void jkbotti_ClientPutInServer(edict_t *pEntity) { (void)pEntity; }
 BOOL jkbotti_ClientConnect(edict_t *pEntity, const char *pszName,
                            const char *pszAddress, char szRejectReason[128])
@@ -242,9 +243,37 @@ static void setup_mock_argv(const char *a0, const char *a1, const char *a2,
    }
 }
 
+// All that is printed to the server console
+static char console_text[4096];
+
+static void record_server_print(const char *msg)
+{
+   size_t len = strlen(console_text);
+   safe_strcopy(console_text + len, sizeof(console_text) - len, msg);
+}
+
+#define SKILL_SETUP_USAGE \
+   "[jk_botti] Usage: bot_skill_setup <skill> <setting> <value> - set value\n" \
+   "[jk_botti]        bot_skill_setup <skill> <setting> - shows setting value\n" \
+   "[jk_botti]        bot_skill_setup <skill> - shows all setting values\n" \
+   "[jk_botti]        bot_skill_setup reset - reset values back to defaults for all skills\n"
+
+#define BOTWEAPON_USAGE \
+   "[jk_botti] Usage: botweapon <weapon-name> <setting> <value> - set value\n" \
+   "[jk_botti]        botweapon <weapon-name> <setting> - shows setting value\n" \
+   "[jk_botti]        botweapon <weapon-name> - shows all setting values\n" \
+   "[jk_botti]        botweapon weapons - shows weapon-names\n"
+
+#define BOTWEAPON_USAGE_RESET \
+   "[jk_botti]        botweapon reset - reset values back to defaults for all skills\n"
+
 static void reset_test_state(void)
 {
    mock_reset();
+
+   g_engfuncs.pfnServerPrint = record_server_print;
+   console_text[0] = 0;
+   mock_reset_skills_count = 0;
 
    // Set up MDLL callback (FakeClientCommand calls MDLL_ClientCommand)
    gpGamedllFuncs->dllapi_table->pfnClientCommand = mock_pfnClientCommand;
@@ -1316,8 +1345,13 @@ static int test_srv_bot_reaction_time_ignored(void)
 {
    TEST("ProcessCommand: bot_reaction_time is ignored");
    reset_test_state();
+   bot_skill_settings_t old_skills[5];
+   memset(skill_settings, 0x11, sizeof(skill_settings));
+   memcpy(old_skills, skill_settings, sizeof(old_skills));
    setup_mock_argv("jk_botti", "bot_reaction_time", "5", NULL, NULL, NULL, NULL);
    jk_botti_ServerCommand();
+   ASSERT_INT(memcmp(old_skills, skill_settings, sizeof(old_skills)), 0);
+   ASSERT_STR(console_text, "[jk_botti] bot_reaction_time setting was removed in jk_botti v1.42, ignoring setting\n");
    PASS();
    return 0;
 }
@@ -1328,6 +1362,7 @@ static int test_srv_unknown_command(void)
    reset_test_state();
    setup_mock_argv("jk_botti", "nonexistent_cmd", "", NULL, NULL, NULL, NULL);
    jk_botti_ServerCommand();
+   ASSERT_STR(console_text, "[jk_botti] jk_botti: Unknown command 'nonexistent_cmd'\n");
    PASS();
    return 0;
 }
@@ -1395,6 +1430,7 @@ static int test_srv_info_no_bots(void)
    reset_test_state();
    setup_mock_argv("jk_botti", "info", "", NULL, NULL, NULL, NULL);
    jk_botti_ServerCommand();
+   ASSERT_STR(console_text, "[jk_botti] Total Bots: 0\n");
    PASS();
    return 0;
 }
@@ -1407,8 +1443,26 @@ static int test_srv_info_with_bots(void)
    safe_strcopy(bots[0].name, sizeof(bots[0].name), "TestBot1");
    safe_strcopy(bots[0].skin, sizeof(bots[0].skin), "barney");
    bots[0].bot_skill = 2;
+   bots[5].is_used = TRUE;
+   safe_strcopy(bots[5].name, sizeof(bots[5].name), "TestBot2");
+   safe_strcopy(bots[5].skin, sizeof(bots[5].skin), "gordon");
+   bots[5].bot_skill = 0;
+   bots[5].pBotEnemy = mock_alloc_edict();
    setup_mock_argv("jk_botti", "info", "", NULL, NULL, NULL, NULL);
    jk_botti_ServerCommand();
+   ASSERT_STR(console_text, "[jk_botti] Bot #1\n"
+                            "[jk_botti]  name: TestBot1\n"
+                            "[jk_botti]  skin: barney\n"
+                            "[jk_botti]  skill: 3\n"
+                            "[jk_botti]  got enemy: false\n"
+                            "[jk_botti] ---\n"
+                            "[jk_botti] Bot #2\n"
+                            "[jk_botti]  name: TestBot2\n"
+                            "[jk_botti]  skin: gordon\n"
+                            "[jk_botti]  skill: 1\n"
+                            "[jk_botti]  got enemy: true\n"
+                            "[jk_botti] ---\n"
+                            "[jk_botti] Total Bots: 2\n");
    PASS();
    return 0;
 }
@@ -1505,6 +1559,9 @@ static int test_srv_bot_skill_setup_invalid_skill(void)
    reset_test_state();
    setup_mock_argv("jk_botti", "bot_skill_setup", "6", "pause_frequency", "42", "", "");
    jk_botti_ServerCommand();
+   for (int i = 0; i < 5; i++)
+      ASSERT_INT(skill_settings[i].pause_frequency, 0);
+   ASSERT_STR(console_text, "[jk_botti] Could not complete request! (invalid skill 6, use 1-5)\n" SKILL_SETUP_USAGE);
    PASS();
    return 0;
 }
@@ -1515,6 +1572,8 @@ static int test_srv_bot_skill_setup_reset(void)
    reset_test_state();
    setup_mock_argv("jk_botti", "bot_skill_setup", "reset", "", "", "", "");
    jk_botti_ServerCommand();
+   ASSERT_INT(mock_reset_skills_count, 1);
+   ASSERT_STR(console_text, "[jk_botti] Bot skill settings reset default.\n");
    PASS();
    return 0;
 }
@@ -1525,6 +1584,7 @@ static int test_srv_bot_skill_setup_no_arg(void)
    reset_test_state();
    setup_mock_argv("jk_botti", "bot_skill_setup", "", "", "", "", "");
    jk_botti_ServerCommand();
+   ASSERT_STR(console_text, "[jk_botti] Could not complete request! (arg1 not given)\n" SKILL_SETUP_USAGE);
    PASS();
    return 0;
 }
@@ -1572,8 +1632,12 @@ static int test_srv_bot_skill_setup_unknown(void)
 {
    TEST("ProcessCommand: bot_skill_setup unknown setting");
    reset_test_state();
+   bot_skill_settings_t old_skills[5];
+   memcpy(old_skills, skill_settings, sizeof(old_skills));
    setup_mock_argv("jk_botti", "bot_skill_setup", "1", "nonexistent_setting", "5", "", "");
    jk_botti_ServerCommand();
+   ASSERT_INT(memcmp(old_skills, skill_settings, sizeof(old_skills)), 0);
+   ASSERT_STR(console_text, "[jk_botti] unknown skill setting nonexistent_setting.\n" SKILL_SETUP_USAGE);
    PASS();
    return 0;
 }
@@ -1586,8 +1650,15 @@ static int test_srv_botweapon_reset(void)
 {
    TEST("ProcessCommand: botweapon reset");
    reset_test_state();
+   InitWeaponSelect(SUBMOD_HLDM);
+   bot_weapon_select_t *sg = GetWeaponSelect(VALVE_WEAPON_SHOTGUN);
+   ASSERT_PTR_NOT_NULL(sg);
+   int default_percent = sg->use_percent;
+   sg->use_percent = default_percent + 1;
    setup_mock_argv("jk_botti", "botweapon", "reset", "", "", "", "");
    jk_botti_ServerCommand();
+   ASSERT_INT(sg->use_percent, default_percent);
+   ASSERT_STR(console_text, "[jk_botti] Bot weapon settings reset default.\n");
    PASS();
    return 0;
 }
@@ -1596,8 +1667,19 @@ static int test_srv_botweapon_weapons_list(void)
 {
    TEST("ProcessCommand: botweapon weapons list");
    reset_test_state();
+   InitWeaponSelect(SUBMOD_HLDM);
    setup_mock_argv("jk_botti", "botweapon", "weapons", "", "", "", "");
    jk_botti_ServerCommand();
+   char expected[sizeof(console_text)] = "[jk_botti] List of available weapons:\n";
+   int count = 0;
+   for (; weapon_select[count].iId; count++)
+   {
+      size_t len = strlen(expected);
+      safevoid_snprintf(expected + len, sizeof(expected) - len, "[jk_botti]   %s\n", weapon_select[count].weapon_name);
+   }
+   ASSERT_TRUE(count > 10);
+   ASSERT_PTR_NOT_NULL(strstr(expected, "  weapon_shotgun\n"));
+   ASSERT_STR(console_text, expected);
    PASS();
    return 0;
 }
@@ -1608,6 +1690,8 @@ static int test_srv_botweapon_no_arg(void)
    reset_test_state();
    setup_mock_argv("jk_botti", "botweapon", "", "", "", "", "");
    jk_botti_ServerCommand();
+   ASSERT_STR(console_text, "[jk_botti] Could not complete request! (arg1 not given)\n"
+                            BOTWEAPON_USAGE BOTWEAPON_USAGE_RESET);
    PASS();
    return 0;
 }
@@ -1618,6 +1702,8 @@ static int test_srv_botweapon_unknown(void)
    reset_test_state();
    setup_mock_argv("jk_botti", "botweapon", "nonexistent_weapon", "", "", "", "");
    jk_botti_ServerCommand();
+   ASSERT_STR(console_text, "[jk_botti] Could not complete request! (unknown arg1: 'nonexistent_weapon')\n"
+                            BOTWEAPON_USAGE BOTWEAPON_USAGE_RESET);
    PASS();
    return 0;
 }
@@ -1627,9 +1713,42 @@ static int test_srv_botweapon_show_all_settings(void)
    TEST("ProcessCommand: botweapon show all settings for weapon");
    reset_test_state();
    InitWeaponSelect(SUBMOD_HLDM);
+   bot_weapon_select_t *sg = GetWeaponSelect(VALVE_WEAPON_SHOTGUN);
+   ASSERT_PTR_NOT_NULL(sg);
+   sg->primary_skill_level = 1;
+   sg->secondary_skill_level = 2;
+   sg->aim_speed = 0.25f;
+   sg->avoid_this_gun = TRUE;
+   sg->prefer_higher_skill_attack = FALSE;
+   sg->primary_min_distance = 3;
+   sg->primary_max_distance = 4;
+   sg->secondary_min_distance = 5;
+   sg->secondary_max_distance = 6;
+   sg->opt_distance = 7;
+   sg->use_percent = 8;
+   sg->can_use_underwater = TRUE;
+   sg->primary_fire_percent = 9;
+   sg->low_ammo_primary = 10;
+   sg->low_ammo_secondary = 11;
    // weapon name only, no setting -> dumps all settings
    setup_mock_argv("jk_botti", "botweapon", "weapon_shotgun", "", "", "", "");
    jk_botti_ServerCommand();
+   InitWeaponSelect(SUBMOD_HLDM);
+   ASSERT_STR(console_text, "[jk_botti] 'primary_skill_level' for weapon_shotgun is '1'.\n"
+                            "[jk_botti] 'secondary_skill_level' for weapon_shotgun is '2'.\n"
+                            "[jk_botti] 'aim_speed' for weapon_shotgun is '0.2500'.\n"
+                            "[jk_botti] 'avoid_this_gun' for weapon_shotgun is 'on'.\n"
+                            "[jk_botti] 'prefer_higher_skill_attack' for weapon_shotgun is 'off'.\n"
+                            "[jk_botti] 'primary_min_distance' for weapon_shotgun is '3.0000'.\n"
+                            "[jk_botti] 'primary_max_distance' for weapon_shotgun is '4.0000'.\n"
+                            "[jk_botti] 'secondary_min_distance' for weapon_shotgun is '5.0000'.\n"
+                            "[jk_botti] 'secondary_max_distance' for weapon_shotgun is '6.0000'.\n"
+                            "[jk_botti] 'opt_distance' for weapon_shotgun is '7.0000'.\n"
+                            "[jk_botti] 'use_percent' for weapon_shotgun is '8'.\n"
+                            "[jk_botti] 'can_use_underwater' for weapon_shotgun is 'on'.\n"
+                            "[jk_botti] 'primary_fire_percent' for weapon_shotgun is '9'.\n"
+                            "[jk_botti] 'low_ammo_primary' for weapon_shotgun is '10'.\n"
+                            "[jk_botti] 'low_ammo_secondary' for weapon_shotgun is '11'.\n");
    PASS();
    return 0;
 }
@@ -1657,10 +1776,17 @@ static int test_srv_botweapon_read_int(void)
    TEST("ProcessCommand: botweapon read INT setting (no value)");
    reset_test_state();
    InitWeaponSelect(SUBMOD_HLDM);
+   bot_weapon_select_t *sg = GetWeaponSelect(VALVE_WEAPON_SHOTGUN);
+   ASSERT_PTR_NOT_NULL(sg);
+   sg->primary_skill_level = 4;
    // No value arg -> just prints current value
    setup_mock_argv("jk_botti", "botweapon", "weapon_shotgun",
                     "primary_skill_level", "", "", "");
    jk_botti_ServerCommand();
+   int level = sg->primary_skill_level;
+   InitWeaponSelect(SUBMOD_HLDM);
+   ASSERT_INT(level, 4);
+   ASSERT_STR(console_text, "[jk_botti] 'primary_skill_level' for weapon_shotgun is '4'.\n");
    PASS();
    return 0;
 }
@@ -1762,9 +1888,13 @@ static int test_srv_botweapon_unknown_setting(void)
    TEST("ProcessCommand: botweapon unknown setting name");
    reset_test_state();
    InitWeaponSelect(SUBMOD_HLDM);
+   bot_weapon_select_t old_select[NUM_OF_WEAPON_SELECTS];
+   memcpy(old_select, weapon_select, sizeof(old_select));
    setup_mock_argv("jk_botti", "botweapon", "weapon_shotgun",
                     "nonexistent_field", "42", "", "");
    jk_botti_ServerCommand();
+   ASSERT_INT(memcmp(old_select, weapon_select, sizeof(old_select)), 0);
+   ASSERT_STR(console_text, "[jk_botti] unknown weapon setting nonexistent_field.\n" BOTWEAPON_USAGE);
    PASS();
    return 0;
 }
