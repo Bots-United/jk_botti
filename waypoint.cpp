@@ -3994,6 +3994,8 @@ void WaypointThink(edict_t *pEntity)
                   WaypointDrawBeam(pEntity, v_src, v_dest, 10, 2, 250, 250, 250, 200, 10);
                }
             }
+
+            JumpLinksShow(pEntity, index);
          }
       }
    }

@@ -152,6 +152,7 @@ static bot_t &setup_platforms(float gap, float height)
       skill_settings[i].flee_taujump_health = 20;
       skill_settings[i].can_longjump = TRUE;
       skill_settings[i].route_longjump_frequency = 100;
+      skill_settings[i].route_drop_frequency = 100;
    }
 
    return bot;
@@ -163,12 +164,17 @@ static void find_links(void)
       JumpLinksThink(UTIL_GetSecs() + 10);
 }
 
-static qboolean has_link(int src, int dst)
+static const jump_link_t *find_link(int src, int dst, int type = JUMP_LINK_LONGJUMP)
 {
-   for (int i = 0; i < num_jump_links; i++)
-      if (jump_links[i].src == src && jump_links[i].dst == dst)
-         return TRUE;
-   return FALSE;
+   for (int i = 0; i < jump_tables[type].count; i++)
+      if (jump_tables[type].links[i].src == src && jump_tables[type].links[i].dst == dst)
+         return &jump_tables[type].links[i];
+   return NULL;
+}
+
+static qboolean has_link(int src, int dst, int type = JUMP_LINK_LONGJUMP)
+{
+   return find_link(src, dst, type) != NULL;
 }
 
 // Turn towards ideal angles and move like player on the ground or in the air. Returns TRUE after landing.
@@ -193,7 +199,7 @@ static qboolean run_jump(bot_t &bot, float seconds)
       }
       else if (bot.b_on_ground)
       {
-         if (bot.jump_state == JUMP_RUN_UP)
+         if (bot.jump_state == JUMP_RUN_UP || bot.jump_state == JUMP_RUN)
             e->v.velocity = bot.v_jump_move;
          if (e->v.button & IN_JUMP)
          {
@@ -220,6 +226,14 @@ static qboolean run_jump(bot_t &bot, float seconds)
       e->v.origin = tr.vecEndPos;
       if (!bot.b_on_ground && tr.flFraction < 1.0f && tr.vecPlaneNormal.z > 0.7f)
          bot.b_on_ground = TRUE;
+
+      // over the edge
+      box_world_trace(e->v.origin, e->v.origin - Vector(0, 0, 2), 1, human_hull, e, &tr);
+      if (bot.b_on_ground && tr.flFraction >= 1.0f)
+      {
+         bot.b_on_ground = FALSE;
+         e->v.velocity.z = 0;
+      }
 
       gpGlobals->time += dt;
    }
@@ -285,7 +299,7 @@ static int test_links_over_gap(void)
    ASSERT_FALSE(has_link(1, 2));
 
    // take-off and landing are on the platforms and not at the edge
-   const jump_link_t &link = jump_links[0];
+   const jump_link_t &link = jump_tables[JUMP_LINK_LONGJUMP].links[0];
    ASSERT_INT(link.src, 0);
    ASSERT_TRUE(link.v_launch.x < -16 && link.v_launch.x > -120);
    ASSERT_TRUE(link.v_land.x > 316 && link.v_land.x < 420);
@@ -301,7 +315,7 @@ static int test_links_rejected(void)
 
    setup_platforms(500, 0);  // too long
    find_links();
-   ASSERT_INT(num_jump_links, 0);
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, 0);
 
    setup_platforms(300, 70);  // too high in one direction
    find_links();
@@ -312,7 +326,7 @@ static int test_links_rejected(void)
    set_route(0, 2, 750);
    set_route(1, 3, 750);
    find_links();
-   ASSERT_INT(num_jump_links, 0);
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, 0);
 
    setup_platforms(300, 0);  // no way back
    dist[1][0] = WAYPOINT_UNREACHABLE;
@@ -322,16 +336,16 @@ static int test_links_rejected(void)
    setup_platforms(300, 0);  // wall between
    add_box(100, -300, -500, 200, 300, 500);
    find_links();
-   ASSERT_INT(num_jump_links, 0);
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, 0);
 
    setup_platforms(300, 0);  // pillar beside the flight path
    add_box(100, 20, -500, 200, 300, 500);
    find_links();
-   ASSERT_INT(num_jump_links, 0);
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, 0);
 
    setup_platforms(-10, 0);  // no gap
    find_links();
-   ASSERT_INT(num_jump_links, 0);
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, 0);
 
    PASS();
    return 0;
@@ -374,7 +388,7 @@ static int test_links_hazards(void)
    setup_platforms(300, 0);
    mock_point_contents_fn = water_on_right;
    find_links();
-   ASSERT_INT(num_jump_links, 0);
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, 0);
 
    setup_platforms(300, 0);
    edict_t *hurt = mock_alloc_edict();
@@ -383,7 +397,7 @@ static int test_links_hazards(void)
    hurt->v.absmin = Vector(100, -300, 0);
    hurt->v.absmax = Vector(200, 300, 200);
    find_links();
-   ASSERT_INT(num_jump_links, 0);
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, 0);
 
    // switched off
    hurt->v.solid = SOLID_NOT;
@@ -421,6 +435,385 @@ static int test_links_hazards(void)
    return 0;
 }
 
+// ============================================================
+// Ledge: upper floor on the left with waypoints 3 and 0, lower floor on the right with 1 and 2.
+// ============================================================
+
+enum { BOX_UPPER, BOX_LOWER, BOX_OTHER };
+
+static bot_t &setup_ledge(float height)
+{
+   bot_t &bot = setup_platforms(300, 0);
+
+   num_boxes = 0;
+   add_box(-700, -300, -64, 0, 300, height);
+   add_box(0, -300, -64, 900, 300, 0);
+
+   waypoints[0].origin = Vector(-150, 0, height + 36);
+   waypoints[1].origin = Vector(200, 0, 36);
+   waypoints[2].origin = Vector(600, 0, 36);
+   waypoints[3].origin = Vector(-500, 0, height + 36);
+   set_route(1, 2, 350);  // shorter than falling farther
+   bot.pEdict->v.origin = waypoints[0].origin;
+   bot.b_longjump = FALSE;
+
+   return bot;
+}
+
+static qboolean has_drop(void)
+{
+   find_links();
+   return has_link(0, 1, JUMP_LINK_DROP);
+}
+
+static edict_t *add_brush_entity(const char *name, const Vector &mins, const Vector &maxs)
+{
+   edict_t *e = mock_alloc_edict();
+
+   mock_set_classname(e, name);
+   e->v.solid = strncmp(name, "trigger", 7) == 0 ? SOLID_TRIGGER : strcmp(name, "func_ladder") == 0 ? SOLID_NOT : SOLID_BSP;
+   e->v.absmin = mins;
+   e->v.absmax = maxs;
+
+   if (e->v.solid == SOLID_BSP)
+   {
+      box_edicts[num_boxes] = e;
+      add_box(mins.x, mins.y, mins.z, maxs.x, maxs.y, maxs.z);
+   }
+
+   return e;
+}
+
+static int test_drop_links(void)
+{
+   TEST("JumpLinksThink: drop link down a ledge, not up");
+   setup_ledge(160);
+   ASSERT_TRUE(has_drop());
+   ASSERT_FALSE(has_link(1, 0, JUMP_LINK_DROP));
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, 0);
+
+   const jump_link_t &link = *find_link(0, 1, JUMP_LINK_DROP);
+   ASSERT_FLOAT(link.f_run, 48);
+   ASSERT_TRUE(link.v_launch.x > -40 && link.v_launch.x < 0);
+   ASSERT_FLOAT_NEAR(link.v_launch.z, 196, 0.5f);
+   ASSERT_FLOAT_NEAR(link.v_land.z, 36, 0.5f);
+   ASSERT_FLOAT_NEAR(link.v_land.x, 16 + 320 * sqrtf(2 * 160 / 800.0f), 20);
+   PASS();
+
+   TEST("JumpLinksThink: no drop when it saves little or has no way back");
+   setup_ledge(160);
+   dist[0][1] = 350 + 50 + 160;
+   dist[0][2] = 900;
+   ASSERT_FALSE(has_drop());
+   setup_ledge(160);
+   dist[1][0] = WAYPOINT_UNREACHABLE;
+   ASSERT_FALSE(has_drop());
+   PASS();
+
+   TEST("JumpFindDrop: waypoints closer than 200 units");
+   setup_ledge(100);
+   waypoints[0].origin.x = -60;
+   waypoints[1].origin.x = 50;
+   ASSERT_TRUE(has_drop());
+   setup_ledge(100);
+   waypoints[0].origin.x = -10;
+   waypoints[1].origin.x = 20;
+   ASSERT_FALSE(has_drop());
+   PASS();
+
+   TEST("JumpFindDrop: needs room to stop before the edge");
+   setup_ledge(160);
+   waypoints[0].origin.x = -10;
+   ASSERT_FALSE(has_drop());
+   setup_ledge(160);
+   waypoints[0].origin.x = -40;
+   ASSERT_TRUE(has_drop());
+   ASSERT_TRUE(find_link(0, 1, JUMP_LINK_DROP)->f_run < 48);
+   PASS();
+
+   return 0;
+}
+
+static int test_drop_height(void)
+{
+   TEST("JumpFindDrop: no link when the fall would hurt");
+   static const struct { float height, gravity; qboolean expect; } falls[] = {
+      { 190, 800, TRUE }, { 200, 800, FALSE }, { 300, 800, FALSE }, { 380, 400, TRUE }, { 400, 400, FALSE } };
+
+   for (unsigned int i = 0; i < ARRAYSIZE(falls); i++)
+   {
+      setup_ledge(falls[i].height);
+      mock_cvar_sv_gravity_val = falls[i].gravity;
+      ASSERT_INT(has_drop(), falls[i].expect);
+   }
+   PASS();
+
+   TEST("JumpFindDrop: step down before the edge counts as height");
+   setup_ledge(190);
+   boxes[BOX_UPPER].maxs[0] = -20;
+   add_box(-20, -300, -64, 0, 300, 174);
+   ASSERT_TRUE(has_drop());
+   setup_ledge(200);
+   boxes[BOX_UPPER].maxs[0] = -20;
+   add_box(-20, -300, -64, 0, 300, 184);
+   ASSERT_FALSE(has_drop());
+   PASS();
+
+   TEST("JumpLinksThink: searches again when sv_maxspeed changes");
+   setup_ledge(160);
+   boxes[BOX_LOWER].maxs[0] = 220;  // fast bot falls over the lower floor
+   waypoints[1].origin.x = 150;
+   mock_cvar_sv_maxspeed_val = 640;
+   ASSERT_FALSE(has_drop());
+   mock_cvar_sv_maxspeed_val = 320;
+   ASSERT_TRUE(has_drop());
+   PASS();
+
+   return 0;
+}
+
+static int test_drop_way_to_edge(void)
+{
+   TEST("JumpFindDrop: railing before the edge");
+   setup_ledge(160);
+   add_box(-8, -300, 160, 0, 300, 190);
+   ASSERT_FALSE(has_drop());
+   setup_ledge(160);  // only beside the line
+   add_box(-8, 18, 160, 0, 300, 190);
+   ASSERT_FALSE(has_drop());
+   setup_ledge(160);  // farther away
+   add_box(-8, 40, 160, 0, 300, 190);
+   ASSERT_TRUE(has_drop());
+   setup_ledge(160);  // on the lower floor
+   add_box(4, -300, 0, 12, 300, 190);
+   ASSERT_FALSE(has_drop());
+   PASS();
+
+   TEST("JumpFindDrop: stairs down to the edge");
+   setup_ledge(160);
+   for (int i = 1; i <= 5; i++)
+      add_box(-700, -300, 160, -50 - i * 30, 300, 160 + i * 16);
+   waypoints[0].origin = Vector(-250, 0, 160 + 80 + 36);
+   ASSERT_TRUE(has_drop());
+   ASSERT_FLOAT_NEAR(find_link(0, 1, JUMP_LINK_DROP)->v_launch.z, 196, 0.5f);
+   PASS();
+
+   TEST("JumpFindDrop: edge not square to the line");
+   setup_ledge(160);
+   boxes[BOX_UPPER].maxs[0] = -64;
+   for (int i = 0; i < 16; i++)
+      add_box(-64, -64 + i * 8, -64, -64 + i * 8, -56 + i * 8, 160);
+   ASSERT_TRUE(has_drop());
+   PASS();
+
+   TEST("JumpFindDrop: hazard between walking place and edge");
+   static const char *names[] = { "trigger_hurt", "func_ladder", "func_breakable" };
+   for (unsigned int i = 0; i < ARRAYSIZE(names); i++)
+   {
+      setup_ledge(160);
+      ASSERT_TRUE(has_drop());
+      JumpLinksReset();
+      add_brush_entity(names[i], Vector(10, -300, 100), Vector(18, 300, 160));
+      ASSERT_FALSE(has_drop());
+   }
+   PASS();
+
+   TEST("JumpFindDrop: hole beside the way to the edge");
+   setup_ledge(160);
+   boxes[BOX_UPPER].maxs[1] = -14;  // only the edge of player is on it
+   ASSERT_FALSE(has_drop());
+   setup_ledge(160);
+   boxes[BOX_UPPER].maxs[1] = 24;
+   ASSERT_TRUE(has_drop());
+   PASS();
+
+   TEST("JumpFindDrop: narrow hole on the way");
+   for (int i = 0; i < 48; i++)
+   {
+      const float width = (i & 1) ? 40 : 34, start = (i & 2 ? 100 : -140) + i / 4 * 2;
+
+      setup_ledge(160);
+      num_boxes = 0;
+      if (i & 2)
+      {
+         add_box(-700, -300, -64, 0, 300, 160);
+         add_box(0, -300, -64, start, 300, 0);
+         add_box(start + width, -300, -64, 900, 300, 0);
+         waypoints[1].origin = Vector(300, 0, 36);
+      }
+      else
+      {
+         add_box(-700, -300, -64, start, 300, 160);
+         add_box(start + width, -300, -64, 0, 300, 160);
+         add_box(0, -300, -64, 900, 300, 0);
+         waypoints[0].origin.x = -250;
+      }
+      add_box(-2000, -2000, -1000, 4000, 2000, -900);
+      ASSERT_FALSE(has_drop());
+   }
+   PASS();
+
+   TEST("JumpFindDrop: floor under the wall is not followed for ever");
+   setup_ledge(160);
+   boxes[BOX_UPPER].maxs[0] = 900;
+   ASSERT_FALSE(has_drop());
+   PASS();
+
+   return 0;
+}
+
+static int test_drop_landing(void)
+{
+   TEST("JumpFindDrop: slow fall has to land safely too");
+   setup_ledge(160);  // hole at the wall
+   boxes[BOX_LOWER].mins[0] = 100;
+   ASSERT_FALSE(has_drop());
+   setup_ledge(160);  // shelf at the wall
+   add_box(0, -300, 0, 40, 300, 60);
+   ASSERT_FALSE(has_drop());
+   setup_ledge(160);  // table that middle speeds hit
+   add_box(80, -300, 0, 100, 300, 70);
+   ASSERT_FALSE(has_drop());
+   setup_ledge(160);  // table beside the line
+   add_box(0, 20, 0, 200, 300, 70);
+   ASSERT_FALSE(has_drop());
+   PASS();
+
+   TEST("JumpFindDrop: floor from landing place to waypoint");
+   setup_ledge(160);  // pit after landing
+   boxes[BOX_LOWER].maxs[0] = 260;
+   add_box(400, -300, -64, 900, 300, 0);
+   waypoints[1].origin.x = 500;
+   ASSERT_FALSE(has_drop());
+   setup_ledge(160);
+   waypoints[1].origin.x = 500;
+   ASSERT_TRUE(has_drop());
+   setup_ledge(160);  // waypoint on higher floor
+   add_box(300, -300, 0, 900, 300, 60);
+   waypoints[1].origin = Vector(500, 0, 96);
+   ASSERT_FALSE(has_drop());
+   setup_ledge(160);  // waypoint nearer than the slowest fall
+   waypoints[0].origin.x = -60;
+   waypoints[1].origin.x = 17;
+   ASSERT_TRUE(has_drop());
+   setup_ledge(160);  // wall right after the waypoint
+   add_box(100, -300, 0, 110, 300, 40);
+   waypoints[1].origin.x = 60;
+   ASSERT_FALSE(has_drop());
+   PASS();
+
+   TEST("JumpFindDrop: bot has to get through also beside the line");
+   setup_ledge(160);  // narrow doorway before the waypoint
+   waypoints[1].origin.x = 400;
+   add_box(300, 17, 0, 310, 300, 200);
+   add_box(300, -300, 0, 310, -17, 200);
+   ASSERT_FALSE(has_drop());
+   setup_ledge(160);
+   waypoints[1].origin.x = 400;
+   add_box(300, 40, 0, 310, 300, 200);
+   add_box(300, -300, 0, 310, -40, 200);
+   ASSERT_TRUE(has_drop());
+   PASS();
+
+   TEST("JumpFindDrop: no drop to water, trigger_hurt or lift");
+   setup_ledge(160);
+   mock_point_contents_fn = water_on_right;
+   waypoints[1].origin.x = 100;
+   ASSERT_FALSE(has_drop());
+   setup_ledge(160);
+   add_brush_entity("trigger_hurt", Vector(200, -300, 0), Vector(230, 300, 20));
+   ASSERT_FALSE(has_drop());
+   setup_ledge(160);
+   boxes[BOX_LOWER].mins[0] = 100;
+   add_brush_entity("func_plat", Vector(0, -300, -64), Vector(100, 300, 0));
+   ASSERT_FALSE(has_drop());
+   PASS();
+
+   TEST("JumpFindDrop: no drop through a ladder");
+   setup_ledge(160);
+   mock_alloc_ladder(Vector(0, -16, 0), Vector(4, 16, 160));
+   ASSERT_FALSE(has_drop());
+   setup_ledge(160);
+   mock_alloc_ladder(Vector(0, 64, 0), Vector(4, 96, 160));
+   ASSERT_TRUE(has_drop());
+   PASS();
+
+   TEST("JumpFindDrop: low ceiling over the edge");
+   setup_ledge(160);
+   add_box(-700, -300, 160 + 72 + 20, 900, 300, 300);
+   ASSERT_TRUE(has_drop());
+   PASS();
+
+   return 0;
+}
+
+static int console_lines = 0;
+static void count_console_lines(const char *) { console_lines++; }
+
+static int test_links_ladders(void)
+{
+   TEST("JumpLinksThink: no jump through a ladder");
+   setup_platforms(300, 0);
+   mock_alloc_ladder(Vector(140, -50, 0), Vector(150, 50, 200));
+   find_links();
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, 0);
+
+   setup_platforms(300, 0);
+   mock_alloc_ladder(Vector(140, 64, 0), Vector(150, 100, 200));
+   find_links();
+   ASSERT_TRUE(has_link(0, 1));
+   PASS();
+
+   TEST("JumpFindHazards: too many hazards are reported");
+   setup_platforms(300, 0);
+   for (int i = 0; i < MAX_JUMP_HAZARDS - 2; i++)
+      mock_alloc_ladder(Vector(140, 64, 0), Vector(150, 100, 200));
+   g_engfuncs.pfnServerPrint = count_console_lines;
+   console_lines = 0;
+   JumpFindHazards();
+   ASSERT_INT(num_jump_hazards, MAX_JUMP_HAZARDS - 2);
+   ASSERT_INT(console_lines, 0);
+
+   // the first one is found again and again
+   g_engfuncs.pfnFindEntityByString = [](edict_t *, const char *, const char *name) {
+      return strcmp(name, "func_ladder") == 0 ? &mock_edicts[2] : (edict_t *)NULL;
+   };
+   JumpFindHazards();
+   ASSERT_INT(num_jump_hazards, MAX_JUMP_HAZARDS);
+   ASSERT_INT(console_lines, 1);
+
+   PASS();
+   return 0;
+}
+
+static int test_links_moving_floor(void)
+{
+   TEST("JumpLinksThink: no jump from or to a floor that can move");
+   static const struct { const char *name; qboolean is_floor; } floors[] = {
+      { "func_wall", TRUE }, { "func_plat", FALSE }, { "func_door", FALSE }, { "func_breakable", FALSE } };
+
+   for (unsigned int i = 0; i < ARRAYSIZE(floors); i++)
+   {
+      setup_platforms(300, 0);
+      box_edicts[1] = mock_alloc_edict();
+      mock_set_classname(box_edicts[1], floors[i].name);
+      find_links();
+      ASSERT_INT(has_link(0, 1), floors[i].is_floor);
+      ASSERT_INT(has_link(1, 0), floors[i].is_floor);
+   }
+
+   // bot can walk over it, so there is no gap to jump over
+   setup_platforms(300, 0);
+   box_edicts[num_boxes] = mock_alloc_edict();
+   mock_set_classname(box_edicts[num_boxes], "func_breakable");
+   add_box(0, -300, -64, 300, 300, 0);
+   find_links();
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, 0);
+
+   PASS();
+   return 0;
+}
+
 static int test_links_wait_for_matrix(void)
 {
    TEST("JumpLinksThink: waits for route matrix, runs once");
@@ -439,12 +832,12 @@ static int test_links_wait_for_matrix(void)
    ASSERT_TRUE(JumpLinksThink(UTIL_GetSecs() + 60));
    ASSERT_INT(jump_search_state, SEARCH_DONE);
 
-   int count = num_jump_links;
+   int count = jump_tables[JUMP_LINK_LONGJUMP].count;
    JumpLinksThink(0);
-   ASSERT_INT(num_jump_links, count);
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, count);
 
    JumpLinksReset();
-   ASSERT_INT(num_jump_links, 0);
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, 0);
 
    num_waypoints = 0;
    ASSERT_TRUE(JumpLinksThink(0));
@@ -461,13 +854,13 @@ static int test_links_slow_steps(void)
 
    ASSERT_FALSE(JumpSearchNext());  // to itself
    ASSERT_TRUE(JumpSearchNext());   // over the gap
-   ASSERT_INT(num_jump_links, 1);
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, 1);
 
    // place without floor is also a slow one
    setup_platforms(300, 0);
    waypoints[1].origin.z += 75;
    ASSERT_TRUE(JumpFindLinkBetween(0, 1));
-   ASSERT_INT(num_jump_links, 0);
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, 0);
 
    PASS();
    return 0;
@@ -478,7 +871,7 @@ static int test_links_gravity_change(void)
    TEST("JumpLinksThink: searches again when gravity changes");
    setup_platforms(500, 0);
    find_links();
-   ASSERT_INT(num_jump_links, 0);
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, 0);
 
    mock_cvar_sv_gravity_val = 400;
    find_links();
@@ -494,6 +887,7 @@ static int test_links_keep_best(void)
    setup_platforms(300, 0);
 
    jump_link_t link;
+   link.type = JUMP_LINK_LONGJUMP;
    link.v_launch = link.v_land = Vector(0, 0, 0);
    link.src = 0;
    link.f_charge = 0;
@@ -503,17 +897,24 @@ static int test_links_keep_best(void)
       link.dst = i;
       waypoints[i].origin = waypoints[1].origin;
       dist[0][i] = 1000 + 100 * i;
-      JumpAddLink(link, JumpLinkSaving(link), 0, MAX_JUMP_LINKS);
+      JumpAddLink(link);
    }
 
-   ASSERT_INT(num_jump_links, MAX_JUMPS_PER_WAYPOINT);
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, MAX_JUMPS_PER_WAYPOINT);
    ASSERT_FALSE(has_link(0, 1));
    ASSERT_FALSE(has_link(0, 2));
    ASSERT_TRUE(has_link(0, MAX_JUMPS_PER_WAYPOINT + 2));
 
    link.dst = 1;
-   JumpAddLink(link, JumpLinkSaving(link), 0, MAX_JUMP_LINKS);
+   JumpAddLink(link);
    ASSERT_FALSE(has_link(0, 1));
+   PASS();
+
+   TEST("JumpAddLink: limits are for each type");
+   link.type = JUMP_LINK_GAUSS;
+   JumpAddLink(link);
+   ASSERT_TRUE(has_link(0, 1, JUMP_LINK_GAUSS));
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, MAX_JUMPS_PER_WAYPOINT);
 
    PASS();
    return 0;
@@ -547,7 +948,9 @@ static int test_route_mine_at_launch(void)
    v_mine_place = waypoints[0].origin;
    ASSERT_INT(BotJumpSelectRoute(bot, 3), 3);
    ASSERT_INT(bot.jump_state, JUMP_NONE);
-   v_mine_place = waypoints[2].origin;
+   v_mine_place = waypoints[1].origin;
+   ASSERT_INT(BotJumpSelectRoute(bot, 3), 3);
+   v_mine_place = Vector(0, 2000, 0);
    ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
 
    PASS();
@@ -617,6 +1020,449 @@ static int test_jump_stuck_in_air(void)
    }
 
    PASS();
+   return 0;
+}
+
+// ============================================================
+// Walking off a ledge
+// ============================================================
+
+static int trace_lines = 0;
+static char last_trace[256];
+
+static void catch_trace(ALERT_TYPE, char *fmt, ...)
+{
+   va_list args;
+
+   va_start(args, fmt);
+   vsnprintf(last_trace, sizeof(last_trace), fmt, args);
+   va_end(args);
+   trace_lines++;
+}
+
+static bot_t &start_drop(float height)
+{
+   bot_t &bot = setup_ledge(height);
+
+   find_links();
+   bot.curr_waypoint_index = BotJumpSelectRoute(bot, 3);
+
+   return bot;
+}
+
+// Run until bot is in given state.
+static qboolean run_drop_to(bot_t &bot, int state)
+{
+   for (int i = 0; i < 200 && bot.jump_state != state; i++)
+      run_jump(bot, 0.02f);
+
+   return bot.jump_state == state;
+}
+
+static int test_drop_route(void)
+{
+   TEST("BotJumpSelectRoute: drop needs no module or weapon");
+   bot_t &bot = start_drop(160);
+   ASSERT_INT(bot.curr_waypoint_index, 1);
+   ASSERT_INT(bot.jump_state, JUMP_RUN_UP);
+   ASSERT_INT(bot.jump_link.type, JUMP_LINK_DROP);
+   PASS();
+
+   TEST("BotJumpSelectRoute: drop can be switched off");
+   setup_ledge(160);
+   find_links();
+   skill_settings[0].route_drop_frequency = 0;
+   ASSERT_INT(BotJumpSelectRoute(bot, 3), 3);
+   ASSERT_INT(bot.jump_state, JUMP_NONE);
+   PASS();
+
+   TEST("BotJumpSelectRoute: no drop at tripmine");
+   setup_ledge(160);
+   find_links();
+   mine_near = TRUE;
+   v_mine_place = waypoints[0].origin;
+   ASSERT_INT(BotJumpSelectRoute(bot, 3), 3);
+   v_mine_place = jump_tables[JUMP_LINK_DROP].links[0].v_land + Vector(190, 0, 0);
+   ASSERT_INT(BotJumpSelectRoute(bot, 3), 3);
+   PASS();
+
+   return 0;
+}
+
+static int test_drop_lands(void)
+{
+   TEST("BotFollowJumpLink: walks off the ledge");
+   static const struct { float x, y, height; } starts[] = {
+      { -150, 0, 160 }, { -200, 60, 160 }, { -120, -70, 160 }, { -60, 0, 160 }, { -70, 30, 160 }, { -150, 0, 40 }, { -150, 0, 194 } };
+
+   for (unsigned int i = 0; i < ARRAYSIZE(starts); i++)
+   {
+      bot_t &bot = setup_ledge(starts[i].height);
+      find_links();
+      bot.pEdict->v.origin.x = starts[i].x;
+      bot.pEdict->v.origin.y = starts[i].y;
+      ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+      ASSERT_TRUE(run_jump(bot, 6));
+      ASSERT_FLOAT_NEAR(bot.pEdict->v.origin.z, 36, 1);
+      ASSERT_INT(bot.curr_waypoint_index, 1);
+      ASSERT_INT(bot.stats.drops, 1);
+      ASSERT_INT(bot.stats.drops_failed + bot.stats.jumps + bot.stats.jumps_failed, 0);
+   }
+   PASS();
+
+   TEST("BotFollowJumpLink: does not stop when already on the line");
+   {
+      bot_t &bot = start_drop(160);
+      BotFollowJumpLink(bot, FALSE);
+      ASSERT_INT(bot.jump_state, JUMP_RUN);
+      ASSERT_FLOAT_NEAR(bot.v_jump_move.x, 320, 0.1f);
+   }
+   PASS();
+
+   TEST("BotFollowJumpLink: slow drop lands short and is good");
+   {
+      bot_t &bot = start_drop(160);
+      ASSERT_TRUE(run_drop_to(bot, JUMP_FLYING));
+      bot.pEdict->v.velocity.x = 10;
+      ASSERT_TRUE(run_jump(bot, 3));
+      ASSERT_TRUE(bot.pEdict->v.origin.x < 60);
+      ASSERT_INT(bot.stats.drops, 1);
+   }
+   PASS();
+
+   TEST("BotFollowJumpLink: slows down in the air above the waypoint");
+   {
+      bot_t &bot = start_drop(160);
+      ASSERT_TRUE(run_drop_to(bot, JUMP_FLYING));
+      ASSERT_TRUE(BotFollowJumpLink(bot, FALSE));
+      ASSERT_FLOAT_NEAR(bot.v_jump_move.x, 320, 1);
+      bot.pEdict->v.origin.x = waypoints[1].origin.x + 10;
+      ASSERT_TRUE(BotFollowJumpLink(bot, FALSE));
+      ASSERT_FLOAT_NEAR(bot.v_jump_move.x, -50, 1);
+   }
+   PASS();
+
+   TEST("BotFollowJumpLink: does not run when moving sideways");
+   {
+      bot_t &bot = start_drop(160);
+      bot.pEdict->v.velocity = Vector(0, 39, 0);
+      ASSERT_TRUE(BotFollowJumpLink(bot, FALSE));
+      ASSERT_INT(bot.jump_state, JUMP_RUN);
+      ASSERT_TRUE(bot.v_jump_move.y < -30);
+
+      start_drop(160);
+      bot.pEdict->v.origin.y = 8;
+      bot.pEdict->v.velocity = Vector(0, 39, 0);
+      ASSERT_TRUE(BotFollowJumpLink(bot, FALSE));
+      ASSERT_INT(bot.jump_state, JUMP_RUN_UP);
+   }
+   PASS();
+
+   TEST("BotFollowJumpLink: no ducking in the air");
+   {
+      bot_t &bot = start_drop(160);
+      ASSERT_TRUE(run_drop_to(bot, JUMP_FLYING));
+      bot.f_duck_time = bot.f_random_jump_duck_time = gpGlobals->time + 1;
+      ASSERT_TRUE(BotFollowJumpLink(bot, FALSE));
+      ASSERT_FLOAT(bot.f_duck_time, 0);
+      ASSERT_FLOAT(bot.f_random_jump_duck_time, 0);
+   }
+   PASS();
+
+   TEST("BotFollowJumpLink: hurt is traced after landing");
+   {
+      const int old_level = bot_trace_level;
+      bot_t &bot = start_drop(160);
+      bot_trace_level = BOT_TRACE_LOG;
+      g_engfuncs.pfnAlertMessage = catch_trace;
+      bot.pEdict->v.health = 100;
+      ASSERT_TRUE(run_drop_to(bot, JUMP_FLYING));
+      bot.pEdict->v.health = 90;
+      ASSERT_TRUE(run_jump(bot, 3));
+      ASSERT_PTR_NOT_NULL(strstr(last_trace, "drop: landed 0 -> 1 hurt=10"));
+      bot_trace_level = old_level;
+   }
+   PASS();
+
+   return 0;
+}
+
+static int test_drop_interrupted(void)
+{
+   TEST("BotFollowJumpLink: enemy stops drop only far from the edge");
+   {
+      bot_t &bot = start_drop(160);
+      BotFollowJumpLink(bot, FALSE);
+      ASSERT_INT(bot.jump_state, JUMP_RUN);
+      ASSERT_FALSE(BotFollowJumpLink(bot, TRUE));
+      ASSERT_INT(bot.stats.drops_failed, 0);
+      ASSERT_INT(bot.curr_waypoint_index, -1);
+
+      start_drop(160);
+      ASSERT_FALSE(BotFollowJumpLink(bot, TRUE));
+
+      start_drop(160);
+      ASSERT_TRUE(run_drop_to(bot, JUMP_RUN));
+      bot.pEdict->v.origin.x = bot.jump_link.v_launch.x - 20;
+      bot.pEdict->v.ideal_yaw = 123;
+      ASSERT_TRUE(BotFollowJumpLink(bot, TRUE));
+      ASSERT_INT(bot.jump_state, JUMP_RUN);
+      ASSERT_FLOAT(bot.pEdict->v.ideal_yaw, 123);
+      ASSERT_TRUE(bot.v_jump_move.x > 300);
+   }
+   PASS();
+
+   TEST("BotFollowJumpLink: grenade, water, ladder and mine stop the run");
+   for (int i = 0; i < 4; i++)
+   {
+      bot_t &bot = start_drop(160);
+      ASSERT_TRUE(run_drop_to(bot, JUMP_RUN));
+      bot.f_grenade_found_time = (i == 0) ? gpGlobals->time : 0;
+      bot.b_in_water = i == 1;
+      bot.b_on_ladder = i == 2;
+      mine_near = i == 3;
+      v_mine_place = bot.pEdict->v.origin;
+      ASSERT_FALSE(BotFollowJumpLink(bot, FALSE));
+      ASSERT_INT(bot.stats.drops_failed, i == 1 || i == 2);
+      ASSERT_INT(find_link(0, 1, JUMP_LINK_DROP)->fails, i == 1 || i == 2);
+      ASSERT_TRUE(bot.f_jump_retry_time > gpGlobals->time);
+   }
+   PASS();
+
+   TEST("BotFollowJumpLink: water and ladder are failures of long jump link");
+   for (int i = 0; i < 3; i++)
+   {
+      bot_t &bot = setup_platforms(300, 0);
+      find_links();
+      ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+      bot.f_grenade_found_time = (i == 0) ? gpGlobals->time : 0;
+      bot.b_in_water = i == 1;
+      bot.b_on_ladder = i == 2;
+      ASSERT_FALSE(BotFollowJumpLink(bot, FALSE));
+      ASSERT_INT(bot.jump_state, JUMP_NONE);
+      ASSERT_INT(find_link(0, 1)->fails, i != 0);
+      ASSERT_INT(bot.stats.jumps_failed, 1);
+   }
+   PASS();
+
+   TEST("BotFollowJumpLink: does not wait at a mine for ever");
+   {
+      bot_t &bot = start_drop(160);
+      const float start = gpGlobals->time;
+
+      mine_near = TRUE;
+      while (gpGlobals->time < start + 20.0f)
+      {
+         // only the bot is near, not the run
+         bot.pEdict->v.origin = v_mine_place = Vector(-500, 0, 196);
+         if (!BotFollowJumpLink(bot, FALSE))
+            break;
+         gpGlobals->time += bot.f_frame_time;
+      }
+      ASSERT_FLOAT_NEAR(gpGlobals->time, start + 4.0f + JUMP_MAX_DUCK_TIME, 0.2f);
+   }
+   PASS();
+
+   TEST("BotFollowJumpLink: gives up when edge is not reached");
+   {
+      bot_t &bot = start_drop(160);
+      ASSERT_TRUE(run_drop_to(bot, JUMP_RUN));
+      add_box(-100, -300, 160, -90, 300, 260);  // like other player that stands there
+      ASSERT_FALSE(run_jump(bot, 6));
+      ASSERT_INT(bot.stats.drops_failed, 1);
+      ASSERT_FLOAT_NEAR(bot.pEdict->v.origin.z, 196, 1);
+   }
+   PASS();
+
+   TEST("BotFollowJumpLink: gives up beside the line or without edge");
+   for (int i = 0; i < 2; i++)
+   {
+      bot_t &bot = start_drop(160);
+      ASSERT_TRUE(run_drop_to(bot, JUMP_RUN));
+      bot.pEdict->v.origin = bot.jump_link.v_launch + (i ? Vector(DROP_MAX_EDGE_DISTANCE + 1, 0, 0) : Vector(0, JUMP_MIN_MARGIN + 1, 0));
+      ASSERT_FALSE(BotFollowJumpLink(bot, FALSE));
+      ASSERT_INT(bot.stats.drops_failed, 1);
+   }
+   PASS();
+
+   TEST("BotFollowJumpLink: falls off before launch place");
+   {
+      bot_t &bot = start_drop(160);
+      ASSERT_TRUE(run_drop_to(bot, JUMP_RUN));
+      bot.pEdict->v.origin = bot.jump_link.v_launch + Vector(-10, 0, -21);
+      bot.b_on_ground = FALSE;
+      ASSERT_TRUE(BotFollowJumpLink(bot, FALSE));
+      ASSERT_INT(bot.jump_state, JUMP_FLYING);
+
+      // steps before the edge are not the drop
+      start_drop(160);
+      ASSERT_TRUE(run_drop_to(bot, JUMP_RUN));
+      bot.pEdict->v.origin = bot.jump_link.v_launch + Vector(-10, 0, -16);
+      bot.b_on_ground = FALSE;
+      ASSERT_TRUE(BotFollowJumpLink(bot, FALSE));
+      ASSERT_INT(bot.jump_state, JUMP_RUN);
+
+      // fell somewhere else
+      start_drop(160);
+      bot.pEdict->v.origin = Vector(-300, 0, 36);
+      ASSERT_FALSE(BotFollowJumpLink(bot, FALSE));
+      ASSERT_INT(bot.stats.drops_failed, 1);
+   }
+   PASS();
+
+   return 0;
+}
+
+// Bot starts and does not get to the edge.
+static qboolean fail_drop(bot_t &bot)
+{
+   bot.curr_waypoint_index = 0;
+   bot.f_jump_retry_time = 0;
+   bot.pEdict->v.origin = waypoints[0].origin;
+   if (BotJumpSelectRoute(bot, 3) != 1)
+      return FALSE;
+
+   gpGlobals->time += 5;
+   BotFollowJumpLink(bot, FALSE);
+
+   return bot.jump_state == JUMP_NONE;
+}
+
+static int test_failing_link(void)
+{
+   TEST("BotJumpSelectRoute: link is avoided after failures in a row");
+   bot_t &bot = setup_ledge(160);
+   waypoints[2].origin.x = 800;  // too far for other link
+   find_links();
+   for (int i = 0; i < JUMP_MAX_FAILS; i++)
+      ASSERT_TRUE(fail_drop(bot));
+   ASSERT_FALSE(fail_drop(bot));
+   ASSERT_INT(bot.jump_state, JUMP_NONE);
+   gpGlobals->time += JUMP_AVOID_TIME;
+   for (int i = 0; i < JUMP_MAX_FAILS; i++)
+      ASSERT_TRUE(fail_drop(bot));
+   ASSERT_FALSE(fail_drop(bot));
+   gpGlobals->time += JUMP_AVOID_TIME;
+   ASSERT_FALSE(fail_drop(bot));
+   gpGlobals->time += JUMP_AVOID_TIME;
+   ASSERT_TRUE(fail_drop(bot));
+
+   JumpLinksReset();
+   find_links();
+   ASSERT_TRUE(fail_drop(bot));
+   PASS();
+
+   TEST("BotJumpSelectRoute: landing clears failures");
+   setup_ledge(160);
+   find_links();
+   for (int i = 0; i < 2; i++)
+   {
+      ASSERT_TRUE(fail_drop(bot));
+      ASSERT_TRUE(fail_drop(bot));
+      bot.curr_waypoint_index = 0;
+      bot.f_jump_retry_time = 0;
+      bot.pEdict->v.origin = waypoints[0].origin;
+      ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+      ASSERT_TRUE(run_jump(bot, 6));
+   }
+   PASS();
+
+   TEST("BotCountJumpResult: time of avoiding has limit and is cleared");
+   for (int i = 0; i < 20 * JUMP_MAX_FAILS; i++)
+      BotCountJumpResult(bot, FALSE);
+   ASSERT_FLOAT(find_link(0, 1, JUMP_LINK_DROP)->f_avoid_time, JUMP_MAX_AVOID_TIME);
+   ASSERT_FLOAT(find_link(0, 1, JUMP_LINK_DROP)->f_avoid_until, gpGlobals->time + JUMP_MAX_AVOID_TIME);
+   BotCountJumpResult(bot, TRUE);
+   ASSERT_FLOAT(find_link(0, 1, JUMP_LINK_DROP)->f_avoid_time, JUMP_AVOID_TIME);
+   PASS();
+
+   TEST("BotJumpSelectRoute: enemy is not a failure of the link");
+   setup_ledge(160);
+   find_links();
+   for (int i = 0; i < 2 * JUMP_MAX_FAILS; i++)
+   {
+      bot.curr_waypoint_index = 0;
+      bot.f_jump_retry_time = 0;
+      ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+      ASSERT_FALSE(BotFollowJumpLink(bot, TRUE));
+   }
+   PASS();
+
+   TEST("BotDieInJump: only deaths without killer are failures of the link");
+   for (int i = 0; i < 2; i++)
+   {
+      setup_ledge(160);
+      waypoints[2].origin.x = 800;  // too far for other link
+      find_links();
+      bot.killer_edict = i ? mock_alloc_edict() : NULL;
+      for (int k = 0; k < JUMP_MAX_FAILS; k++)
+      {
+         bot.curr_waypoint_index = 0;
+         ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+         BotDieInJump(bot);
+         ASSERT_INT(bot.jump_state, JUMP_NONE);
+      }
+      BotDieInJump(bot);
+      ASSERT_INT(bot.stats.drops_failed, i ? 0 : JUMP_MAX_FAILS);
+      bot.curr_waypoint_index = 0;
+      ASSERT_INT(BotJumpSelectRoute(bot, 3) == 1, i);
+   }
+   PASS();
+
+   TEST("BotFollowJumpLink: stuck in the air is a failure of the link");
+   setup_ledge(160);
+   waypoints[2].origin.x = 800;
+   find_links();
+   for (int k = 0; k < JUMP_MAX_FAILS; k++)
+   {
+      bot.curr_waypoint_index = 0;
+      bot.f_jump_retry_time = 0;
+      ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+      bot.jump_state = JUMP_FLYING;
+      bot.b_on_ground = FALSE;
+      gpGlobals->time += JUMP_MAX_FLIGHT_TIME + 2;
+      BotFollowJumpLink(bot, FALSE);
+      ASSERT_INT(bot.jump_state, JUMP_NONE);
+   }
+   bot.curr_waypoint_index = 0;
+   bot.f_jump_retry_time = 0;
+   ASSERT_TRUE(BotJumpSelectRoute(bot, 3) != 1);
+   PASS();
+
+   TEST("BotFollowJumpLink: result of a link that is not there anymore");
+   setup_ledge(160);
+   find_links();
+   ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+   JumpLinksReset();
+   ASSERT_TRUE(run_jump(bot, 6));
+   PASS();
+
+   return 0;
+}
+
+static int num_beams = 0;
+
+static void count_beams(int, int, const float *, edict_t *)
+{
+   num_beams++;
+}
+
+static int test_links_shown(void)
+{
+   TEST("JumpLinksShow: draws links of the waypoint");
+   setup_ledge(160);
+   waypoints[2].origin.x = 800;  // too far for other link
+   find_links();
+   g_engfuncs.pfnMessageBegin = count_beams;
+   num_beams = 0;
+   JumpLinksShow(NULL, 0);
+   ASSERT_INT(num_beams, 1);
+   JumpLinksShow(NULL, 1);  // gauss jump back up
+   ASSERT_INT(num_beams, 2);
+   JumpLinksShow(NULL, 2);
+   ASSERT_INT(num_beams, 2);
+   PASS();
+
    return 0;
 }
 
@@ -1081,30 +1927,30 @@ static int test_gauss_links(void)
 
    setup_high_platform(300);
    find_links();
-   ASSERT_TRUE(has_link(0, 1));
-   ASSERT_FALSE(has_link(1, 0));
-   float low_charge = jump_links[0].f_charge;
+   ASSERT_TRUE(has_link(0, 1, JUMP_LINK_GAUSS));
+   ASSERT_FALSE(has_link(1, 0, JUMP_LINK_GAUSS));
+   float low_charge = find_link(0, 1, JUMP_LINK_GAUSS)->f_charge;
    ASSERT_TRUE(low_charge >= 0.5f && low_charge < 1.5f);
 
    setup_high_platform(400);
    find_links();
-   ASSERT_TRUE(has_link(0, 1));
-   ASSERT_TRUE(jump_links[0].f_charge > low_charge);
+   ASSERT_TRUE(has_link(0, 1, JUMP_LINK_GAUSS));
+   ASSERT_TRUE(find_link(0, 1, JUMP_LINK_GAUSS)->f_charge > low_charge);
 
    setup_high_platform(300);  // low ceiling
    add_box(-600, -300, 200, 90, 300, 210);
    find_links();
-   ASSERT_FALSE(has_link(0, 1));
+   ASSERT_FALSE(has_link(0, 1, JUMP_LINK_GAUSS));
 
    setup_high_platform(300);  // no floor around the landing place
    boxes[1].mins[1] = -4;
    boxes[1].maxs[1] = 4;
    find_links();
-   ASSERT_FALSE(has_link(0, 1));
+   ASSERT_FALSE(has_link(0, 1, JUMP_LINK_GAUSS));
 
    setup_high_platform(800);  // too high
    find_links();
-   ASSERT_INT(num_jump_links, 0);
+   ASSERT_INT(jump_tables[JUMP_LINK_GAUSS].count, 0);
 
    PASS();
    return 0;
@@ -1453,24 +2299,24 @@ static int test_find_landing(void)
    bot_t &bot = setup_combat(1200, 100);
    Vector v_start(0, 0, 37), v_land;
 
-   ASSERT_TRUE(JumpFindLanding(v_start, Vector(500, 0, 268), bot.pEdict, v_land));
+   ASSERT_TRUE(JumpFindLanding(v_start, Vector(500, 0, 268), dont_ignore_monsters, bot.pEdict, v_land));
    ASSERT_FLOAT_NEAR(v_land.x, 335, 5);
 
    // slides down along the wall
    add_box(200, -300, 0, 220, 300, 300);
-   ASSERT_TRUE(JumpFindLanding(v_start, Vector(500, 0, 268), bot.pEdict, v_land));
+   ASSERT_TRUE(JumpFindLanding(v_start, Vector(500, 0, 268), dont_ignore_monsters, bot.pEdict, v_land));
    ASSERT_FLOAT_NEAR(v_land.x, 184, 1);
    ASSERT_FLOAT_NEAR(v_land.z, 36, 1);
 
    // start inside a wall
-   ASSERT_FALSE(JumpFindLanding(Vector(210, 0, 37), Vector(500, 0, 268), bot.pEdict, v_land));
+   ASSERT_FALSE(JumpFindLanding(Vector(210, 0, 37), Vector(500, 0, 268), dont_ignore_monsters, bot.pEdict, v_land));
 
    // too high fall
-   ASSERT_FALSE(JumpFindLanding(v_start, Vector(0, 0, 700), bot.pEdict, v_land));
+   ASSERT_FALSE(JumpFindLanding(v_start, Vector(0, 0, 700), dont_ignore_monsters, bot.pEdict, v_land));
 
    mock_point_contents_fn = water_on_right;
    boxes[1].mins[0] = 1000;
-   ASSERT_FALSE(JumpFindLanding(v_start, Vector(500, 0, 268), bot.pEdict, v_land));
+   ASSERT_FALSE(JumpFindLanding(v_start, Vector(500, 0, 268), dont_ignore_monsters, bot.pEdict, v_land));
 
    PASS();
    return 0;
@@ -1554,7 +2400,7 @@ static int test_longjump_clear_side(void)
       ASSERT_TRUE(BotCombatJump(bot));
 
       Vector v_land;
-      ASSERT_TRUE(JumpFindLanding(bot.pEdict->v.origin + Vector(0, 0, 1), bot.v_combat_jump_dir * LONGJUMP_SPEED + Vector(0, 0, LONGJUMP_UP_SPEED), bot.pEdict, v_land));
+      ASSERT_TRUE(JumpFindLanding(bot.pEdict->v.origin + Vector(0, 0, 1), bot.v_combat_jump_dir * LONGJUMP_SPEED + Vector(0, 0, LONGJUMP_UP_SPEED), dont_ignore_monsters, bot.pEdict, v_land));
       ASSERT_FALSE(JumpIsNear(&mine->v.origin, 1, v_land, 200.0f));
    }
 
@@ -1773,6 +2619,12 @@ int main(void)
    fail |= test_links_rejected();
    fail |= test_links_waypoint_types();
    fail |= test_links_hazards();
+   fail |= test_links_ladders();
+   fail |= test_drop_links();
+   fail |= test_drop_height();
+   fail |= test_drop_way_to_edge();
+   fail |= test_drop_landing();
+   fail |= test_links_moving_floor();
    fail |= test_links_wait_for_matrix();
    fail |= test_links_slow_steps();
    fail |= test_links_gravity_change();
@@ -1781,6 +2633,11 @@ int main(void)
    fail |= test_route_uses_link();
    fail |= test_route_goes_to_link();
    fail |= test_wants_route_longjump();
+   fail |= test_drop_route();
+   fail |= test_drop_lands();
+   fail |= test_drop_interrupted();
+   fail |= test_failing_link();
+   fail |= test_links_shown();
    fail |= test_launch_place_is_forgotten();
    fail |= test_route_mine_at_launch();
    fail |= test_jump_waypoint_changed();

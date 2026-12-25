@@ -9,7 +9,7 @@
 #ifndef BOT_STATS_H
 #define BOT_STATS_H
 
-#define BOT_STATS_LINE_LEN 320
+#define BOT_STATS_LINE_LEN 384
 
 void BotStatsThink(bot_t &pBot);
 void BotStatsFormat(const bot_t &pBot, char *buf, size_t bufsize);

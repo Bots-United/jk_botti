@@ -24,6 +24,9 @@
 
 static int jump_links_reset_count = 0, camp_spots_reset_count = 0;
 void JumpLinksReset(void) { jump_links_reset_count++; }
+
+static int jump_links_shown = -1;
+void JumpLinksShow(edict_t *, int waypoint) { jump_links_shown = waypoint; }
 void CampSpotsReset(void) { camp_spots_reset_count++; }
 
 // ============================================================
@@ -3576,6 +3579,7 @@ static int test_WaypointThink(void)
       // f_path_time should be updated
       ASSERT_TRUE(f_path_time > 0.0f);
       ASSERT_TRUE(f_path_time == gpGlobals->time + 1.0f);
+      ASSERT_INT(jump_links_shown, 0);
    }
    PASS();
 

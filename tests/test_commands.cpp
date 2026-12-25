@@ -1464,6 +1464,12 @@ static int test_srv_bot_skill_setup_set(void)
    jk_botti_ServerCommand();
    ASSERT_INT(skill_settings[0].pause_frequency, 42);
    PASS();
+
+   TEST("ProcessCommand: bot_skill_setup route_drop_frequency");
+   setup_mock_argv("jk_botti", "bot_skill_setup", "5", "route_drop_frequency", "30", "", "");
+   jk_botti_ServerCommand();
+   ASSERT_INT(skill_settings[4].route_drop_frequency, 30);
+   PASS();
    return 0;
 }
 

@@ -13,6 +13,7 @@ tests/test_*
 tests/bench_*
 !tests/bench_*.cpp
 !tests/bench_*.h
+tools/jump_links
 tmp/
 __pycache__/
 *.gcda

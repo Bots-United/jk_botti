@@ -15,6 +15,9 @@
 ##   make VARIANT=sse3
 ##   make VARIANT=avx2fma
 ##
+## Tool that lists places where bots jump on a map (tools/jump_links.cpp):
+##   make jump_links
+##
 ## Override per-variant flags via SHIM_TARGETFLAGS / X87_TARGETFLAGS /
 ## SSE3_TARGETFLAGS / AVX2FMA_TARGETFLAGS on the command line.
 ##
@@ -75,7 +78,7 @@ ifeq ($(VARIANT),)
 # Top-level: dispatch variant builds via recursive make.
 # ============================================================================
 
-.PHONY: all variants shim x87 sse3 avx2fma test valgrind sanitize coverage clean distclean depend
+.PHONY: all variants shim x87 sse3 avx2fma jump_links test valgrind sanitize coverage clean distclean depend
 
 all: variants
 
@@ -92,6 +95,9 @@ sse3:
 
 avx2fma:
 	+$(MAKE) VARIANT=avx2fma _build
+
+jump_links:
+	+$(MAKE) VARIANT=avx2fma _jump_links
 
 test:
 	+$(MAKE) VARIANT=avx2fma _test
@@ -185,7 +191,7 @@ CFLAGS    = $(BASEFLAGS) $(OPTFLAGS) $(ARCHFLAG) $(INCLUDES)
 CXXFLAGS  = -fno-rtti -fno-exceptions
 CXXFLAGS += $(CFLAGS)
 
-.PHONY: _build _test _valgrind _sanitize _coverage _depend
+.PHONY: _build _jump_links _test _valgrind _sanitize _coverage _depend
 
 # ----------------------------------------------------------------------------
 # Shim variant: single-file forwarder, no zlib.
@@ -254,6 +260,9 @@ $(OUTPUT): $(ZLIB_LIB) $(OBJ)
 
 $(ZLIB_LIB): | $(OBJDIR)/zlib
 	(cd $(OBJDIR)/zlib; AR="$(AR)" ARFLAGS="" RANLIB="$(RANLIB)" CC="$(CC) $(OPTFLAGS) $(ARCHFLAG) $(ZLIB_OSFLAGS)" $(CURDIR)/zlib/configure --static; $(MAKE) libz.a CC="$(CC) $(OPTFLAGS) $(ARCHFLAG) $(ZLIB_OSFLAGS)" AR="$(AR)" ARFLAGS="" RANLIB="$(RANLIB)")
+
+_jump_links: $(ZLIB_LIB)
+	$(MAKE) -C tests CXXFLAGS="$(CXXFLAGS)" ZLIB_LIB="../$(ZLIB_LIB)" ../tools/jump_links
 
 _test: $(ZLIB_LIB)
 	$(MAKE) -C tests CXXFLAGS="$(CXXFLAGS)" ZLIB_LIB="../$(ZLIB_LIB)" run

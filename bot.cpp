@@ -222,6 +222,8 @@ static void BotSpawnInit_SpecialAbilities( bot_t &pBot )
    pBot.b_jump_for_goal = FALSE;
    pBot.jump_launch_waypoint = -1;
    pBot.b_gaussjump_for_goal = FALSE;
+   pBot.b_drop_for_goal = FALSE;
+   pBot.f_jump_health = 0.0;
    pBot.f_gauss_charge_start = 0.0;
    pBot.gauss_charge_ammo = 0;
    pBot.f_gauss_hold_time = 0.0;
@@ -2998,7 +3000,8 @@ static void BotThinkFinalizeMovement(bot_t &pBot)
       f_strafe_speed = pBot.f_strafe_direction * pBot.f_move_speed;
 
    // direction of movement does not depend on view when getting ready to jump
-   if(pBot.jump_state == JUMP_RUN_UP)
+   if(pBot.jump_state == JUMP_RUN_UP || pBot.jump_state == JUMP_RUN ||
+      (pBot.jump_state == JUMP_FLYING && pBot.jump_link.type == JUMP_LINK_DROP))
    {
       Vector v_angle(0, pEdict->v.v_angle.y, 0);
 
@@ -3081,6 +3084,7 @@ void BotThink( bot_t &pBot )
    {
       if (pBot.need_to_initialize)
       {
+         BotDieInJump(pBot);
          BotSpawnInit(pBot);
 
          pBot.need_to_initialize = FALSE;

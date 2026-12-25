@@ -47,6 +47,21 @@ extern int submod_id;
 #define JUMP_MAX_FLIGHT_TIME   5.0f
 #define JUMP_COMBAT_COOLDOWN   2.0f    // after interrupted jump
 
+#define JUMP_MAX_FAILS         3
+#define JUMP_AVOID_TIME        120.0f
+#define JUMP_MAX_AVOID_TIME    1800.0f
+#define JUMP_MAX_DUCK_TIME     5.0f    // more time for run-up near mines
+
+// Limit is lower, as ledges are often just below the height that hurts.
+#define DROP_MAX_FALL_SPEED    560.0f
+#define DROP_MIN_DISTANCE      32.0f
+#define JUMP_MAX_TURN          20.0f   // when starting to run
+#define DROP_EDGE_STEP         4.0f
+#define DROP_MAX_EDGE_STEPS    20
+#define DROP_MAX_RUN           48.0f   // gives full speed
+#define DROP_MAX_EDGE_DISTANCE 112.0f  // from launch place, edge has to be nearer
+#define DROP_MAX_UNEVEN        40.0f   // floor that bot can fall to at different speeds
+
 // Shot at floor from a lower angle is reflected and hurts the bot.
 #define GAUSS_MIN_PITCH        35.0f
 #define GAUSS_MAX_PITCH        88.0f
@@ -73,16 +88,31 @@ typedef struct
    Vector absmin, absmax;
 } jump_hazard_t;
 
-enum { SEARCH_LONGJUMPS, SEARCH_GAUSSJUMPS, SEARCH_DONE };
+// Straight line between two waypoints
+typedef struct
+{
+   Vector v_src, v_dst;  // player on the floor
+   Vector v_dir;         // horizontal, from v_src to v_dst
+   float distance;
+   float run_up;         // how far bot can walk from v_src
+   Vector v_edge;        // last place on the floor
+} jump_line_t;
 
-static jump_link_t jump_links[2 * MAX_JUMP_LINKS];
-static int num_jump_links = 0;
-static int num_gauss_links = 0;
-static int jump_search_state = SEARCH_LONGJUMPS;
+enum { SEARCH_STRAIGHT, SEARCH_GAUSSJUMPS, SEARCH_DONE };
+
+typedef struct
+{
+   jump_link_t links[MAX_JUMP_LINKS];
+   int count;
+   int first_of_src;  // links of the waypoint that is searched now
+} jump_link_table_t;
+
+static jump_link_table_t jump_tables[JUMP_LINK_TYPES];
+static int jump_search_state = SEARCH_STRAIGHT;
 static int jump_link_next_src = -1;  // -1 = search not started
 static int jump_link_next_dst = 0;
-static int jump_links_first_of_src = 0;
-static float jump_links_gravity = 0;  // sv_gravity that links were made for
+static float jump_links_gravity = 0;  // cvars that links were made for
+static float jump_links_maxspeed = 0;
 
 static jump_hazard_t jump_hazards[MAX_JUMP_HAZARDS];
 static int num_jump_hazards = -1;    // -1 = not searched yet
@@ -90,12 +120,12 @@ static int num_jump_hazards = -1;    // -1 = not searched yet
 
 void JumpLinksReset(void)
 {
-   num_jump_links = 0;
-   num_gauss_links = 0;
-   jump_search_state = SEARCH_LONGJUMPS;
+   for (int type = 0; type < JUMP_LINK_TYPES; type++)
+      jump_tables[type].count = jump_tables[type].first_of_src = 0;
+
+   jump_search_state = SEARCH_STRAIGHT;
    jump_link_next_src = -1;
    jump_link_next_dst = 0;
-   jump_links_first_of_src = 0;
    num_jump_hazards = -1;
 }
 
@@ -115,7 +145,9 @@ float JumpFlightTime(float up_speed, float height)
 
 static void JumpFindHazards(void)
 {
-   static const char *names[] = { "trigger_hurt", "trigger_teleport", "trigger_push" };
+   // player who falls through a ladder is caught by it
+   static const char *names[] = { "trigger_hurt", "trigger_teleport", "trigger_push", "func_ladder" };
+   qboolean is_full = FALSE;
 
    num_jump_hazards = 0;
 
@@ -123,17 +155,26 @@ static void JumpFindHazards(void)
    {
       edict_t *pent = NULL;
 
-      while (num_jump_hazards < MAX_JUMP_HAZARDS && (pent = UTIL_FindEntityByClassname(pent, names[i])) != NULL)
+      while ((pent = UTIL_FindEntityByClassname(pent, names[i])) != NULL)
       {
-         // switched off, like the air strike of crossfire
-         if (pent->v.solid == SOLID_NOT)
+         // trigger is switched off, like the air strike of crossfire
+         if (pent->v.solid == SOLID_NOT && strcmp(names[i], "func_ladder") != 0)
             continue;
+
+         if (num_jump_hazards >= MAX_JUMP_HAZARDS)
+         {
+            is_full = TRUE;
+            break;
+         }
 
          jump_hazards[num_jump_hazards].absmin = pent->v.absmin;
          jump_hazards[num_jump_hazards].absmax = pent->v.absmax;
          num_jump_hazards++;
       }
    }
+
+   if (is_full)
+      UTIL_ConsolePrintf("Map has more than %d places to avoid in jumps, the rest are ignored.\n", MAX_JUMP_HAZARDS);
 }
 
 
@@ -181,14 +222,33 @@ qboolean JumpFlightIsClear(const Vector &v_start, const Vector &v_velocity, floa
 }
 
 
+// Floor that moves or breaks can be missing when bot gets there.
+static qboolean JumpFloorStays(const edict_t *pFloor)
+{
+   static const char *names[] = {
+      "func_door", "func_door_rotating", "momentary_door", "func_plat", "func_platrot", "func_train", "func_tracktrain",
+      "func_trackchange", "func_trackautochange", "func_rotating", "func_pendulum", "func_conveyor", "func_wall_toggle",
+      "func_breakable", "func_pushable" };
+
+   if (FNullEnt(pFloor))
+      return TRUE;
+
+   for (unsigned int i = 0; i < ARRAYSIZE(names); i++)
+      if (strcmp(STRING(pFloor->v.classname), names[i]) == 0)
+         return FALSE;
+
+   return TRUE;
+}
+
+
 // Find origin of player standing on dry and safe floor below v_origin.
-static qboolean JumpFindFloor(const Vector &v_origin, float depth, Vector &v_floor)
+static qboolean JumpFindFloor(const Vector &v_origin, float depth, Vector &v_floor, qboolean must_stay = FALSE)
 {
    TraceResult tr;
 
    UTIL_TraceHull(v_origin, v_origin - Vector(0, 0, depth), ignore_monsters, human_hull, NULL, &tr);
 
-   if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z < 0.7f)
+   if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z < 0.7f || (must_stay && !JumpFloorStays(tr.pHit)))
       return FALSE;
 
    v_floor = tr.vecEndPos;
@@ -198,7 +258,7 @@ static qboolean JumpFindFloor(const Vector &v_origin, float depth, Vector &v_flo
 
 
 // Follow the flight until player lands or hits a wall and slides down. Returns FALSE when place is not safe.
-qboolean JumpFindLanding(const Vector &v_start, const Vector &v_velocity, edict_t *pSkip, Vector &v_land)
+qboolean JumpFindLanding(const Vector &v_start, const Vector &v_velocity, IGNORE_MONSTERS igmon, edict_t *pSkip, Vector &v_land, qboolean must_stay)
 {
    float gravity = CVAR_GET_FLOAT("sv_gravity");
    Vector v_from = v_start;
@@ -209,13 +269,13 @@ qboolean JumpFindLanding(const Vector &v_start, const Vector &v_velocity, edict_
       Vector v_to = v_start + v_velocity * t;
       v_to.z -= 0.5f * gravity * t * t;
 
-      UTIL_TraceHull(v_from, v_to, dont_ignore_monsters, human_hull, pSkip, &tr);
+      UTIL_TraceHull(v_from, v_to, igmon, human_hull, pSkip, &tr);
 
       if (tr.fStartSolid || tr.fAllSolid || JumpIsHazard(tr.vecEndPos))
          return FALSE;
 
       if (tr.flFraction < 1.0f)
-         return JumpFindFloor(tr.vecEndPos, JUMP_MAX_SLIDE, v_land);
+         return JumpFindFloor(tr.vecEndPos, JUMP_MAX_SLIDE, v_land, must_stay);
 
       v_from = v_to;
    }
@@ -224,14 +284,17 @@ qboolean JumpFindLanding(const Vector &v_start, const Vector &v_velocity, edict_
 }
 
 
-// How far can player walk straight ahead before the floor ends.
-static float JumpWalkDistance(const Vector &v_floor, const Vector &v_dir, float max_distance)
+// How far can player walk straight ahead before the floor ends. v_last is the last place on the floor, 16 units
+// farther than the returned distance.
+static float JumpWalkDistance(const Vector &v_floor, const Vector &v_dir, float max_distance, Vector &v_last)
 {
    const float step = 16.0f;
    const Vector v_step_up(0, 0, 18);
    Vector v_pos = v_floor;
    float distance = 0;
    TraceResult tr;
+
+   v_last = v_floor;
 
    while (distance + step <= max_distance)
    {
@@ -243,10 +306,44 @@ static float JumpWalkDistance(const Vector &v_floor, const Vector &v_dir, float 
          break;
 
       distance += step;
+      v_last = v_pos;
    }
 
    // at the last position only the rear edge of player is on the floor
    return (distance > step) ? distance - step : 0.0f;
+}
+
+
+static float JumpWalkDistance(const Vector &v_floor, const Vector &v_dir, float max_distance)
+{
+   Vector v_last;
+
+   return JumpWalkDistance(v_floor, v_dir, max_distance, v_last);
+}
+
+
+// Steps of JumpWalkDistance() can go over a hole that is little wider than the player, this is for checking the found way.
+static qboolean JumpCanWalk(const Vector &v_from, const Vector &v_to)
+{
+   const float step = 2.0f;
+   const Vector v_step_up(0, 0, 18);
+   const Vector v_dir = (v_to - v_from).Make2D().Normalize();
+   Vector v_pos = v_from;
+   TraceResult tr;
+
+   for (float left = (v_to - v_from).Make2D().Length(); left > step; left -= step)
+   {
+      Vector v_next = v_pos + v_dir * step + v_step_up;
+
+      UTIL_TraceHull(v_pos + v_step_up, v_next, ignore_monsters, human_hull, NULL, &tr);
+      if (tr.fStartSolid || tr.flFraction < 1.0f)
+         return FALSE;
+
+      if (!JumpFindFloor(v_next, 36.0f + 1.0f, v_pos))
+         return FALSE;
+   }
+
+   return TRUE;
 }
 
 
@@ -257,10 +354,15 @@ static qboolean JumpWaypointIsUsable(int index)
 }
 
 
-// Jump is faster than running, but charging and aiming gauss takes time
+// Jumps are faster than running, but charging and aiming gauss takes time
 static float JumpLinkCost(const jump_link_t &link)
 {
-   return (waypoints[link.dst].origin - waypoints[link.src].origin).Length() * 0.6f + (link.f_charge > 0.0f ? 400.0f : 50.0f);
+   float distance = (waypoints[link.dst].origin - waypoints[link.src].origin).Length();
+
+   if (link.type == JUMP_LINK_DROP)
+      return distance + 50.0f;
+
+   return distance * 0.6f + (link.type == JUMP_LINK_GAUSS ? 400.0f : 50.0f);
 }
 
 
@@ -287,19 +389,27 @@ static float JumpLongjumpSpeed(const Vector &v_start, const Vector &v_land, floa
 }
 
 
-// Find place for take-off and landing on straight line between waypoints.
-static qboolean JumpFindLongjump(const Vector &v_src, const Vector &v_dst, jump_link_t &link)
+static void JumpMeasureLine(const Vector &v_src, const Vector &v_dst, jump_line_t &line)
 {
+   line.v_src = v_src;
+   line.v_dst = v_dst;
+   line.v_dir = (v_dst - v_src).Make2D();
+   line.distance = line.v_dir.Length();
+   line.v_dir = line.v_dir.Normalize();
+   line.run_up = JumpWalkDistance(v_src, line.v_dir, line.distance, line.v_edge);
+}
+
+
+// Find place for take-off and landing on straight line between waypoints.
+static qboolean JumpFindLongjump(const jump_line_t &line, jump_link_t &link)
+{
+   const Vector &v_src = line.v_src, &v_dst = line.v_dst, &v_dir = line.v_dir;
+   const float distance = line.distance, run_up = line.run_up;
+
    float time = JumpFlightTime(LONGJUMP_UP_SPEED, v_dst.z - v_src.z);
    if (time <= 0.0f)
       return FALSE;
 
-   Vector v_dir = v_dst - v_src;
-   v_dir.z = 0;
-   float distance = v_dir.Length();
-   v_dir = v_dir.Normalize();
-
-   float run_up = JumpWalkDistance(v_src, v_dir, distance);
    float run_out = JumpWalkDistance(v_dst, -v_dir, distance - run_up);
    float gap = distance - run_up - run_out;
    float spare = LONGJUMP_SPEED * 0.97f * time - gap;
@@ -310,8 +420,8 @@ static qboolean JumpFindLongjump(const Vector &v_src, const Vector &v_dst, jump_
    float margin_up = MIN(MIN(spare * 0.5f, JUMP_MAX_MARGIN), run_up);
    float margin_out = MIN(MIN(spare - margin_up, JUMP_MAX_MARGIN), run_out);
 
-   if (!JumpFindFloor(v_src + v_dir * (run_up - margin_up) + Vector(0, 0, 40), 80.0f, link.v_launch) ||
-       !JumpFindFloor(v_dst - v_dir * (run_out - margin_out) + Vector(0, 0, 40), 80.0f, link.v_land))
+   if (!JumpFindFloor(v_src + v_dir * (run_up - margin_up) + Vector(0, 0, 40), 80.0f, link.v_launch, TRUE) ||
+       !JumpFindFloor(v_dst - v_dir * (run_out - margin_out) + Vector(0, 0, 40), 80.0f, link.v_land, TRUE))
       return FALSE;
 
    float speed = JumpLongjumpSpeed(link.v_launch, link.v_land, time);
@@ -327,7 +437,145 @@ static qboolean JumpFindLongjump(const Vector &v_src, const Vector &v_dst, jump_
       if (!JumpFlightIsClear(link.v_launch + v_side * side + Vector(0, 0, 1), v_velocity, time, ignore_monsters, NULL))
          return FALSE;
 
-   return TRUE;
+   return JumpCanWalk(v_src, link.v_launch + v_dir * margin_up) &&
+          JumpCanWalk(v_dst, link.v_land - v_dir * margin_out);
+}
+
+
+// Walk on from the last known floor in small steps until there is no floor. highest is updated from the floor on the way.
+static qboolean JumpFindTakeOff(Vector v_pos, const Vector &v_dir, Vector &v_takeoff, float &highest)
+{
+   const Vector v_step_up(0, 0, 18);
+   const float depth = 18.0f + 18.0f + 1.0f;
+   TraceResult tr;
+
+   for (int i = 0; i < DROP_MAX_EDGE_STEPS; i++)
+   {
+      Vector v_next = v_pos + v_dir * DROP_EDGE_STEP + v_step_up;
+
+      UTIL_TraceHull(v_pos + v_step_up, v_next, ignore_monsters, human_hull, NULL, &tr);
+      if (tr.fStartSolid || tr.flFraction < 1.0f)
+         return FALSE;
+
+      highest = MAX(highest, v_pos.z);
+
+      if (JumpFindFloor(v_next, depth, v_pos, TRUE))
+         continue;
+
+      // no floor, or floor that cannot be used?
+      UTIL_TraceHull(v_next, v_next - Vector(0, 0, depth), ignore_monsters, human_hull, NULL, &tr);
+      v_takeoff = v_next - v_step_up;
+      return !tr.fStartSolid && tr.flFraction >= 1.0f;
+   }
+
+   return FALSE;
+}
+
+
+static float JumpMaxDropHeight(void)
+{
+   return DROP_MAX_FALL_SPEED * DROP_MAX_FALL_SPEED / (2.0f * MAX(CVAR_GET_FLOAT("sv_gravity"), 1.0f));
+}
+
+
+// Fall from the edge without getting hurt. highest is the floor before the edge, which bot can leave at a small step.
+static qboolean JumpFindDropLanding(const Vector &v_takeoff, const Vector &v_velocity, float highest, Vector &v_land)
+{
+   return JumpFindLanding(v_takeoff + Vector(0, 0, 1), v_velocity, ignore_monsters, NULL, v_land, TRUE) &&
+          v_land.z <= highest && v_land.z >= highest - JumpMaxDropHeight();
+}
+
+
+// Can bot walk from v_from along the line, and is it then at the height of v_to?
+static qboolean JumpIsSameFloor(const Vector &v_from, const Vector &v_to, const Vector &v_dir)
+{
+   const float distance = DotProduct(v_to - v_from, v_dir);
+   Vector v_last;
+
+   return JumpWalkDistance(v_from, v_dir, distance, v_last) + 32.0f >= distance && fabs(v_last.z - v_to.z) <= DROP_MAX_UNEVEN;
+}
+
+
+static qboolean JumpCanWalkTo(const Vector &v_floor, const Vector &v_to)
+{
+   const Vector v_way = (v_to - v_floor).Make2D();
+   const float distance = v_way.Length();
+
+   return JumpWalkDistance(v_floor, v_way.Normalize(), distance) + 32.0f >= distance;
+}
+
+
+// Wall of the ledge can be in the straight way to the waypoint, player slides along it.
+static qboolean JumpCanWalkFromSide(const Vector &v_floor, const jump_line_t &line, const Vector &v_side)
+{
+   return JumpCanWalkTo(v_floor, line.v_dst) ||
+          (DotProduct(line.v_dst - v_floor, line.v_dir) > 0.0f && JumpIsSameFloor(v_floor, line.v_dst + v_side, line.v_dir));
+}
+
+
+// Find place where bot can walk off a ledge. Bot can be slowed down at the edge, so falls at all speeds have to be safe.
+static qboolean JumpFindDrop(const jump_line_t &line, jump_link_t &link)
+{
+   const float max_speed = CVAR_GET_FLOAT("sv_maxspeed");
+   const Vector v_side = Vector(-line.v_dir.y, line.v_dir.x, 0) * JUMP_SIDE_CLEARANCE;
+   Vector v_run, v_floor, v_takeoff, v_slow, v_fast;
+
+   // room for stopping before the edge
+   if (line.run_up < JUMP_MIN_MARGIN || line.run_up >= line.distance - 16.0f)
+      return FALSE;
+
+   link.f_run = MIN(line.run_up, DROP_MAX_RUN);
+
+   if (!JumpFindFloor(line.v_edge - line.v_dir * 16.0f + Vector(0, 0, 18), 37.0f, link.v_launch, TRUE))
+      return FALSE;
+
+   JumpWalkDistance(link.v_launch, -line.v_dir, link.f_run, v_run);
+
+   float highest = MAX(link.v_launch.z, v_run.z);
+
+   if (!JumpFindTakeOff(line.v_edge, line.v_dir, v_takeoff, highest) ||
+       !JumpFindDropLanding(v_takeoff, line.v_dir * max_speed, highest, v_fast) ||
+       !JumpFindDropLanding(v_takeoff, Vector(0, 0, 0), highest, v_slow))
+      return FALSE;
+
+   for (int i = 1; i < 4; i++)
+      if (!JumpFindDropLanding(v_takeoff, line.v_dir * (max_speed * i * 0.25f), highest, v_floor) ||
+          v_floor.z > MAX(v_slow.z, v_fast.z) + DROP_MAX_UNEVEN || v_floor.z < MIN(v_slow.z, v_fast.z) - DROP_MAX_UNEVEN)
+         return FALSE;
+
+   // bot is not exactly on the line, and the edge can be at any angle to it
+   for (int side = -1; side <= 1; side += 2)
+   {
+      Vector v_side_takeoff, v_side_slow, v_side_fast;
+
+      // no hole right beside the way to the edge
+      if (!JumpFindFloor(line.v_src + v_side * (0.25f * side) + Vector(0, 0, 18), 37.0f, v_floor) ||
+          JumpWalkDistance(v_floor, line.v_dir, line.run_up + 16.0f) < line.run_up - 16.0f)
+         return FALSE;
+
+      if (!JumpFindFloor(line.v_edge - line.v_dir * 16.0f + v_side * side + Vector(0, 0, 18), 37.0f, v_floor, TRUE) ||
+          !JumpFindTakeOff(v_floor, line.v_dir, v_side_takeoff, highest) ||
+          !JumpFindDropLanding(v_side_takeoff, Vector(0, 0, 0), highest, v_side_slow) ||
+          !JumpFindDropLanding(v_side_takeoff, line.v_dir * max_speed, highest, v_side_fast) ||
+          fabs(v_side_slow.z - v_slow.z) > DROP_MAX_UNEVEN || fabs(v_side_fast.z - v_fast.z) > DROP_MAX_UNEVEN ||
+          !JumpCanWalkFromSide(v_side_slow, line, v_side * side) || !JumpCanWalkFromSide(v_side_fast, line, v_side * side))
+         return FALSE;
+   }
+
+   if (!JumpCanWalk(line.v_src, link.v_launch) || !JumpCanWalk(v_slow, line.v_dst) ||
+       !JumpCanWalk(v_fast, line.v_dst))
+      return FALSE;
+
+   link.v_land = v_fast;
+
+   // waypoint can be before, between or after the landing places
+   if (DotProduct(v_slow - line.v_dst, line.v_dir) > 0.0f)
+      return JumpIsSameFloor(line.v_dst, v_fast, line.v_dir);
+
+   if (DotProduct(v_fast - line.v_dst, line.v_dir) > 0.0f && !JumpIsSameFloor(v_slow, v_fast, line.v_dir))
+      return FALSE;
+
+   return JumpIsSameFloor(v_slow, line.v_dst, line.v_dir);
 }
 
 
@@ -420,21 +668,22 @@ static qboolean JumpFindGaussjump(const Vector &v_src, const Vector &v_dst, jump
 }
 
 
-static void JumpAddLink(const jump_link_t &link, float saving, int first_of_src, int max_links)
+static void JumpAddLink(const jump_link_t &link)
 {
+   jump_link_table_t &table = jump_tables[link.type];
    int worst = -1;
-   float worst_saving = saving;
+   float worst_saving = JumpLinkSaving(link);
 
-   if (num_jump_links < max_links && num_jump_links - first_of_src < MAX_JUMPS_PER_WAYPOINT)
+   if (table.count < MAX_JUMP_LINKS && table.count - table.first_of_src < MAX_JUMPS_PER_WAYPOINT)
    {
-      jump_links[num_jump_links++] = link;
+      table.links[table.count++] = link;
       return;
    }
 
    // keep the most useful ones
-   for (int i = first_of_src; i < num_jump_links; i++)
+   for (int i = table.first_of_src; i < table.count; i++)
    {
-      float other = JumpLinkSaving(jump_links[i]);
+      float other = JumpLinkSaving(table.links[i]);
 
       if (other < worst_saving)
       {
@@ -444,41 +693,83 @@ static void JumpAddLink(const jump_link_t &link, float saving, int first_of_src,
    }
 
    if (worst != -1)
-      jump_links[worst] = link;
+      table.links[worst] = link;
+}
+
+
+// Can link of this type be between these waypoints?
+static qboolean JumpIsWantedLink(const jump_link_t &link)
+{
+   const Vector v_diff = waypoints[link.dst].origin - waypoints[link.src].origin;
+   const float distance = v_diff.Make2D().Length();
+
+   if (link.type == JUMP_LINK_GAUSS)
+      return v_diff.z >= GAUSS_MIN_HEIGHT && v_diff.z <= GAUSS_MAX_HEIGHT && distance >= 1.0f && JumpLinkSaving(link) >= GAUSS_MIN_SAVING;
+
+   if (JumpLinkSaving(link) < JUMP_MIN_SAVING)
+      return FALSE;
+
+   if (link.type == JUMP_LINK_DROP)
+      return v_diff.z < -1.0f && v_diff.z > -JumpMaxDropHeight() - 64.0f && distance >= DROP_MIN_DISTANCE;
+
+   return v_diff.z >= -250.0f && v_diff.z <= 80.0f && distance >= JUMP_MIN_DISTANCE;
 }
 
 
 // Returns FALSE when pair was rejected without slow checks.
 static qboolean JumpFindLinkBetween(int src, int dst)
 {
-   qboolean is_gauss = jump_search_state == SEARCH_GAUSSJUMPS;
+   const qboolean is_gauss = jump_search_state == SEARCH_GAUSSJUMPS;
    Vector v_diff = waypoints[dst].origin - waypoints[src].origin;
-   float distance = v_diff.Make2D().Length();
 
-   if (dst == src || distance > JUMP_MAX_DISTANCE || !JumpWaypointIsUsable(dst))
+   if (dst == src || v_diff.Make2D().Length() > JUMP_MAX_DISTANCE || !JumpWaypointIsUsable(dst))
       return FALSE;
 
-   if (is_gauss ? (v_diff.z < GAUSS_MIN_HEIGHT || v_diff.z > GAUSS_MAX_HEIGHT || distance < 1.0f) :
-                  (v_diff.z < -250.0f || v_diff.z > 80.0f || distance < JUMP_MIN_DISTANCE))
-      return FALSE;
-
+   qboolean is_wanted[JUMP_LINK_TYPES];
+   qboolean is_any_wanted = FALSE;
    jump_link_t link;
+
    link.src = src;
    link.dst = dst;
    link.f_charge = is_gauss ? GAUSS_MIN_CHARGE : 0.0f;
+   link.f_run = 0.0f;
+   link.fails = 0;
+   link.f_avoid_until = 0.0f;
+   link.f_avoid_time = JUMP_AVOID_TIME;
+
+   for (link.type = 0; link.type < JUMP_LINK_TYPES; link.type++)
+   {
+      is_wanted[link.type] = (link.type == JUMP_LINK_GAUSS) == is_gauss && JumpIsWantedLink(link);
+      is_any_wanted |= is_wanted[link.type];
+   }
 
    // never jump to a place that has no way back
-   float saving = JumpLinkSaving(link);
-   if (saving < (is_gauss ? GAUSS_MIN_SAVING : JUMP_MIN_SAVING) || WaypointDistanceFromTo(dst, src) >= WAYPOINT_MAX_DISTANCE)
+   if (!is_any_wanted || WaypointDistanceFromTo(dst, src) >= WAYPOINT_MAX_DISTANCE)
       return FALSE;
 
    Vector v_src, v_dst;
-   if (!JumpFindFloor(waypoints[src].origin + Vector(0, 0, 2), 64.0f, v_src) ||
-       !JumpFindFloor(waypoints[dst].origin + Vector(0, 0, 2), 64.0f, v_dst))
+   if (!JumpFindFloor(waypoints[src].origin + Vector(0, 0, 2), 64.0f, v_src, TRUE) ||
+       !JumpFindFloor(waypoints[dst].origin + Vector(0, 0, 2), 64.0f, v_dst, TRUE))
       return TRUE;
 
-   if (is_gauss ? JumpFindGaussjump(v_src, v_dst, link) : JumpFindLongjump(v_src, v_dst, link))
-      JumpAddLink(link, saving, jump_links_first_of_src, is_gauss ? num_jump_links - num_gauss_links + MAX_JUMP_LINKS : MAX_JUMP_LINKS);
+   if (is_gauss)
+   {
+      link.type = JUMP_LINK_GAUSS;
+      if (JumpFindGaussjump(v_src, v_dst, link))
+         JumpAddLink(link);
+      return TRUE;
+   }
+
+   jump_line_t line;
+   JumpMeasureLine(v_src, v_dst, line);
+
+   link.type = JUMP_LINK_LONGJUMP;
+   if (is_wanted[JUMP_LINK_LONGJUMP] && JumpFindLongjump(line, link))
+      JumpAddLink(link);
+
+   link.type = JUMP_LINK_DROP;
+   if (is_wanted[JUMP_LINK_DROP] && JumpFindDrop(line, link))
+      JumpAddLink(link);
 
    return TRUE;
 }
@@ -487,19 +778,16 @@ static qboolean JumpFindLinkBetween(int src, int dst)
 // Returns TRUE when the step was a slow one.
 static qboolean JumpSearchNext(void)
 {
-   int previous_count = num_jump_links;
    qboolean is_slow = FALSE;
 
    if (jump_link_next_dst == 0)
-      jump_links_first_of_src = num_jump_links;
+      for (int type = 0; type < JUMP_LINK_TYPES; type++)
+         jump_tables[type].first_of_src = jump_tables[type].count;
 
    if (JumpWaypointIsUsable(jump_link_next_src))
       is_slow = JumpFindLinkBetween(jump_link_next_src, jump_link_next_dst);
    else
       jump_link_next_dst = num_waypoints;
-
-   if (jump_search_state == SEARCH_GAUSSJUMPS)
-      num_gauss_links += num_jump_links - previous_count;
 
    if (++jump_link_next_dst < num_waypoints)
       return is_slow;
@@ -512,8 +800,8 @@ static qboolean JumpSearchNext(void)
    jump_link_next_src = 0;
 
    if (++jump_search_state == SEARCH_DONE)
-      UTIL_ConsolePrintf("Found %d places for long jump over gaps and %d for gauss jump.\n",
-                         num_jump_links - num_gauss_links, num_gauss_links);
+      UTIL_ConsolePrintf("Found %d places for long jump over gaps, %d for gauss jump and %d for walking off a ledge.\n",
+                         jump_tables[JUMP_LINK_LONGJUMP].count, jump_tables[JUMP_LINK_GAUSS].count, jump_tables[JUMP_LINK_DROP].count);
 
    return is_slow;
 }
@@ -523,11 +811,13 @@ static qboolean JumpSearchNext(void)
 qboolean JumpLinksThink(double end_time)
 {
    float gravity = CVAR_GET_FLOAT("sv_gravity");
+   float maxspeed = CVAR_GET_FLOAT("sv_maxspeed");
 
-   if (gravity != jump_links_gravity)
+   if (gravity != jump_links_gravity || maxspeed != jump_links_maxspeed)
    {
       JumpLinksReset();
       jump_links_gravity = gravity;
+      jump_links_maxspeed = maxspeed;
    }
 
    if (num_waypoints == 0 || jump_search_state == SEARCH_DONE)
@@ -573,6 +863,24 @@ static qboolean BotCanGaussJump(bot_t &pBot, float charge)
 }
 
 
+// Draw links that start from the waypoint.
+void JumpLinksShow(edict_t *pPlayer, int waypoint)
+{
+   static const int colors[JUMP_LINK_TYPES][3] = { { 0, 250, 0 }, { 0, 250, 250 }, { 250, 120, 0 } };
+
+   for (int type = 0; type < JUMP_LINK_TYPES; type++)
+   {
+      for (int i = 0; i < jump_tables[type].count; i++)
+      {
+         const jump_link_t &link = jump_tables[type].links[i];
+
+         if (link.src == waypoint)
+            UTIL_DrawBeam(pPlayer, link.v_launch, link.v_land, 10, 2, colors[type][0], colors[type][1], colors[type][2], 200, 10);
+      }
+   }
+}
+
+
 // Does bot use jumps on the way to current goal? Decided once for each goal.
 static void BotDecideJumpsForGoal(bot_t &pBot)
 {
@@ -585,6 +893,7 @@ static void BotDecideJumpsForGoal(bot_t &pBot)
    pBot.jump_launch_waypoint = -1;
    pBot.b_jump_for_goal = pBot.waypoint_goal != -1 && RANDOM_LONG2(1, 100) <= skill.route_longjump_frequency;
    pBot.b_gaussjump_for_goal = RANDOM_LONG2(1, 100) <= skill.route_taujump_frequency;
+   pBot.b_drop_for_goal = RANDOM_LONG2(1, 100) <= skill.route_drop_frequency;
 }
 
 
@@ -596,9 +905,19 @@ qboolean BotWantsRouteLongjump(bot_t &pBot)
 }
 
 
+static qboolean JumpHasLinks(void)
+{
+   for (int type = 0; type < JUMP_LINK_TYPES; type++)
+      if (jump_tables[type].count > 0)
+         return TRUE;
+
+   return FALSE;
+}
+
+
 static qboolean BotWantsJumpLinks(bot_t &pBot)
 {
-   if (num_jump_links == 0 || pBot.pBotEnemy != NULL || pBot.b_in_water || pBot.b_on_ladder)
+   if (!JumpHasLinks() || pBot.pBotEnemy != NULL || pBot.b_in_water || pBot.b_on_ladder)
       return FALSE;
 
    BotDecideJumpsForGoal(pBot);
@@ -609,7 +928,36 @@ static qboolean BotWantsJumpLinks(bot_t &pBot)
 
 static const char *BotJumpName(const bot_t &pBot)
 {
-   return pBot.jump_link.f_charge > 0.0f ? "gauss" : "";
+   static const char *names[JUMP_LINK_TYPES] = { "jump", "gaussjump", "drop" };
+
+   return names[pBot.jump_link.type];
+}
+
+
+static Vector JumpRunStart(const jump_link_t &link)
+{
+   return link.v_launch - (link.v_land - link.v_launch).Make2D().Normalize() * link.f_run;
+}
+
+
+// Bot ducks near the mines, and cannot jump or run. In the air it cannot duck under them.
+static qboolean BotJumpIsMined(bot_t &pBot, const jump_link_t &link)
+{
+   return BotIsNearTeamTripmine(pBot, link.v_launch, JUMP_MIN_MARGIN, 0.0f) ||
+          BotIsNearTeamTripmine(pBot, link.v_land, JUMP_MIN_MARGIN, 0.0f) ||
+          (link.f_run > 0.0f && BotIsNearTeamTripmine(pBot, JumpRunStart(link), JUMP_MIN_MARGIN, 0.0f));
+}
+
+
+static qboolean BotCanUseJumpLink(bot_t &pBot, const jump_link_t &link)
+{
+   if (link.f_avoid_until > gpGlobals->time)
+      return FALSE;
+
+   if (link.type == JUMP_LINK_GAUSS && !BotCanGaussJump(pBot, link.f_charge))
+      return FALSE;
+
+   return !BotJumpIsMined(pBot, link);
 }
 
 
@@ -619,55 +967,60 @@ int BotJumpSelectRoute(bot_t &pBot, int next_waypoint)
 {
    int src = pBot.curr_waypoint_index;
    int goal = pBot.waypoint_goal;
-   int best = -1;
+   const jump_link_t *pBest = NULL;
 
    pBot.jump_launch_waypoint = -1;
 
    if (!BotWantsJumpLinks(pBot))
       return next_waypoint;
 
-   qboolean use_longjump = BotWantsRouteLongjump(pBot);
-   qboolean use_gauss = pBot.b_gaussjump_for_goal && BotCanGaussJump(pBot, GAUSS_MIN_CHARGE);
+   qboolean use_type[JUMP_LINK_TYPES];
+   use_type[JUMP_LINK_LONGJUMP] = BotWantsRouteLongjump(pBot);
+   use_type[JUMP_LINK_GAUSS] = pBot.b_gaussjump_for_goal && BotCanGaussJump(pBot, GAUSS_MIN_CHARGE);
+   use_type[JUMP_LINK_DROP] = pBot.b_drop_for_goal;
 
    float best_distance = WaypointDistanceFromTo(src, goal) - JUMP_MIN_SAVING;
 
-   for (int i = 0; i < num_jump_links; i++)
+   for (int type = 0; type < JUMP_LINK_TYPES; type++)
    {
-      const jump_link_t &link = jump_links[i];
-
-      if (link.f_charge > 0.0f ? !use_gauss : !use_longjump)
-         continue;
-
-      float distance = WaypointDistanceFromTo(src, link.src) + JumpLinkCost(link) + WaypointDistanceFromTo(link.dst, goal);
-
-      // bot ducks near the mines and cannot jump
-      if (distance < best_distance && (link.f_charge <= 0.0f || BotCanGaussJump(pBot, link.f_charge)) &&
-          !BotIsNearTeamTripmine(pBot, link.v_launch, JUMP_MIN_MARGIN, 0.0f))
+      for (int i = 0; use_type[type] && i < jump_tables[type].count; i++)
       {
-         best = i;
-         best_distance = distance;
+         const jump_link_t &link = jump_tables[type].links[i];
+         float distance = WaypointDistanceFromTo(src, link.src) + JumpLinkCost(link) + WaypointDistanceFromTo(link.dst, goal);
+
+         if (distance < best_distance && BotCanUseJumpLink(pBot, link))
+         {
+            pBest = &link;
+            best_distance = distance;
+         }
       }
    }
 
-   if (best == -1)
+   if (pBest == NULL)
       return next_waypoint;
 
-   pBot.jump_launch_waypoint = jump_links[best].src;
+   pBot.jump_launch_waypoint = pBest->src;
 
-   if (jump_links[best].src != src)
-      return WaypointRouteFromTo(src, jump_links[best].src);
+   if (pBest->src != src)
+      return WaypointRouteFromTo(src, pBest->src);
 
    // waypoint is passed also when bot runs below it
    Vector v_offset = waypoints[src].origin - pBot.pEdict->v.origin;
-   if (v_offset.Make2D().Length() > 100.0f || fabs(v_offset.z) > 40.0f)
+   if (fabs(v_offset.z) > 40.0f)
+      return next_waypoint;
+
+   // bots that turn slowly pass waypoints from farther away
+   if (v_offset.Make2D().Length() > 100.0f &&
+       (v_offset.Make2D().Length() > 200.0f || !JumpCanWalk(pBot.pEdict->v.origin, JumpRunStart(*pBest))))
       return next_waypoint;
 
    pBot.jump_state = JUMP_RUN_UP;
-   pBot.jump_link = jump_links[best];
-   pBot.f_jump_state_time = gpGlobals->time;
+   pBot.jump_link = *pBest;
+   pBot.v_jump_move = Vector(0, 0, 0);
+   pBot.f_jump_state_time = pBot.f_jump_start_time = gpGlobals->time;
    pBot.f_gauss_charge_start = 0;
 
-   BotTrace(pBot, "%sjump: start %d -> %d", BotJumpName(pBot), pBot.jump_link.src, pBot.jump_link.dst);
+   BotTrace(pBot, "%s: start %d -> %d", BotJumpName(pBot), pBot.jump_link.src, pBot.jump_link.dst);
 
    return pBot.jump_link.dst;
 }
@@ -697,10 +1050,37 @@ void BotInterruptJump(bot_t &pBot)
 }
 
 
+// Something in the map or other player can be in the way, that is not known when links are searched.
+static void BotCountJumpResult(bot_t &pBot, qboolean landed)
+{
+   jump_link_table_t &table = jump_tables[pBot.jump_link.type];
+
+   for (int i = 0; i < table.count; i++)
+   {
+      jump_link_t &link = table.links[i];
+
+      if (link.src != pBot.jump_link.src || link.dst != pBot.jump_link.dst)
+         continue;
+
+      link.fails = landed ? 0 : link.fails + 1;
+      if (landed)
+         link.f_avoid_time = JUMP_AVOID_TIME;
+      if (link.fails >= JUMP_MAX_FAILS)
+      {
+         link.fails = 0;
+         link.f_avoid_until = gpGlobals->time + link.f_avoid_time;
+         link.f_avoid_time = MIN(link.f_avoid_time * 2.0f, JUMP_MAX_AVOID_TIME);
+         BotTrace(pBot, "%s: gave up %d -> %d", BotJumpName(pBot), link.src, link.dst);
+      }
+      return;
+   }
+}
+
+
 // Give up and find way from where the bot is now.
 static void BotAbortJump(bot_t &pBot, const char *reason)
 {
-   BotTrace(pBot, "%sjump: %s %d -> %d", BotJumpName(pBot), reason, pBot.jump_link.src, pBot.jump_link.dst);
+   BotTrace(pBot, "%s: %s %d -> %d", BotJumpName(pBot), reason, pBot.jump_link.src, pBot.jump_link.dst);
 
    BotInterruptJump(pBot);
 
@@ -711,10 +1091,35 @@ static void BotAbortJump(bot_t &pBot, const char *reason)
       return;
    }
 
-   pBot.stats.jumps_failed++;
+   if (pBot.jump_link.type != JUMP_LINK_DROP)
+      pBot.stats.jumps_failed++;
    pBot.f_jump_retry_time = gpGlobals->time + 10.0f;
    pBot.jump_launch_waypoint = -1;
    pBot.curr_waypoint_index = -1;
+}
+
+
+static void BotMissJump(bot_t &pBot, const char *reason)
+{
+   BotAbortJump(pBot, reason);
+   if (pBot.jump_link.type == JUMP_LINK_DROP)
+      pBot.stats.drops_failed++;
+   BotCountJumpResult(pBot, FALSE);
+}
+
+
+// Without a killer it was the map that killed the bot, for example a pit below a blocked jump.
+void BotDieInJump(bot_t &pBot)
+{
+   if (pBot.jump_state == JUMP_NONE)
+      return;
+
+   pBot.f_gauss_charge_start = 0;
+   if (pBot.killer_edict == NULL)
+      BotMissJump(pBot, "died");
+   else
+      BotAbortJump(pBot, "killed");
+   pBot.f_jump_retry_time = 0;
 }
 
 
@@ -781,6 +1186,7 @@ static void BotJumpTakeOff(bot_t &pBot, float time)
    pEdict->v.pitch_speed = pEdict->v.yaw_speed = 0;
 
    pBot.f_longjump_time = gpGlobals->time + time;
+   pBot.f_jump_health = pEdict->v.health;
    pBot.jump_state = JUMP_FLYING;
    if (pBot.jump_link.src < 0)
       pBot.stats.combat_jumps++;
@@ -837,7 +1243,7 @@ static void BotGaussJumpRunUp(bot_t &pBot)
 
    if (charge > link.f_charge + 0.5f)
    {
-      BotAbortJump(pBot, "missed launch");
+      BotMissJump(pBot, "missed launch");
       return;
    }
 
@@ -881,7 +1287,7 @@ static void BotGaussCombatRunUp(bot_t &pBot)
        fabs(UTIL_WrapAngle(pEdict->v.ideal_yaw - pEdict->v.v_angle.y)) > 10.0f)
       return;
 
-   if (JumpFindLanding(pEdict->v.origin + Vector(0, 0, 1), BotGaussJumpVelocity(pBot, charge), pEdict, link.v_land) &&
+   if (JumpFindLanding(pEdict->v.origin + Vector(0, 0, 1), BotGaussJumpVelocity(pBot, charge), dont_ignore_monsters, pEdict, link.v_land) &&
        (link.v_land - pEdict->v.origin).Make2D().Length() > GAUSS_COMBAT_MIN_JUMP)
    {
       BotTrace(pBot, "gaussjump: %s", (link.src == JUMP_FLEE) ? "flee" : "attack");
@@ -890,8 +1296,9 @@ static void BotGaussCombatRunUp(bot_t &pBot)
 }
 
 
-static void BotStartCombatJump(bot_t &pBot, int type, const Vector &v_dir, float charge)
+static void BotStartCombatJump(bot_t &pBot, int type, const Vector &v_dir, int link_type, float charge)
 {
+   pBot.jump_link.type = link_type;
    pBot.jump_link.src = pBot.jump_link.dst = type;
    pBot.jump_link.v_launch = pBot.pEdict->v.origin;
    pBot.jump_link.f_charge = charge;
@@ -937,11 +1344,11 @@ static qboolean BotStartCombatGaussJump(bot_t &pBot)
    Vector v_velocity = v_dir * (pBot.f_max_speed + kick * cosf(pitch));
    v_velocity.z = JUMP_UP_SPEED + kick * sinf(pitch);
 
-   if (!JumpFindLanding(pEdict->v.origin + Vector(0, 0, 1), v_velocity, pEdict, pBot.jump_link.v_land) ||
+   if (!JumpFindLanding(pEdict->v.origin + Vector(0, 0, 1), v_velocity, dont_ignore_monsters, pEdict, pBot.jump_link.v_land) ||
        (pBot.jump_link.v_land - pEdict->v.origin).Make2D().Length() < GAUSS_COMBAT_MIN_JUMP)
       return FALSE;
 
-   BotStartCombatJump(pBot, type, v_dir, charge);
+   BotStartCombatJump(pBot, type, v_dir, JUMP_LINK_GAUSS, charge);
 
    return TRUE;
 }
@@ -1075,7 +1482,7 @@ static qboolean BotStartCombatLongjump(bot_t &pBot)
       Vector v_dir = UTIL_AnglesToForward(Vector(0, UTIL_WrapAngle(yaw + i * 360.0f / COMBAT_LONGJUMP_DIRECTIONS), 0));
       Vector v_land;
 
-      if (!JumpFindLanding(pEdict->v.origin + Vector(0, 0, 1), v_dir * LONGJUMP_SPEED + Vector(0, 0, LONGJUMP_UP_SPEED), pEdict, v_land) ||
+      if (!JumpFindLanding(pEdict->v.origin + Vector(0, 0, 1), v_dir * LONGJUMP_SPEED + Vector(0, 0, LONGJUMP_UP_SPEED), dont_ignore_monsters, pEdict, v_land) ||
           (v_land - pEdict->v.origin).Make2D().Length() < COMBAT_LONGJUMP_MIN_JUMP ||
           JumpIsNear(places.v_explosives, places.num_explosives, v_land, 200.0f))
          continue;
@@ -1096,7 +1503,7 @@ static qboolean BotStartCombatLongjump(bot_t &pBot)
    if (v_best_dir.is_zero_vector())
       return FALSE;
 
-   BotStartCombatJump(pBot, type, v_best_dir, 0.0f);
+   BotStartCombatJump(pBot, type, v_best_dir, JUMP_LINK_LONGJUMP, 0.0f);
 
    return TRUE;
 }
@@ -1126,7 +1533,7 @@ static void BotCombatLongjumpRunUp(bot_t &pBot)
    Vector v_velocity = UTIL_AnglesToForward(pEdict->v.v_angle) * LONGJUMP_SPEED;
    v_velocity.z = LONGJUMP_UP_SPEED;
 
-   if (!JumpFindLanding(pEdict->v.origin + Vector(0, 0, 1), v_velocity, pEdict, v_land))
+   if (!JumpFindLanding(pEdict->v.origin + Vector(0, 0, 1), v_velocity, dont_ignore_monsters, pEdict, v_land))
       return;
 
    BotTrace(pBot, "combatjump: %s", (pBot.jump_link.src == JUMP_FLEE) ? "flee" : (pBot.jump_link.src == JUMP_ATTACK) ? "attack" : "dodge");
@@ -1152,13 +1559,90 @@ qboolean BotCombatJump(bot_t &pBot)
 }
 
 
+static Vector BotMoveToPlace(const bot_t &pBot, const Vector &v_place)
+{
+   const Vector v_move = (v_place - pBot.pEdict->v.origin).Make2D() * 5.0f;
+
+   return (v_move.Length() > pBot.f_max_speed) ? v_move.Normalize() * pBot.f_max_speed : v_move;
+}
+
+
+// Get on the line of the jump and slow down for stopping at v_place.
+static void BotMoveToJumpPlace(bot_t &pBot, const Vector &v_place, const Vector &v_dir)
+{
+   const Vector v_offset = (v_place - pBot.pEdict->v.origin).Make2D();
+   const float ahead = DotProduct(v_offset, v_dir);
+
+   pBot.v_jump_move = (ahead > 100.0f) ? (v_offset - v_dir * (ahead - 64.0f)).Normalize() * pBot.f_max_speed : BotMoveToPlace(pBot, v_place);
+}
+
+
+// Run straight over the edge. Direction of movement matters, not the view or speed.
+static void BotDropRun(bot_t &pBot, qboolean did_shoot)
+{
+   edict_t *pEdict = pBot.pEdict;
+   const jump_link_t &link = pBot.jump_link;
+   const Vector v_dir = (link.v_land - link.v_launch).Make2D().Normalize();
+   const Vector v_right(v_dir.y, -v_dir.x, 0);
+   const Vector v_offset = pEdict->v.origin - link.v_launch;
+   const float along = DotProduct(v_offset, v_dir);
+   const float side = DotProduct(v_offset, v_right);
+   const float side_speed = DotProduct(pEdict->v.velocity, v_right);
+   const qboolean is_near_edge = along > -link.f_run;
+
+   if (pBot.jump_state == JUMP_RUN && !pBot.b_on_ground && (along > 0.0f || (is_near_edge && v_offset.z < -20.0f)))
+   {
+      pBot.jump_state = JUMP_FLYING;
+      pBot.f_jump_state_time = gpGlobals->time;
+      pBot.f_jump_health = pEdict->v.health;
+      return;
+   }
+
+   // bot that stops near the edge to fight can fall off anyway
+   if ((did_shoot && (pBot.jump_state == JUMP_RUN_UP || !is_near_edge)) || BotJumpIsMined(pBot, link))
+   {
+      BotAbortJump(pBot, "interrupted");
+      return;
+   }
+
+   // bot can have to duck under a mine on the way
+   if (!is_near_edge && pBot.f_jump_start_time + JUMP_MAX_DUCK_TIME > gpGlobals->time && BotIsNearTeamTripmine(pBot, pEdict->v.origin, 0.0f, 0.0f))
+      pBot.f_jump_state_time += pBot.f_frame_time;
+
+   // time does not run out in the last part of the run, bot would go over the edge anyway
+   const float time_limit = (pBot.jump_state == JUMP_RUN && is_near_edge) ? 5.5f : 4.0f;
+
+   if (pBot.f_jump_state_time + time_limit < gpGlobals->time || pEdict->v.origin.z < MIN(link.v_launch.z, waypoints[link.src].origin.z) - 60.0f ||
+       (pBot.jump_state == JUMP_RUN && (along > DROP_MAX_EDGE_DISTANCE || (is_near_edge && fabs(side) > JUMP_MIN_MARGIN))))
+   {
+      BotMissJump(pBot, "missed launch");
+      return;
+   }
+
+   if (!did_shoot)
+      BotJumpLookAt(pBot, link.v_land, 0.0f);
+
+   // direction of movement is relative to the view, which still turns before moving
+   const qboolean is_facing = fabs(UTIL_WrapAngle(pEdict->v.ideal_yaw - pEdict->v.v_angle.y)) <= JUMP_MAX_TURN;
+
+   if (pBot.jump_state == JUMP_RUN_UP && is_facing && along <= 16.0f - link.f_run && fabs(side + side_speed * 0.2f) <= 12.0f &&
+       fabs(side_speed) <= 40.0f && pBot.b_on_ground && !pBot.b_ducking)
+      pBot.jump_state = JUMP_RUN;
+
+   if (pBot.jump_state == JUMP_RUN)
+      pBot.v_jump_move = (v_dir * pBot.f_max_speed - v_right * (side * 5.0f + side_speed)).Normalize() * pBot.f_max_speed;
+   else
+      BotMoveToJumpPlace(pBot, link.v_launch - v_dir * link.f_run, v_dir);
+}
+
+
 // Move to the launch place while looking to the direction of the jump, and jump when both are right.
 static void BotJumpRunUp(bot_t &pBot)
 {
    edict_t *pEdict = pBot.pEdict;
    const jump_link_t &link = pBot.jump_link;
 
-   if (link.src < 0 && link.f_charge <= 0.0f)
+   if (link.src < 0 && link.type == JUMP_LINK_LONGJUMP)
    {
       BotCombatLongjumpRunUp(pBot);
       return;
@@ -1175,11 +1659,11 @@ static void BotJumpRunUp(bot_t &pBot)
 
    if (pBot.f_jump_state_time + 4.0f + link.f_charge < gpGlobals->time || fabs(link.v_launch.z - pEdict->v.origin.z) > 60.0f)
    {
-      BotAbortJump(pBot, "missed launch");
+      BotMissJump(pBot, "missed launch");
       return;
    }
 
-   if (link.f_charge > 0.0f)
+   if (link.type == JUMP_LINK_GAUSS)
    {
       BotGaussJumpRunUp(pBot);
       return;
@@ -1191,7 +1675,6 @@ static void BotJumpRunUp(bot_t &pBot)
 
    Vector v_offset = link.v_launch - pEdict->v.origin;
    v_offset.z = 0;
-   float ahead = DotProduct(v_offset, v_dir);
    qboolean at_launch = v_offset.Length() <= JUMP_MIN_MARGIN;
 
    float time;
@@ -1215,17 +1698,10 @@ static void BotJumpRunUp(bot_t &pBot)
 
    const qboolean can_jump = aligned && at_launch && pBot.b_on_ground && !pBot.b_ducking;
 
-   if (ahead > 100.0f)
-      pBot.v_jump_move = (v_offset - v_dir * (ahead - 64.0f)).Normalize() * pBot.f_max_speed;
-   else if (can_jump)
+   if (can_jump)
       pBot.v_jump_move = v_dir * pBot.f_max_speed;
    else
-   {
-      // go to the launch place and wait there
-      pBot.v_jump_move = v_offset * 5.0f;
-      if (pBot.v_jump_move.Length() > pBot.f_max_speed)
-         pBot.v_jump_move = pBot.v_jump_move.Normalize() * pBot.f_max_speed;
-   }
+      BotMoveToJumpPlace(pBot, link.v_launch, v_dir);
 
    if (!can_jump || pEdict->v.velocity.Make2D().Length() <= 55.0f)
       return;
@@ -1241,11 +1717,7 @@ static qboolean BotCanWalkFromLanding(const bot_t &pBot, const Vector &v_waypoin
    if (!pBot.b_on_ground || pBot.b_in_water)
       return FALSE;
 
-   const Vector v_floor = pBot.pEdict->v.origin + Vector(0, 0, pBot.b_ducking ? 18 : 0);
-   const Vector v_way = (v_waypoint - v_floor).Make2D();
-   const float distance = v_way.Length();
-
-   return JumpWalkDistance(v_floor, v_way.Normalize(), distance) + 32.0f >= distance;
+   return JumpCanWalkTo(pBot.pEdict->v.origin + Vector(0, 0, pBot.b_ducking ? 18 : 0), v_waypoint);
 }
 
 
@@ -1253,7 +1725,7 @@ static void BotJumpCheckLanding(bot_t &pBot)
 {
    if (MAX(pBot.f_longjump_time, pBot.f_jump_state_time + JUMP_MAX_FLIGHT_TIME) + 1.0f < gpGlobals->time)
    {
-      BotAbortJump(pBot, "stuck in air");
+      BotMissJump(pBot, "stuck in air");
       pBot.curr_waypoint_index = -1;
       return;
    }
@@ -1274,14 +1746,22 @@ static void BotJumpCheckLanding(bot_t &pBot)
    if (fabs(v_miss.z) > 60.0f || (v_miss.Make2D().Length() > 2.0f * JUMP_MAX_MISS &&
        !BotCanWalkFromLanding(pBot, waypoints[pBot.jump_link.dst].origin)))
    {
-      BotAbortJump(pBot, "missed");
+      BotMissJump(pBot, "missed");
       return;
    }
 
-   BotTrace(pBot, "%sjump: landed %d -> %d", BotJumpName(pBot), pBot.jump_link.src, pBot.jump_link.dst);
+   if (pBot.pEdict->v.health < pBot.f_jump_health)
+      BotTrace(pBot, "%s: landed %d -> %d hurt=%.0f", BotJumpName(pBot), pBot.jump_link.src, pBot.jump_link.dst,
+               pBot.f_jump_health - pBot.pEdict->v.health);
+   else
+      BotTrace(pBot, "%s: landed %d -> %d", BotJumpName(pBot), pBot.jump_link.src, pBot.jump_link.dst);
 
    BotStopJump(pBot);
-   pBot.stats.jumps++;
+   BotCountJumpResult(pBot, TRUE);
+   if (pBot.jump_link.type == JUMP_LINK_DROP)
+      pBot.stats.drops++;
+   else
+      pBot.stats.jumps++;
    pBot.f_waypoint_time = gpGlobals->time;
 
    // losing enemy during the jump selects the nearest waypoint, which can be on the wrong side of the gap
@@ -1328,13 +1808,28 @@ static qboolean BotHoldChargedGauss(bot_t &pBot)
 // Returns TRUE when jump is in control of bot's movement.
 qboolean BotFollowJumpLink(bot_t &pBot, qboolean did_shoot)
 {
+   const qboolean is_drop = pBot.jump_link.type == JUMP_LINK_DROP;
+
    if (pBot.jump_state == JUMP_FLYING)
-      BotJumpCheckLanding(pBot);
-   else if (pBot.jump_state == JUMP_RUN_UP)
    {
-      if ((did_shoot && pBot.jump_link.src >= 0) || pBot.f_grenade_found_time + 1.0f > gpGlobals->time ||
-          pBot.b_in_water || pBot.b_on_ladder)
+      // ducking in the air lifts feet, and makes the fall longer
+      if (is_drop)
+      {
+         pBot.f_duck_time = pBot.f_random_jump_duck_time = 0;
+         pBot.pEdict->v.button &= ~IN_DUCK;
+         pBot.v_jump_move = BotMoveToPlace(pBot, waypoints[pBot.jump_link.dst].origin);
+      }
+
+      BotJumpCheckLanding(pBot);
+   }
+   else if (pBot.jump_state != JUMP_NONE)
+   {
+      if ((did_shoot && pBot.jump_link.src >= 0 && !is_drop) || pBot.f_grenade_found_time + 1.0f > gpGlobals->time)
          BotAbortJump(pBot, "interrupted");
+      else if (pBot.b_in_water || pBot.b_on_ladder)
+         BotMissJump(pBot, "missed launch");
+      else if (is_drop)
+         BotDropRun(pBot, did_shoot);
       else
          BotJumpRunUp(pBot);
    }

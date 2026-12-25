@@ -38,6 +38,7 @@
 float mock_cvar_bm_gluon_mod_val = 0.0f;
 float mock_cvar_displaysoundlist_val = 0.0f;
 float mock_cvar_sv_gravity_val = 800.0f;
+float mock_cvar_sv_maxspeed_val = 320.0f;
 
 // ============================================================
 // Mock edict pool
@@ -442,6 +443,8 @@ static float mock_pfnCVarGetFloat(const char *szVarName)
       return mock_cvar_displaysoundlist_val;
    if (strcmp(szVarName, "sv_gravity") == 0)
       return mock_cvar_sv_gravity_val;
+   if (strcmp(szVarName, "sv_maxspeed") == 0)
+      return mock_cvar_sv_maxspeed_val;
    return 0.0f;
 }
 
@@ -528,7 +531,10 @@ __attribute__((weak)) qboolean BotIsNearTeamTripmine(bot_t &pBot, const Vector &
 // bot_jump.cpp
 __attribute__((weak)) qboolean BotWantsRouteLongjump(bot_t &pBot) { return pBot.b_longjump && skill_settings[pBot.bot_skill].can_longjump; }
 __attribute__((weak)) void JumpLinksReset(void) {}
+
+__attribute__((weak)) void JumpLinksShow(edict_t *pPlayer, int waypoint) { (void)pPlayer; (void)waypoint; }
 __attribute__((weak)) void BotInterruptJump(bot_t &pBot) { pBot.jump_state = JUMP_NONE; }
+__attribute__((weak)) void BotDieInJump(bot_t &pBot) { pBot.jump_state = JUMP_NONE; }
 __attribute__((weak)) qboolean JumpLinksThink(double end_time) { (void)end_time; return TRUE; }
 __attribute__((weak)) int BotJumpSelectRoute(bot_t &pBot, int next_waypoint) { (void)pBot; return next_waypoint; }
 __attribute__((weak)) qboolean BotFollowJumpLink(bot_t &pBot, qboolean did_shoot) { (void)did_shoot; return pBot.jump_state != JUMP_NONE; }
@@ -651,6 +657,7 @@ void mock_reset(void)
    mock_cvar_bm_gluon_mod_val = 0.0f;
    mock_cvar_displaysoundlist_val = 0.0f;
    mock_cvar_sv_gravity_val = 800.0f;
+   mock_cvar_sv_maxspeed_val = 320.0f;
 
    // Clear extern globals
    memset(bots, 0, sizeof(bots));

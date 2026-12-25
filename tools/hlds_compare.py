@@ -67,6 +67,8 @@ METRICS = [
     ('lifts failed', 'stats', 'liftfail'),
     ('teleports', 'stats', 'teleports'),
     ('teleports failed', 'stats', 'teleportfail'),
+    ('drops', 'stats', 'drops'),
+    ('drops failed', 'stats', 'dropfail'),
 ]
 
 LOG_LINE = re.compile(r'^L (\d\d/\d\d/\d{4} - \d\d:\d\d:\d\d): (.*)$')

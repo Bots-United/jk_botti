@@ -20,13 +20,14 @@
 #define GAUSS_MAX_CHARGE   1.5f
 #define GAUSS_MAX_KICK     1000.0f
 
-#define MAX_JUMP_LINKS     1024  // for each type
+#define MAX_JUMP_LINKS     1024  // of each type
 
 void JumpLinksReset(void);
 qboolean JumpLinksThink(double end_time);
+void JumpLinksShow(edict_t *pPlayer, int waypoint);
 
 float JumpFlightTime(float up_speed, float height);
-qboolean JumpFindLanding(const Vector &v_start, const Vector &v_velocity, edict_t *pSkip, Vector &v_land);
+qboolean JumpFindLanding(const Vector &v_start, const Vector &v_velocity, IGNORE_MONSTERS igmon, edict_t *pSkip, Vector &v_land, qboolean must_stay = FALSE);
 qboolean JumpFlightIsClear(const Vector &v_start, const Vector &v_velocity, float time, IGNORE_MONSTERS igmon, edict_t *pSkip);
 
 qboolean BotWantsRouteLongjump(bot_t &pBot);
@@ -34,6 +35,7 @@ int BotJumpSelectRoute(bot_t &pBot, int next_waypoint);
 qboolean BotFollowJumpLink(bot_t &pBot, qboolean did_shoot);
 void BotStopJump(bot_t &pBot);
 void BotInterruptJump(bot_t &pBot);
+void BotDieInJump(bot_t &pBot);
 
 qboolean BotCombatJump(bot_t &pBot);
 
