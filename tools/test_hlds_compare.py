@@ -417,6 +417,39 @@ int main(int argc, char **argv)
 '''
 
 
+# Prints how much the clock moved in one test, and result of the test.
+CLOCK_EDGES = r'''
+#include <limits.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/select.h>
+#include <time.h>
+#include <unistd.h>
+
+static double seconds(clockid_t id) { struct timespec t; clock_gettime(id, &t); return t.tv_sec + t.tv_nsec / 1e9; }
+
+int main(int argc, char **argv)
+{
+   double start = seconds(CLOCK_MONOTONIC);
+   struct timespec longest = { LONG_MAX, 0 };
+   struct timeval longest_timeout = { LONG_MAX, LONG_MAX };
+   int result = 0;
+
+   (void)argc;
+   if (!strcmp(argv[1], "limit"))
+      sleep(100);
+   else if (!strcmp(argv[1], "nanosleep"))
+      nanosleep(&longest, NULL);
+   else if (!strcmp(argv[1], "sleep"))
+      sleep(UINT_MAX);
+   else if (!strcmp(argv[1], "select"))
+      select(0, NULL, NULL, NULL, &longest_timeout);
+   printf("%.0f %d\n", seconds(CLOCK_MONOTONIC) - start, result);
+   return 0;
+}
+'''
+
+
 class FastClockTests:
     compiler = None
 
@@ -429,13 +462,16 @@ class FastClockTests:
         with mock.patch.object(hlds_compare.shutil, 'which', return_value=None), \
                 mock.patch.object(hlds_compare, 'COMPILER_32BIT', [self.compiler, '-Wall', '-Wextra', '-Werror']):
             hlds_compare.build_fast_clock(self.library)
+        self.build_program(CLOCK_USER)
+
+    def build_program(self, source):
         with open(self.program + '.c', 'w') as file:
-            file.write(CLOCK_USER)
+            file.write(source)
         subprocess.run([self.compiler, '-o', self.program, self.program + '.c', '-pthread'], check=True)
 
     def run_program(self, seconds, **environment):
         begin = time.monotonic()
-        output = subprocess.run([self.program, str(seconds)], stdout=subprocess.PIPE, check=True, universal_newlines=True,
+        output = subprocess.run([self.program, str(seconds)], stdout=subprocess.PIPE, check=True, universal_newlines=True, timeout=20,
                                 env=dict(os.environ, LD_PRELOAD=self.library, FAST_CLOCK_DONE=self.done, **environment)).stdout
         return output.splitlines(), time.monotonic() - begin
 
@@ -463,6 +499,19 @@ class FastClockTests:
         self.assertEqual(calls, '2 1 1')
         self.assertGreater(real_time, 0.8)
         self.assertFalse(os.path.exists(self.done))
+
+    def run_edge(self, name, seconds):
+        self.build_program(CLOCK_EDGES)
+        (result,), real_time = self.run_program(name, FAST_CLOCK_SECONDS=seconds)
+        self.assertLess(real_time, 5)
+        return [int(value) for value in result.split()]
+
+    def test_very_long_times(self):
+        self.assertEqual(self.run_edge('limit', '10000000000'), [100, 0])
+        self.assertFalse(os.path.exists(self.done))
+        for name in ('nanosleep', 'sleep', 'select'):
+            with self.subTest(name):
+                self.assertGreaterEqual(self.run_edge(name, '1000')[0], 100000000)
 
 
 @unittest.skipUnless(shutil.which('gcc'), 'needs gcc')

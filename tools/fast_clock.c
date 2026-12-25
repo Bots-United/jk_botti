@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #define SECOND 1000000000LL
+#define MAX_SECONDS 100000000LL   /* 3 years: sums fit in int64_t, and the clock in 32-bit time_t */
 
 enum { REAL_SPEED, FAST, FINISHED };
 
@@ -37,6 +38,11 @@ static int64_t real_clock(clockid_t id)
 
    syscall(SYS_clock_gettime, id, &ts);
    return ts.tv_sec * SECOND + ts.tv_nsec;
+}
+
+static int64_t duration(int64_t seconds, int64_t ns)
+{
+   return seconds < MAX_SECONDS ? seconds * SECOND + ns : MAX_SECONDS * SECOND;
 }
 
 static int is_main_thread(void)
@@ -78,7 +84,7 @@ __attribute__((constructor)) static void fast_clock_init(void)
    if (!seconds || atoll(seconds) <= 0)
       return;
 
-   limit = atoll(seconds) * SECOND;
+   limit = duration(atoll(seconds), 0);
    done_path = getenv("FAST_CLOCK_DONE");
    start[0] = real_clock(CLOCK_REALTIME);
    start[1] = real_clock(CLOCK_MONOTONIC);
@@ -135,7 +141,7 @@ int nanosleep(const struct timespec *wanted, struct timespec *left)
    if (!is_fast() || !wanted || wanted->tv_sec < 0 || wanted->tv_nsec < 0 || wanted->tv_nsec >= SECOND)
       return syscall(SYS_nanosleep, wanted, left);
 
-   move_forward(wanted->tv_sec * SECOND + wanted->tv_nsec);
+   move_forward(duration(wanted->tv_sec, wanted->tv_nsec));
    return 0;
 }
 
@@ -148,7 +154,7 @@ int usleep(useconds_t us)
 
 unsigned int sleep(unsigned int seconds)
 {
-   struct timespec ts = { seconds, 0 };
+   struct timespec ts = { seconds < INT32_MAX ? seconds : INT32_MAX, 0 };   /* time_t can be 32-bit */
 
    nanosleep(&ts, NULL);
    return 0;
@@ -175,7 +181,7 @@ int select(int count, fd_set *restrict readable, fd_set *restrict writable, fd_s
    ready = real_select(count, readable, writable, failed, &now);
    if (ready == 0)
    {
-      move_forward(timeout->tv_sec * SECOND + timeout->tv_usec * 1000LL);
+      move_forward(duration(timeout->tv_sec, 0) + duration(timeout->tv_usec / 1000000, timeout->tv_usec % 1000000 * 1000));
       *timeout = now;
    }
    return ready;
