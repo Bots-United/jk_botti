@@ -16,6 +16,35 @@ int bot_chat_drop_percent;
 int bot_chat_swap_percent;
 int bot_chat_lower_percent;
 
+#include <extdll.h>
+#include <dllapi.h>
+#include <h_export.h>
+#include <meta_api.h>
+#include "bot.h"
+
+// Record ctype arguments that are outside of the range of unsigned char
+static int ctype_range_errors = 0;
+
+static int check_ctype_arg(int c)
+{
+   if (c < 0 || c > 255)
+      ctype_range_errors++;
+   return c;
+}
+
+#define isalpha(c) isalpha(check_ctype_arg(c))
+#define tolower(c) tolower(check_ctype_arg(c))
+
+// Scripted random numbers, used while random_script is set
+static const int *random_script = NULL;
+
+static int scripted_random_long(int low, int high)
+{
+   return random_script ? *random_script++ : RANDOM_LONG2(low, high);
+}
+
+#define RANDOM_LONG2(low, high) scripted_random_long(low, high)
+
 // Include the source file under test (brings in all its headers + static functions)
 #include "../bot_chat.cpp"
 
@@ -214,6 +243,17 @@ static int test_BotTrimBlanks(void)
    ASSERT_STR(out, "hello world");
    PASS();
 
+   TEST("input longer than output is cut inside the buffer");
+   memset(out, 'X', sizeof(out));
+   BotTrimBlanks("abcdefghij", out, 8);
+   ASSERT_STR(out, "abcdefg");
+   ASSERT_INT(out[8], 'X');
+   memset(out, 'X', sizeof(out));
+   BotTrimBlanks("  abcdefghij", out, 8);
+   ASSERT_STR(out, "abcdefg");
+   ASSERT_INT(out[8], 'X');
+   PASS();
+
    return 0;
 }
 
@@ -329,6 +369,23 @@ static int test_BotDropCharacter(void)
    ASSERT_INT((int)strlen(out), 21);  // no drop: retry exhausted
    PASS();
 
+   TEST("valid position found on last retry is used");
+   {
+      static const int script[] = { 1, 1, 1, 2 };
+      random_script = script;
+      BotDropCharacter("a1b", out, sizeof(out));
+      random_script = NULL;
+   }
+   ASSERT_STR(out, "a1");
+   PASS();
+
+   TEST("non-ASCII char is not dropped");
+   ctype_range_errors = 0;
+   BotDropCharacter("a\xe4\xf6", out, sizeof(out));
+   ASSERT_STR(out, "a\xe4\xf6");
+   ASSERT_INT(ctype_range_errors, 0);
+   PASS();
+
    return 0;
 }
 
@@ -378,6 +435,25 @@ static int test_BotSwapCharacter(void)
    fast_random_seed(42);
    BotSwapCharacter("a123456789b", out, sizeof(out));
    ASSERT_STR(out, "a123456789b");
+   PASS();
+
+   TEST("valid position found on last retry is used");
+   {
+      static const int script[] = { 1, 1, 1, 1, 2 };
+      random_script = script;
+      BotSwapCharacter("a1bc", out, sizeof(out));
+      random_script = NULL;
+   }
+   ASSERT_STR(out, "a1cb");
+   PASS();
+
+   TEST("non-ASCII chars are not swapped");
+   ctype_range_errors = 0;
+   BotSwapCharacter("a\xe4\xf6g", out, sizeof(out));
+   ASSERT_STR(out, "a\xe4\xf6g");
+   BotSwapCharacter("ab\xf6", out, sizeof(out));
+   ASSERT_STR(out, "ab\xf6");
+   ASSERT_INT(ctype_range_errors, 0);
    PASS();
 
    return 0;
@@ -470,6 +546,17 @@ static int test_BotChatText(void)
    bot_chat_lower_percent = 100;
    BotChatText("Hello World", out, sizeof(out));
    ASSERT_STR(out, "hello world");
+   PASS();
+
+   TEST("lowercase leaves non-ASCII chars alone");
+   reset_chat_state();
+   bot_chat_lower_percent = 100;
+   ctype_range_errors = 0;
+   BotChatText("H\xc4LLO", out, sizeof(out));
+   ASSERT_STR(out, "h\xc4llo");
+   BotChatName("P\xc4UL", out, sizeof(out));
+   ASSERT_STR(out, "p\xc4ul");
+   ASSERT_INT(ctype_range_errors, 0);
    PASS();
 
    TEST("drop enabled reduces length");
@@ -958,6 +1045,24 @@ static int test_BotChatTaunt(void)
    ASSERT_STR(bot.bot_say_msg, "bye NULL");
    PASS();
 
+   TEST("victim netname NULL -> %%r can pick any other player");
+   reset_chat_state();
+   setup_mock_player(1, "TestBot");
+   setup_mock_player(3, "Other");
+   bot_edict = &mock_edicts[1];
+   bot_taunt_count = 1;
+   safe_strcopy(bot_taunt[0].text, sizeof(bot_taunt[0].text), "ask %r");
+   bot_taunt[0].can_modify = FALSE;
+   for (int i = 0; i < 20; i++)
+   {
+      setup_bot_for_chat_test(bot, bot_edict);
+      BotChatTaunt(bot, &mock_edicts[3]);  // leaves "Other" on the stack
+      bot.b_bot_say = FALSE;
+      BotChatTaunt(bot, &mock_edicts[2]);
+      ASSERT_STR(bot.bot_say_msg, "ask Other");
+   }
+   PASS();
+
    TEST("can_modify=TRUE with lowercase");
    reset_chat_state();
    bot_chat_lower_percent = 100;
@@ -1119,6 +1224,27 @@ static int test_BotChatWhine(void)
    bot_whine[0].can_modify = FALSE;
    BotChatWhine(bot);
    ASSERT_STR(bot.bot_say_msg, "curse NULL");
+   PASS();
+
+   TEST("killer netname NULL -> %%r can pick any other player");
+   reset_chat_state();
+   gpGlobals->time = 100.0;
+   setup_mock_player(1, "TestBot");
+   setup_mock_player(3, "Other");
+   bot_edict = &mock_edicts[1];
+   bot_whine_count = 1;
+   safe_strcopy(bot_whine[0].text, sizeof(bot_whine[0].text), "ask %r");
+   bot_whine[0].can_modify = FALSE;
+   for (int i = 0; i < 20; i++)
+   {
+      setup_bot_for_chat_test(bot, bot_edict);
+      bot.killer_edict = &mock_edicts[3];
+      BotChatWhine(bot);  // leaves "Other" on the stack
+      bot.b_bot_say = FALSE;
+      bot.killer_edict = &mock_edicts[2];
+      BotChatWhine(bot);
+      ASSERT_STR(bot.bot_say_msg, "ask Other");
+   }
    PASS();
 
    TEST("can_modify=TRUE with lowercase");
