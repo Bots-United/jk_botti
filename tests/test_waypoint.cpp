@@ -824,6 +824,19 @@ static int test_WaypointFindNearestGoal(void)
    }
    PASS();
 
+   TEST("no goal when route distances are not known");
+   reset_waypoint_state();
+   for (int i = 0; i < 3; i++)
+      setup_waypoint(i, Vector(100 * i, 0, 0), W_FL_CROUCH, 0);
+   ASSERT_INT(WaypointFindNearestGoal(NULL, 0, W_FL_CROUCH, 0, NULL, 0.0f, NULL), -1);
+   setup_route_matrix(2);
+   shortest_path[1] = WAYPOINT_MAX_DISTANCE;
+   ASSERT_INT(WaypointFindNearestGoal(NULL, -1, W_FL_CROUCH, 0, NULL, 0.0f, NULL), -1);
+   ASSERT_INT(WaypointFindNearestGoal(NULL, 2, W_FL_CROUCH, 0, NULL, 0.0f, NULL), -1);
+   ASSERT_INT(WaypointFindNearestGoal(NULL, 1, W_FL_CROUCH, 0, NULL, 0.0f, NULL), -1);
+   ASSERT_INT(WaypointFindNearestGoal(NULL, 0, W_FL_CROUCH, 0, NULL, 0.0f, NULL), 1);
+   PASS();
+
    TEST("skips src waypoint");
    reset_waypoint_state();
    setup_waypoint(0, Vector(0,0,0), W_FL_CROUCH, 0);
@@ -2468,6 +2481,48 @@ static int test_WaypointFindReachable(void)
 // Tests: WaypointFindItem
 // ============================================================
 
+// Engine measures the distance to the box of entity.
+static edict_t *find_entity_box_in_sphere(edict_t *pentStart, const float *origin, float radius)
+{
+   edict_t *pWorld = INDEXENT(0);
+
+   for (int i = pentStart ? ENTINDEX(pentStart) + 1 : 1; i < MOCK_MAX_EDICTS; i++)
+   {
+      edict_t *e = pWorld + i;
+      if (e->v.classname == 0)
+         continue;
+
+      const qboolean is_model = e->v.solid == SOLID_BSP;
+      const Vector v_min = is_model ? e->v.absmin : e->v.origin;
+      const Vector v_max = is_model ? e->v.absmax : e->v.origin;
+      Vector v_away;
+      for (int j = 0; j < 3; j++)
+         v_away[j] = origin[j] - fmaxf(v_min[j], fminf(v_max[j], origin[j]));
+
+      if (v_away.Length() <= radius)
+         return e;
+   }
+
+   return pWorld;
+}
+
+// Charger on a wall, like other brush models it has no origin.
+static edict_t *setup_charger(const char *classname)
+{
+   reset_waypoint_state();
+   box_world_reset();
+   g_engfuncs.pfnFindEntityInSphere = find_entity_box_in_sphere;
+
+   edict_t *e = setup_entity(classname, Vector(0, 0, 0));
+   e->v.solid = SOLID_BSP;
+   e->v.absmin = e->v.mins = Vector(484, 0, 20);
+   e->v.absmax = e->v.maxs = Vector(516, 8, 60);
+   e->v.size = e->v.maxs - e->v.mins;
+   box_edicts[num_boxes] = e;
+   add_box(484, 0, 20, 516, 8, 60);
+   return e;
+}
+
 static int test_WaypointFindItem(void)
 {
    printf("WaypointFindItem:\n");
@@ -2554,6 +2609,39 @@ static int test_WaypointFindItem(void)
       edict_t *e = setup_entity("func_recharge", Vector(10, 0, 0));
       edict_t *result = WaypointFindItem(0);
       ASSERT_PTR_EQ(result, e);
+   }
+   PASS();
+
+   TEST("chargers are searched from their real position");
+   for (int i = 0; i < 2; i++)
+   {
+      edict_t *e = setup_charger(i ? "func_recharge" : "func_healthcharger");
+      const int flag = i ? W_FL_ARMOR : W_FL_HEALTH;
+
+      setup_waypoint(0, Vector(500, 30, 36), flag, 0);
+      ASSERT_PTR_EQ(WaypointFindItem(0), e);
+
+      // battery is nearer than the charger
+      edict_t *pBattery = setup_entity("item_battery", Vector(500, 20, 36));
+      ASSERT_PTR_EQ(WaypointFindItem(0), i ? pBattery : e);
+      pBattery->v.origin = Vector(500, 65, 36);
+      ASSERT_PTR_EQ(WaypointFindItem(0), e);
+
+      // wall between waypoint and charger
+      add_box(400, 10, 0, 600, 12, 100);
+      ASSERT_PTR_EQ(WaypointFindItem(0), i ? pBattery : NULL);
+   }
+   PASS();
+
+   TEST("waypoint search finds chargers");
+   for (int i = 0; i < 4; i++)
+   {
+      setup_charger((i & 1) ? "func_recharge" : "func_healthcharger");
+      if (i & 2)
+         add_box(400, 10, 0, 600, 12, 100);
+      setup_waypoint(0, Vector(500, 30, 36), 0, 0);
+      WaypointSearchItems(NULL, waypoints[0].origin, 0);
+      ASSERT_INT(waypoints[0].flags, (i & 2) ? 0 : (i & 1) ? W_FL_ARMOR : W_FL_HEALTH);
    }
    PASS();
 
@@ -4179,6 +4267,61 @@ static int test_WaypointFindNearestGoalItemFiltering(void)
       Vector src(0, 0, 0);
       int idx = WaypointFindNearestGoal(NULL, -1, W_FL_CROUCH | W_FL_HEALTH, 0, NULL, 0.0f, &src);
       ASSERT_INT(idx, 1);
+   }
+   PASS();
+
+   TEST("other items at waypoint do not replace the wanted item");
+   {
+      const struct {
+         const char *classname;
+         int flag;
+         int itemflag;
+      } items[] = {
+         { "item_healthkit", W_FL_HEALTH, 0 },
+         { "item_battery", W_FL_ARMOR, 0 },
+         { "item_longjump", W_FL_LONGJUMP, 0 },
+         { "weapon_shotgun", W_FL_WEAPON, W_IFL_SHOTGUN },
+         { "weapon_gauss", W_FL_WEAPON, W_IFL_GAUSS },
+         { "ammo_buckshot", W_FL_AMMO, W_IFL_AMMO_BUCKSHOT },
+         { "ammo_rpgclip", W_FL_AMMO, W_IFL_AMMO_RPG },
+      };
+      const int count = sizeof(items) / sizeof(items[0]);
+      const Vector src(0, 0, 0);
+
+      for (int taken = 0; taken < count; taken++)
+      {
+         reset_waypoint_state();
+         for (int i = 0; i < count; i++)
+         {
+            setup_waypoint(0, Vector(0, 0, 0), waypoints[0].flags | items[i].flag, waypoints[0].itemflags | items[i].itemflag);
+            edict_t *e = setup_entity(items[i].classname, Vector(10 + i, 0, 0));
+            if (i == taken)
+               e->v.effects |= EF_NODRAW;
+         }
+
+         for (int i = 0; i < count; i++)
+         {
+            int out[1];
+            ASSERT_INT(WaypointFindNearestGoal(NULL, -1, items[i].flag, items[i].itemflag, NULL, 0.0f, &src), (i == taken) ? -1 : 0);
+            ASSERT_INT(WaypointFindRandomGoal(out, 1, NULL, items[i].flag, items[i].itemflag, NULL), (i == taken) ? 0 : 1);
+         }
+
+         // any item is enough when nothing special is wanted
+         ASSERT_INT(WaypointFindNearestGoal(NULL, -1, 0, 0, NULL, 0.0f, &src), 0);
+         // ammo or weapon for it
+         ASSERT_INT(WaypointFindNearestGoal(NULL, -1, W_FL_AMMO | W_FL_WEAPON, W_IFL_SHOTGUN | W_IFL_AMMO_BUCKSHOT, NULL, 0.0f, &src), 0);
+      }
+   }
+   PASS();
+
+   TEST("waypoint that matches by other flag needs any item");
+   reset_waypoint_state();
+   setup_waypoint(0, Vector(0, 0, 0), W_FL_LIFT_START | W_FL_ARMOR, 0);
+   {
+      const Vector src(0, 0, 0);
+      ASSERT_INT(WaypointFindNearestGoal(NULL, -1, W_FL_LIFT_START, 0, NULL, 0.0f, &src), -1);
+      setup_entity("item_battery", Vector(10, 0, 0));
+      ASSERT_INT(WaypointFindNearestGoal(NULL, -1, W_FL_LIFT_START, 0, NULL, 0.0f, &src), 0);
    }
    PASS();
 

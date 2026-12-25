@@ -106,6 +106,7 @@ static qboolean WaypointReachable(const Vector &v_src, const Vector &v_dest, con
 static qboolean WaypointConnectTeleports(void);
 static void WaypointSlowFloydsStop(void);
 static void WaypointRouteInit(qboolean ForceRebuild);
+static edict_t *WaypointFindItemOfType(int wpt_index, int flags, int itemflags);
 
 
 static void WaypointFreeBackup(void)
@@ -2138,15 +2139,17 @@ int WaypointFindNearestGoal(edict_t *pEntity, int src, int flags, int itemflags,
 
       if (waypoints[index].flags & (W_FL_LONGJUMP | W_FL_HEALTH | W_FL_ARMOR | W_FL_AMMO | W_FL_WEAPON))
       {
-         edict_t *wpt_item = WaypointFindItem(index);
+         edict_t *wpt_item = WaypointFindItemOfType(index, flags, itemflags);
          if ((wpt_item == NULL) || (wpt_item->v.effects & EF_NODRAW) || (wpt_item->v.frame > 0))
             continue;
       }
 
       if (pv_src != NULL)
          distance = (waypoints[index].origin - *pv_src).Length();
-      else
+      else if (WaypointIsRouteValid(src, index))
          distance = WaypointDistanceFromTo(src, index);
+      else
+         continue;  // distance is not known
 
       if (range > 0.0f && distance >= range)
          continue;
@@ -2203,7 +2206,7 @@ int WaypointFindRandomGoal(int *out_indexes, int max_indexes, edict_t *pEntity, 
 
       if (waypoints[index].flags & (W_FL_LONGJUMP | W_FL_HEALTH | W_FL_ARMOR | W_FL_AMMO | W_FL_WEAPON))
       {
-         edict_t *wpt_item = WaypointFindItem(index);
+         edict_t *wpt_item = WaypointFindItemOfType(index, flags, itemflags);
          if ((wpt_item == NULL) || (wpt_item->v.effects & EF_NODRAW) || (wpt_item->v.frame > 0))
             continue;
       }
@@ -2400,11 +2403,13 @@ static void WaypointSearchItems(edict_t *pEntity, const Vector &v_origin, int wp
 
    while ((pent = UTIL_FindEntityInSphere( pent, v_origin, radius )) != NULL)
    {
-      UTIL_TraceMove( v_origin, pent->v.origin, ignore_monsters,
+      Vector v_item = UTIL_GetOrigin(pent);
+
+      UTIL_TraceMove( v_origin, v_item, ignore_monsters,
                       pEntity ? pEntity->v.pContainingEntity : NULL, &tr );
 
-      // make sure entity is visible...
-      if (tr.flFraction > 0.999999f)
+      // make sure entity is visible, trace stops at the surface of chargers...
+      if (tr.flFraction > 0.999999f || tr.pHit == pent)
       {
          safe_strcopy(item_name, sizeof(item_name), STRING(pent->v.classname));
 
@@ -2414,7 +2419,7 @@ static void WaypointSearchItems(edict_t *pEntity, const Vector &v_origin, int wp
              (strcmp("item_longjump", item_name) == 0) ||
              ((GetWeaponItemFlag(item_name) != 0) && (pent->v.owner == NULL)))
          {
-            distance = (pent->v.origin - v_origin).Length();
+            distance = (v_item - v_origin).Length();
 
             if (distance < min_distance)
             {
@@ -2472,8 +2477,11 @@ static void WaypointSearchItems(edict_t *pEntity, const Vector &v_origin, int wp
 }
 
 
-edict_t *WaypointFindItem( int wpt_index )
+// Find available item at the waypoint. When goal flags are given, only item that matches with them.
+static edict_t *WaypointFindItemOfType(int wpt_index, int flags, int itemflags)
 {
+   const int all_items = W_FL_LONGJUMP | W_FL_HEALTH | W_FL_ARMOR | W_FL_AMMO | W_FL_WEAPON;
+   int wpt_flags = waypoints[wpt_index].flags & all_items;
    edict_t *pent = NULL;
    float radius = 40;
    TraceResult tr;
@@ -2486,26 +2494,35 @@ edict_t *WaypointFindItem( int wpt_index )
 
    min_distance = 99999.0;
 
+   // waypoint can match with the goal also by something else than items
+   if (wpt_flags & flags)
+      wpt_flags &= flags;
+
+   if (!itemflags)
+      itemflags = ~0;
+
    Vector v_origin = waypoints[wpt_index].origin;
    //********************************************************
    // look for the nearest health, armor, ammo, weapon, etc.
    //********************************************************
    while ((pent = UTIL_FindEntityInSphere( pent, v_origin, radius )) != NULL)
    {
-      UTIL_TraceMove( v_origin, pent->v.origin, ignore_monsters, NULL, &tr );
+      Vector v_item = UTIL_GetOrigin(pent);
+
+      UTIL_TraceMove( v_origin, v_item, ignore_monsters, NULL, &tr );
 
       // make sure entity is visible...
       if (((tr.flFraction > 0.999999f) || (tr.pHit == pent)) && !(pent->v.effects & EF_NODRAW) && !(pent->v.frame > 0))
       {
          safe_strcopy(item_name, sizeof(item_name), STRING(pent->v.classname));
 
-         if(((waypoints[wpt_index].flags & W_FL_HEALTH) && ((strncmp("item_health", item_name, 11) == 0) || strncmp("func_healthcharger", item_name, 18) == 0)) ||
-            ((waypoints[wpt_index].flags & W_FL_ARMOR) && ((strncmp("item_battery", item_name, 12) == 0) || strncmp("func_recharge", item_name, 13) == 0)) ||
-            ((waypoints[wpt_index].flags & W_FL_AMMO) && GetAmmoItemFlag(item_name) != 0) ||
-            ((waypoints[wpt_index].flags & W_FL_LONGJUMP) && strcmp("item_longjump", item_name) == 0) ||
-            ((waypoints[wpt_index].flags & W_FL_WEAPON) && GetWeaponItemFlag(item_name) != 0 && pent->v.owner == NULL))
+         if(((wpt_flags & W_FL_HEALTH) && ((strncmp("item_health", item_name, 11) == 0) || strncmp("func_healthcharger", item_name, 18) == 0)) ||
+            ((wpt_flags & W_FL_ARMOR) && ((strncmp("item_battery", item_name, 12) == 0) || strncmp("func_recharge", item_name, 13) == 0)) ||
+            ((wpt_flags & W_FL_AMMO) && (GetAmmoItemFlag(item_name) & itemflags) != 0) ||
+            ((wpt_flags & W_FL_LONGJUMP) && strcmp("item_longjump", item_name) == 0) ||
+            ((wpt_flags & W_FL_WEAPON) && (GetWeaponItemFlag(item_name) & itemflags) != 0 && pent->v.owner == NULL))
          {
-            distance = (pent->v.origin - v_origin).Length();
+            distance = (v_item - v_origin).Length();
 
             if (distance < min_distance)
             {
@@ -2517,6 +2534,12 @@ edict_t *WaypointFindItem( int wpt_index )
    }
 
    return nearest_pent;
+}
+
+
+edict_t *WaypointFindItem( int wpt_index )
+{
+   return WaypointFindItemOfType(wpt_index, 0, 0);
 }
 
 
