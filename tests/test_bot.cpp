@@ -304,12 +304,16 @@ static edict_t *mock_pfnCreateFakeClient(const char *netname)
    return mock_create_fake_client_result;
 }
 
+static float mock_forwardmove = 0.0f;
+static float mock_sidemove = 0.0f;
+
 static void mock_pfnRunPlayerMove(edict_t *fakeclient, const float *viewangles,
    float forwardmove, float sidemove, float upmove,
    unsigned short buttons, byte impulse, byte msec)
 {
-   (void)fakeclient; (void)viewangles; (void)forwardmove;
-   (void)sidemove; (void)upmove; (void)buttons; (void)impulse; (void)msec;
+   mock_forwardmove = forwardmove;
+   mock_sidemove = sidemove;
+   (void)fakeclient; (void)viewangles; (void)upmove; (void)buttons; (void)impulse; (void)msec;
 }
 
 static int mock_decal_index_ret = 1;
@@ -713,8 +717,13 @@ static int test_BotSpawnInit_resets_fields(void)
    bot.f_tripmine_deploy_end = 999;
    bot.last_sound_goal_waypoint = 12;
    bot.f_last_sound_goal_time = 55.0f;
+   bot.f_strafe_direction = 1.0f;
+   bot.f_strafe_time = 999;
 
    BotSpawnInit(bot);
+
+   ASSERT_FLOAT(bot.f_strafe_direction, 0.0f);
+   ASSERT_FLOAT(bot.f_strafe_time, 0.0f);
 
    ASSERT_INT(bot.jump_state, JUMP_NONE);
    ASSERT_INT(bot.camp_type, WPT_GOAL_NONE);
@@ -748,6 +757,22 @@ static int test_BotSpawnInit_resets_fields(void)
    ASSERT_TRUE(bot.current_weapon.iId == 0);
    ASSERT_FLOAT(bot.f_max_speed, 320.0f);
 
+   PASS();
+   return 0;
+}
+
+static int test_BotSpawnInit_not_attacked(void)
+{
+   TEST("BotSpawnInit: not recently attacked right after map start");
+   setup_engine_funcs();
+   edict_t *e = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, e);
+   gpGlobals->time = 1.0f;
+   BotSpawnInit(bot);
+   ASSERT_FALSE(BotLooksForEnemies(bot));
+   bot.f_last_time_attacked = gpGlobals->time;
+   ASSERT_TRUE(BotLooksForEnemies(bot));
    PASS();
    return 0;
 }
@@ -2942,6 +2967,66 @@ static int test_BotThink_grenade_reverse(void)
    return 0;
 }
 
+static int test_BotThink_moves_back_slowly(void)
+{
+   TEST("BotThink: backs away from grenade also on narrow path");
+   setup_engine_funcs();
+   edict_t *e = mock_alloc_edict();
+   bot_t bot;
+   setup_alive_bot(bot, e);
+   bot.curr_waypoint_index = 0;
+   num_waypoints = 1;
+   waypoints[0].flags = 0;
+   waypoints[0].origin = Vector(500, 0, 0);
+   bot.b_narrow_path = TRUE;
+   bot.v_prev_waypoint_origin = Vector(-100, 0, 0);
+   mock_random_float_ret = 1.0f;
+   bot.f_strafe_time = gpGlobals->time + 1.0f;
+   bot.f_grenade_found_time = gpGlobals->time;
+   bot.f_grenade_search_time = gpGlobals->time + 10.0f;
+   BotThink(bot);
+   ASSERT_TRUE(bot.b_not_maxspeed);
+   ASSERT_FLOAT_NEAR(mock_forwardmove, -250.0f, 0.1f);
+   ASSERT_FLOAT(mock_sidemove, 0.0f);
+   PASS();
+
+   TEST("BotThink: does not back over the edge next to the path");
+   for (int i = 0; i < 4; i++)
+   {
+      // 1: not facing along the path, 2: path has just started, 3: start of the path is not known
+      e->v.v_angle.y = e->v.ideal_yaw = (i == 1) ? 40 : 0;
+      e->v.origin.x = (i == 3) ? 100 : 0;
+      bot.v_prev_waypoint_origin = Vector((i == 2) ? -20 : (i == 3) ? 0 : -100, 0, 0);
+      BotThink(bot);
+      ASSERT_INT(mock_forwardmove < 0.0f, i == 0);
+      ASSERT_FLOAT(mock_sidemove, 0.0f);
+   }
+   e->v.v_angle.y = e->v.ideal_yaw = 0;
+   bot.curr_waypoint_index = -1;
+   BotThink(bot);
+   ASSERT_TRUE(mock_forwardmove > 0.0f);
+   PASS();
+
+   TEST("BotThinkFinalizeMovement: direction is kept at all speeds");
+   for (int i = 0; i < 8; i++)
+   {
+      const float move = (i & 1) ? -100.0f : 100.0f;
+      const float strafe = (i & 2) ? -1.0f : 1.0f;
+
+      bot.b_not_maxspeed = (i & 4) != 0;
+      bot.f_move_speed = move;
+      bot.f_strafe_direction = strafe;
+      BotThinkFinalizeMovement(bot);
+      ASSERT_TRUE(mock_forwardmove * move > 0.0f);
+      ASSERT_TRUE(mock_sidemove * strafe > 0.0f);
+      ASSERT_FLOAT_NEAR(sqrtf(mock_forwardmove * mock_forwardmove + mock_sidemove * mock_sidemove),
+                        bot.b_not_maxspeed ? 100.0f : 320.0f, 0.1f);
+   }
+   num_waypoints = 0;
+   PASS();
+   return 0;
+}
+
 // ============================================================
 // BotThink - door waypoint slows down
 // ============================================================
@@ -3192,6 +3277,33 @@ static int test_GetSpecificTeam_with_players(void)
    ASSERT_PTR_NOT_NULL(result);
    ASSERT_STR(result, "blue");
 
+   PASS();
+   return 0;
+}
+
+static int test_GetSpecificTeam_removed_team(void)
+{
+   TEST("GetSpecificTeam: team removed from the list is not selected");
+   setup_engine_funcs();
+   is_team_play = TRUE;
+   gpGlobals->maxClients = 2;
+   for (int i = 0; i < 2; i++)
+      mock_alloc_edict()->v.netname = (string_t)(long)"Player";
+   g_engfuncs.pfnGetInfoKeyBuffer = [](edict_t *e) -> char * {
+      static char teams[2][5] = { "red", "blue" };
+      return teams[e - &mock_edicts[1]];
+   };
+   g_engfuncs.pfnInfoKeyValue = [](char *infobuffer, char *) -> char * { return infobuffer; };
+
+   char teamstr[MAX_TEAMNAME_LENGTH];
+   g_team_limit = TRUE;
+   strcpy(g_team_list, "red;blue;green");
+   RecountTeams();
+   ASSERT_STR(GetSpecificTeam(teamstr, sizeof(teamstr), TRUE, FALSE, FALSE), "green");
+   strcpy(g_team_list, "red;blue");
+   RecountTeams();
+   ASSERT_INT(g_num_teams, 2);
+   ASSERT_TRUE(strcmp(GetSpecificTeam(teamstr, sizeof(teamstr), TRUE, FALSE, FALSE), "green") != 0);
    PASS();
    return 0;
 }
@@ -3506,6 +3618,118 @@ static int test_BotFindItem_func_button(void)
    return 0;
 }
 
+static edict_t *alloc_func_entity(const char *classname, const Vector &v_center)
+{
+   edict_t *pent = mock_alloc_edict();
+   mock_set_classname(pent, classname);
+   pent->v.solid = SOLID_BSP;
+   pent->v.mins = pent->v.absmin = v_center - Vector(5, 5, 5);
+   pent->v.maxs = pent->v.absmax = v_center + Vector(5, 5, 5);
+   pent->v.size = Vector(10, 10, 10);
+   return pent;
+}
+
+static void find_item_again(bot_t &bot)
+{
+   gpGlobals->time += 0.1f;
+   bot.f_find_item = 0;
+   BotFindItem(bot);
+}
+
+static int test_BotFindItem_station_in_use(void)
+{
+   const Vector v_front(40, 0, 28);
+   const Vector v_side(40, 30, 28);
+
+   for (int is_health = 0; is_health < 2; is_health++)
+   {
+      const char *name = is_health ? "func_healthcharger" : "func_recharge";
+      const char *other_name = is_health ? "func_recharge" : "func_healthcharger";
+
+      setup_engine_funcs();
+      edict_t *e = mock_alloc_edict();
+      bot_t bot;
+      setup_bot_for_test(bot, e);
+      qboolean &b_use = is_health ? bot.b_use_health_station : bot.b_use_HEV_station;
+      qboolean &b_use_other = is_health ? bot.b_use_HEV_station : bot.b_use_health_station;
+      float &stat = is_health ? e->v.health : e->v.armorvalue;
+      e->v.health = e->v.armorvalue = 50;
+
+      TEST("BotFindItem: other func_ entities do not stop using station");
+      edict_t *station = alloc_func_entity(name, v_front);
+      edict_t *empty = alloc_func_entity(name, v_side);
+      empty->v.frame = 1;
+      alloc_func_entity("func_wall", v_side);
+      alloc_func_entity("func_door", v_side);
+      for (int i = 0; i < 3; i++)
+      {
+         find_item_again(bot);
+         ASSERT_TRUE(b_use);
+         ASSERT_VEC(bot.v_use_target, v_front.x, v_front.y, v_front.z);
+      }
+      PASS();
+
+      TEST("BotFindItem: only one station is used at a time");
+      edict_t *other = alloc_func_entity(other_name, v_front - Vector(1, 0, 0));
+      find_item_again(bot);
+      ASSERT_TRUE(b_use);
+      ASSERT_FALSE(b_use_other);
+      ASSERT_VEC(bot.v_use_target, v_front.x, v_front.y, v_front.z);
+      PASS();
+
+      TEST("BotFindItem: station is left when empty or not needed");
+      station->v.frame = 1;
+      find_item_again(bot);
+      ASSERT_FALSE(b_use);
+      ASSERT_TRUE(b_use_other);
+      other->v.frame = 1;
+      station->v.frame = 0;
+      find_item_again(bot);
+      find_item_again(bot);
+      ASSERT_TRUE(b_use);
+      ASSERT_FALSE(b_use_other);
+      stat = 100;
+      find_item_again(bot);
+      ASSERT_FALSE(b_use);
+      PASS();
+   }
+   return 0;
+}
+
+static int test_BotFindItem_two_buttons(void)
+{
+   TEST("BotFindItem: second button does not cancel the first");
+   setup_engine_funcs();
+   edict_t *e = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, e);
+   alloc_func_entity("func_button", Vector(40, 0, 28));
+   alloc_func_entity("func_button", Vector(40, 30, 28));
+   mock_trace_hull_fn = [](const float *, const float *, int, int, edict_t *, TraceResult *ptr) {
+      ptr->flFraction = 0.5f;
+      ptr->pHit = &mock_edicts[2];
+   };
+   find_item_again(bot);
+   ASSERT_TRUE(bot.b_use_button);
+   ASSERT_VEC(bot.v_use_target, 40, 0, 28);
+   find_item_again(bot);
+   ASSERT_FALSE(bot.b_use_button);
+   PASS();
+
+   TEST("BotFindItem: button next to station in use is not aimed at");
+   alloc_func_entity("func_healthcharger", Vector(41, 0, 28));
+   bot.f_use_button_time = -10;
+   bot.b_use_health_station = TRUE;
+   bot.v_use_target = Vector(41, 0, 28);
+   e->v.health = 50;
+   find_item_again(bot);
+   ASSERT_TRUE(bot.b_use_health_station);
+   ASSERT_FALSE(bot.b_use_button);
+   ASSERT_VEC(bot.v_use_target, 41, 0, 28);
+   PASS();
+   return 0;
+}
+
 static int test_BotFindItem_item_longjump(void)
 {
    TEST("BotFindItem: item_longjump -> pickup when no LJ");
@@ -3690,6 +3914,40 @@ static int test_BotCheckLogoSpraying_right_wall(void)
    return 0;
 }
 
+static int test_BotCheckLogoSpraying_directions(void)
+{
+   TEST("BotCheckLogoSpraying: wall is searched around the bot");
+   for (int wall = -90; wall <= 180; wall += 90)
+   {
+      if (wall == 0)
+         continue;
+
+      setup_engine_funcs();
+      edict_t *e = mock_alloc_edict();
+      bot_t bot;
+      setup_bot_for_test(bot, e);
+      e->v.v_angle = Vector(20, 90, 0);
+      e->v.ideal_yaw = 45;
+      bot.b_spray_logo = TRUE;
+      bot.f_spray_logo_time = gpGlobals->time;
+
+      // vectors of some other player
+      gpGlobals->v_forward = Vector(0, 0, 1);
+      gpGlobals->v_right = Vector(0, 0, -1);
+
+      static Vector v_wall;
+      v_wall = UTIL_AnglesToForward(Vector(0, 90 + wall, 0));
+      mock_trace_hull_fn = [](const float *v1, const float *v2, int, int, edict_t *, TraceResult *ptr) {
+         ptr->flFraction = (DotProduct(Vector(v2) - Vector(v1), v_wall) > 90.0f) ? 0.5f : 1.0f;
+      };
+      BotCheckLogoSpraying(bot);
+      ASSERT_FLOAT_NEAR(UTIL_WrapAngle(e->v.ideal_yaw - (90 + wall)), 0.0f, 0.1f);
+      ASSERT_TRUE(bot.b_spray_logo);
+   }
+   PASS();
+   return 0;
+}
+
 static int test_BotCheckLogoSpraying_floor(void)
 {
    TEST("BotCheckLogoSpraying: no walls -> floor spray");
@@ -3799,6 +4057,27 @@ static int test_BotJustWanderAround_tripmine_runaway(void)
    ASSERT_FLOAT(bot.f_move_speed, 0.0f);
    ASSERT_FALSE(bot.b_see_tripmine);
 
+   PASS();
+   return 0;
+}
+
+static int test_BotJustWanderAround_tripmine_direction(void)
+{
+   TEST("BotJustWanderAround: turns directly away from tripmine");
+   for (int yaw = -180; yaw < 180; yaw += 45)
+   {
+      setup_engine_funcs();
+      edict_t *e = mock_alloc_edict();
+      bot_t bot;
+      setup_bot_for_test(bot, e);
+      bot.f_find_item = gpGlobals->time + 999;
+      e->v.ideal_yaw = yaw;
+      bot.b_see_tripmine = TRUE;
+      bot.tripmine_edict = mock_alloc_edict();
+      bot.v_tripmine = Vector(100, 100, 0);
+      BotJustWanderAround(bot, 10.0f);
+      ASSERT_FLOAT_NEAR(e->v.ideal_yaw, -135.0f, 0.1f);
+   }
    PASS();
    return 0;
 }
@@ -4104,6 +4383,7 @@ static int test_BotDoRandom_jump_start(void)
 
    ASSERT_TRUE(FBitSet(e->v.button, IN_JUMP));
    ASSERT_INT(bot.prev_random_type, 1);
+   ASSERT_TRUE(bot.f_random_jump_time >= gpGlobals->time + 0.3f);
    PASS();
 
    TEST("BotDoRandom: no random jump on the way to jump over a gap");
@@ -5056,6 +5336,72 @@ static int test_BotFindItem_ammo_pickup(void)
 
    ASSERT_PTR_EQ(bot.pBotPickupItem, ammo);
 
+   PASS();
+   return 0;
+}
+
+static edict_t *find_ammo(bot_t &bot, const char *classname, int ammo_9mm, int grenades)
+{
+   setup_engine_funcs();
+   edict_t *e = mock_alloc_edict();
+   setup_bot_for_test(bot, e);
+   e->v.weapons = 1 << VALVE_WEAPON_MP5;
+
+   for (int i = 0; i < 32; i++)
+      weapon_defs[i].iAmmo1 = weapon_defs[i].iAmmo2 = -1;
+   weapon_defs[VALVE_WEAPON_MP5].iAmmo1 = 1;
+   weapon_defs[VALVE_WEAPON_MP5].iAmmo2 = 2;
+   weapon_defs[VALVE_WEAPON_GLOCK].iAmmo1 = 1;
+   bot.m_rgAmmo[1] = ammo_9mm;
+   bot.m_rgAmmo[2] = grenades;
+
+   edict_t *ammo = mock_alloc_edict();
+   mock_set_classname(ammo, classname);
+   ammo->v.origin = Vector(100, 0, 0);
+   BotFindItem(bot);
+   return bot.pBotPickupItem;
+}
+
+static int test_BotFindItem_ammo_type(void)
+{
+   bot_t bot;
+   bot_weapon_t old_defs[32];
+   memcpy(old_defs, weapon_defs, sizeof(old_defs));
+
+   TEST("BotFindItem: ammo is picked up only when it is the one low");
+   ASSERT_PTR_NOT_NULL(find_ammo(bot, "ammo_9mmAR", 0, 10));
+   ASSERT_PTR_NULL(find_ammo(bot, "ammo_9mmAR", 250, 0));
+   ASSERT_PTR_NOT_NULL(find_ammo(bot, "ammo_ARgrenades", 250, 0));
+   ASSERT_PTR_NULL(find_ammo(bot, "ammo_ARgrenades", 0, 10));
+   PASS();
+
+   memcpy(weapon_defs, old_defs, sizeof(old_defs));
+   return 0;
+}
+
+static int test_BotFindItem_slot_reused(void)
+{
+   TEST("BotFindItem: other entity in the slot of the item is not it");
+   setup_engine_funcs();
+   edict_t *e = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, e);
+   e->v.health = 50;
+   edict_t *item = mock_alloc_edict();
+   mock_set_classname(item, "item_healthkit");
+   item->v.origin = Vector(100, 0, 0);
+   item->serialnumber = 7;
+   BotFindItem(bot);
+   ASSERT_PTR_EQ(bot.pBotPickupItem, item);
+   BotFindItem_CheckTimeout(bot);
+   ASSERT_PTR_EQ(bot.pBotPickupItem, item);
+   ASSERT_TRUE(BotFindItem_IsStillWanted(bot));
+
+   item->serialnumber++;
+   ASSERT_FALSE(BotFindItem_IsStillWanted(bot));
+   BotFindItem_CheckTimeout(bot);
+   ASSERT_PTR_NULL(bot.pBotPickupItem);
+   ASSERT_FALSE(BotIsIgnoringItem(bot, item));
    PASS();
    return 0;
 }
@@ -6071,6 +6417,7 @@ int main(void)
 
    // BotSpawnInit
    fail |= test_BotSpawnInit_resets_fields();
+   fail |= test_BotSpawnInit_not_attacked();
    fail |= test_BotSpawnInit_wander_dir();
 
    // BotPickName
@@ -6113,6 +6460,7 @@ int main(void)
    fail |= test_GetSpecificTeam_both_flags_null();
    fail |= test_GetSpecificTeam_neither_flag_null();
    fail |= test_GetSpecificTeam_with_players();
+   fail |= test_GetSpecificTeam_removed_team();
    fail |= test_GetSpecificTeam_only_count_bots();
 
    // BotInFieldOfView
@@ -6154,6 +6502,7 @@ int main(void)
    fail |= test_BotCheckLogoSpraying_not_spraying();
    fail |= test_BotCheckLogoSpraying_forward_wall();
    fail |= test_BotCheckLogoSpraying_right_wall();
+   fail |= test_BotCheckLogoSpraying_directions();
    fail |= test_BotCheckLogoSpraying_floor();
 
    // BotLookForGrenades
@@ -6180,6 +6529,8 @@ int main(void)
    fail |= test_BotFindItem_nodraw_weapon();
    fail |= test_BotFindItem_func_recharge();
    fail |= test_BotFindItem_func_button();
+   fail |= test_BotFindItem_station_in_use();
+   fail |= test_BotFindItem_two_buttons();
    fail |= test_BotFindItem_item_longjump();
    fail |= test_BotFindItem_closer_tripmine();
    fail |= test_BotFindItem_func_ladder_no_waypoints();
@@ -6203,6 +6554,7 @@ int main(void)
    fail |= test_BotThink_sets_need_init_on_alive();
    fail |= test_BotThink_sets_flags();
    fail |= test_BotThink_grenade_reverse();
+   fail |= test_BotThink_moves_back_slowly();
    fail |= test_BotThink_door_waypoint_slows();
    fail |= test_BotThink_crouch_waypoint();
    fail |= test_BotThink_recently_attacked_resets_pause();
@@ -6213,6 +6565,7 @@ int main(void)
    // BotJustWanderAround
    fail |= test_BotJustWanderAround_edge_jump();
    fail |= test_BotJustWanderAround_tripmine_runaway();
+   fail |= test_BotJustWanderAround_tripmine_direction();
    fail |= test_BotJustWanderAround_health_station_active();
    fail |= test_BotJustWanderAround_looks_at_station();
    fail |= test_BotJustWanderAround_health_station_timeout();
@@ -6272,6 +6625,8 @@ int main(void)
    fail |= test_BotFindItem_weapon_low_ammo();
    fail |= test_BotFindItem_weapon_full_ammo();
    fail |= test_BotFindItem_ammo_pickup();
+   fail |= test_BotFindItem_ammo_type();
+   fail |= test_BotFindItem_slot_reused();
    fail |= test_BotFindItem_pickup_cleared_nodraw();
    fail |= test_BotFindItem_func_outside_fov();
 

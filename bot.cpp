@@ -158,7 +158,7 @@ static void BotSpawnInit_TimersAndPhysics( bot_t &pBot )
 
 static void BotSpawnInit_CombatState( bot_t &pBot )
 {
-   pBot.f_last_time_attacked = 0;
+   pBot.f_last_time_attacked = -10.0f;  // map time starts near zero
 
    pBot.eagle_secondary_state = 0;
 
@@ -281,6 +281,8 @@ static void BotSpawnInit_BehaviorAndInventory( bot_t &pBot )
    pBot.wander_dir = (RANDOM_LONG2(1, 100) <= 50) ? WANDER_LEFT : WANDER_RIGHT;
 
    pBot.f_move_direction = 1;
+   pBot.f_strafe_direction = 0.0;  // not strafing
+   pBot.f_strafe_time = 0.0;
 
    pBot.f_exit_water_time = 0.0;
    pBot.f_enter_water_time = 0.0;
@@ -560,7 +562,7 @@ char * GetSpecificTeam(char * teamstr, size_t slen, qboolean get_smallest, qbool
    int find_index = -1;
    int find_count = get_smallest ? 9999 : -1;
 
-   for(int i = 0; i < MAX_TEAMS; i++)
+   for(int i = 0; i < g_num_teams; i++)
    {
       if(*g_team_names[i] && !TeamInTeamBlockList(g_team_names[i]))
       {
@@ -1019,8 +1021,6 @@ static void BotCreate_InitializeState(int index, edict_t *BotEnt,
    pBot.chat_swap_percent = bot_chat_swap_percent;
    pBot.chat_lower_percent = bot_chat_lower_percent;
    pBot.logo_percent = bot_logo_percent;
-   pBot.f_strafe_direction = 0.0;  // not strafing
-   pBot.f_strafe_time = 0.0;
 
    pBot.bot_skill = skill - 1;  // 0 based for array indexes
    pBot.weapon_skill = skill;
@@ -1192,6 +1192,13 @@ static qboolean BotFindItemCheckFuncLadder(bot_t &pBot, edict_t *pent,
 }
 
 
+// Stations and buttons share v_use_target
+static qboolean BotIsUsingEntity(const bot_t &pBot)
+{
+   return pBot.b_use_health_station || pBot.b_use_HEV_station || pBot.b_use_button;
+}
+
+
 // Returns: 0=no match, 1=matched not usable, 2=can_pickup
 static int BotFindItemCheckCharger(bot_t &pBot, edict_t *pent, const char *item_name,
                                     float distance, int angle_to_entity, qboolean is_health)
@@ -1203,10 +1210,14 @@ static int BotFindItemCheckCharger(bot_t &pBot, edict_t *pent, const char *item_
    qboolean &b_use_station = is_health ? pBot.b_use_health_station : pBot.b_use_HEV_station;
    float &f_use_time = is_health ? pBot.f_use_health_time : pBot.f_use_HEV_time;
 
-   if (strcmp(charger_name, item_name) != 0 || !(stat < stat_max) || pent->v.frame != 0)
+   if (strcmp(charger_name, item_name) != 0)
+      return 0;
+
+   if (!(stat < stat_max) || pent->v.frame != 0)
    {
-      // don't need or can't use this item...
-      b_use_station = FALSE;
+      // don't need or can't use this item, but another station can be in use
+      if (!(stat < stat_max) || pBot.v_use_target == UTIL_GetOriginWithExtent(pBot, pent))
+         b_use_station = FALSE;
       return 0;
    }
 
@@ -1215,7 +1226,7 @@ static int BotFindItemCheckCharger(bot_t &pBot, edict_t *pent, const char *item_
    {
       // check if close enough and facing it directly...
       if ((distance < PLAYER_SEARCH_RADIUS) &&
-          (angle_to_entity <= 10))
+          (angle_to_entity <= 10) && !BotIsUsingEntity(pBot))
       {
          b_use_station = TRUE;
          f_use_time = gpGlobals->time;
@@ -1257,7 +1268,7 @@ static qboolean BotFindItemCheckFuncButton(bot_t &pBot, edict_t *pent, const cha
       {
          // check if close enough and facing it directly...
          if ((distance < PLAYER_SEARCH_RADIUS) &&
-             (angle_to_entity <= 10))
+             (angle_to_entity <= 10) && !BotIsUsingEntity(pBot))
          {
             pBot.b_use_button = TRUE;
             pBot.b_lift_moving = FALSE;
@@ -1279,8 +1290,9 @@ static qboolean BotFindItemCheckFuncButton(bot_t &pBot, edict_t *pent, const cha
    }
    else
    {
-      // don't need or can't use this item...
-      pBot.b_use_button = FALSE;
+      // don't need or can't use this item, but another button might have been selected just now
+      if (pBot.f_use_button_time < gpGlobals->time)
+         pBot.b_use_button = FALSE;
       return FALSE;
    }
 }
@@ -1354,14 +1366,10 @@ static qboolean BotFindItemCheckAmmo(bot_t &pBot, edict_t *pent, int itemflag)
       {
          if(BotPrimaryAmmoLow(pBot, pSelect[select_index]) == AMMO_LOW)
             can_pickup = TRUE;
-         else if(BotSecondaryAmmoLow(pBot, pSelect[select_index]) == AMMO_LOW)
-            can_pickup = TRUE;
       }
       else if(itemflag & pSelect[select_index].ammo2_waypoint_flag)
       {
-         if(BotPrimaryAmmoLow(pBot, pSelect[select_index]) == AMMO_LOW)
-            can_pickup = TRUE;
-         else if(BotSecondaryAmmoLow(pBot, pSelect[select_index]) == AMMO_LOW)
+         if(BotSecondaryAmmoLow(pBot, pSelect[select_index]) == AMMO_LOW)
             can_pickup = TRUE;
       }
 
@@ -1582,9 +1590,11 @@ qboolean BotIsIgnoringItem(const bot_t &pBot, const edict_t *pItem)
 
 
 // Taken weaponbox is removed, others are hidden until they respawn.
-static qboolean BotFindItem_IsTaken(const edict_t *pItem)
+static qboolean BotFindItem_IsTaken(const bot_t &pBot)
 {
-   return FNullEnt(pItem) || pItem->free || (pItem->v.effects & EF_NODRAW);
+   const edict_t *pItem = pBot.pBotPickupItem;
+
+   return FNullEnt(pItem) || pItem->free || pItem->serialnumber != pBot.pickup_item_serial || (pItem->v.effects & EF_NODRAW);
 }
 
 
@@ -1593,7 +1603,7 @@ static qboolean BotFindItem_IsStillWanted(bot_t &pBot)
 {
    edict_t *pItem = pBot.pBotPickupItem;
 
-   if (BotFindItem_IsTaken(pItem) ||
+   if (BotFindItem_IsTaken(pBot) ||
        // chargers, buttons and ladders are not kept, but searched again
        !BotFindItem_CanUse(pBot, pItem, STRING(pItem->v.classname)))
       return FALSE;
@@ -1612,7 +1622,7 @@ static void BotFindItem_CheckTimeout(bot_t &pBot)
    if (pBot.pBotPickupItem == NULL || pBot.f_last_item_found <= 0)
       return;
 
-   if (BotFindItem_IsTaken(pBot.pBotPickupItem))
+   if (BotFindItem_IsTaken(pBot))
    {
       pBot.f_last_item_found = -1;
       pBot.pBotPickupItem = NULL;
@@ -1666,6 +1676,7 @@ static qboolean BotFindItemCheckCurrent(bot_t &pBot)
 static void BotFindItem_SetPickupTarget(bot_t &pBot, edict_t *pPickupEntity)
 {
    pBot.pBotPickupItem = pPickupEntity;  // save the item bot is trying to get
+   pBot.pickup_item_serial = pPickupEntity->serialnumber;
    pBot.f_last_item_found = gpGlobals->time;
 
    // turning needs to continue on next frame, but func_ items need a new search
@@ -1912,15 +1923,17 @@ static void BotCheckLogoSpraying(bot_t &pBot)
    if (pBot.b_spray_logo)  // trying to spray a logo?
    {
       Vector v_src, v_dest, angle;
+      Vector v_forward, v_right, v_up;
       TraceResult tr;
 
       // find the nearest wall to spray logo on (or floor)...
 
       angle = pEdict->v.v_angle;
       angle.x = 0;  // pitch is level horizontally
+      UTIL_MakeVectorsPrivate(angle, v_forward, v_right, v_up);
 
       v_src = pEdict->v.origin + pEdict->v.view_ofs;
-      v_dest = v_src + UTIL_AnglesToForward(angle) * 100;
+      v_dest = v_src + v_forward * 100;
 
       UTIL_TraceMove( v_src, v_dest, dont_ignore_monsters,
                       pEdict->v.pContainingEntity, &tr);
@@ -1930,11 +1943,11 @@ static void BotCheckLogoSpraying(bot_t &pBot)
          // already facing the correct yaw, just set pitch...
          pEdict->v.idealpitch = RANDOM_FLOAT2(0.0, 30.0) - 15.0;
       }
-      else if (!BotCheckLogoSpraying_TraceWallDirection(pEdict, v_src, gpGlobals->v_right, 100))  // to the right
+      else if (!BotCheckLogoSpraying_TraceWallDirection(pEdict, v_src, v_right, 100))  // to the right
       {
-         if (!BotCheckLogoSpraying_TraceWallDirection(pEdict, v_src, gpGlobals->v_right * -1, 100))  // to the left
+         if (!BotCheckLogoSpraying_TraceWallDirection(pEdict, v_src, v_right * -1, 100))  // to the left
          {
-            if (!BotCheckLogoSpraying_TraceWallDirection(pEdict, v_src, gpGlobals->v_forward * -1, 100))  // behind
+            if (!BotCheckLogoSpraying_TraceWallDirection(pEdict, v_src, v_forward * -1, 100))  // behind
             {
                // on the ground...
 
@@ -2223,12 +2236,8 @@ static qboolean BotJustWander_HandleTripmines(bot_t &pBot)
       }
       else  // run away!!!
       {
-         Vector tripmine_angles;
-
-         tripmine_angles = UTIL_VecToAngles( pBot.v_tripmine - pEdict->v.origin );
-
          // face away from the tripmine
-         pEdict->v.ideal_yaw += 180;  // rotate 180 degrees
+         pEdict->v.ideal_yaw = UTIL_VecToAngles( pEdict->v.origin - pBot.v_tripmine ).y;
 
          BotFixIdealYaw(pEdict);
 
@@ -2595,7 +2604,7 @@ static void BotDoRandomMovement_ExecuteAction(bot_t &pBot, qboolean jump, qboole
          pBot.f_random_jump_time = pBot.f_random_jump_duck_end + RANDOM_FLOAT2(0.3, 0.6); // don't try too often
       }
       else
-         pBot.f_random_jump_time = pBot.f_random_jump_duck_end + RANDOM_FLOAT2(0.3, 0.6); // don't try too often
+         pBot.f_random_jump_time = gpGlobals->time + RANDOM_FLOAT2(0.3, 0.6); // don't try too often
 
       return;
    }
@@ -2980,6 +2989,26 @@ static qboolean BotIsStoppingLadderJump(const bot_t &pBot)
 }
 
 
+// Next to a drop only the way that bot came along is safe to back up.
+static qboolean BotCanBackAway(const bot_t &pBot)
+{
+   if (!pBot.b_narrow_path)
+      return TRUE;
+
+   if (pBot.curr_waypoint_index == -1 || pBot.v_prev_waypoint_origin.is_zero_vector())
+      return FALSE;
+
+   const edict_t *pEdict = pBot.pEdict;
+   Vector v_path = waypoints[pBot.curr_waypoint_index].origin - pBot.v_prev_waypoint_origin;
+
+   v_path.z = 0;
+   v_path = v_path.Normalize();
+
+   return DotProduct(v_path, UTIL_AnglesToForward(Vector(0, pEdict->v.v_angle.y, 0))) > 0.98f &&
+          DotProduct(v_path, pEdict->v.origin - pBot.v_prev_waypoint_origin) > 48.0f;
+}
+
+
 static void BotThinkFinalizeMovement(bot_t &pBot)
 {
    edict_t *pEdict = pBot.pEdict;
@@ -3020,7 +3049,7 @@ static void BotThinkFinalizeMovement(bot_t &pBot)
       calc.x = f_strafe_speed;
       calc.y = pBot.f_move_speed;
 
-      calc = calc.Normalize() * (pBot.b_on_ladder || pBot.b_not_maxspeed ? pBot.f_move_speed : pBot.f_max_speed);
+      calc = calc.Normalize() * (pBot.b_on_ladder || pBot.b_not_maxspeed ? fabsf(pBot.f_move_speed) : pBot.f_max_speed);
 
       f_strafe_speed = calc.x;
       pBot.f_move_speed = calc.y;
@@ -3200,8 +3229,9 @@ void BotThink( bot_t &pBot )
    if (pBot.f_grenade_found_time + 1.0 > gpGlobals->time && !BotIsHoldingForLift(pBot))
    {
       // move backwards for 1.0 second after seeing a grenade...
-      pBot.f_move_speed = -pBot.f_move_speed;
-      pBot.f_strafe_direction = RANDOM_FLOAT2(0, 1) * (pBot.f_strafe_direction>=0?1:-1);
+      if (BotCanBackAway(pBot))
+         pBot.f_move_speed = -pBot.f_move_speed;
+      pBot.f_strafe_direction = pBot.b_narrow_path ? 0.0f : RANDOM_FLOAT2(0, 1) * (pBot.f_strafe_direction>=0?1:-1);
 
       // disable normal strafe code until we have cleared grenade
       pBot.f_strafe_time = gpGlobals->time + 2.0f;
