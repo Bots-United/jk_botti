@@ -50,7 +50,7 @@ void SaveSound(edict_t * pEdict, const Vector & origin, int volume, int channel,
    int bot_index = -1;
 
    // Picked up ammo and used chargers play the sound themselves and do not tell who caused it.
-   // If no player owns the entity, mark close bot as owner.
+   // If no player owns the entity, mark close bot as owner. Rocket without player owner is from func_tankrocket.
    for (int i = 0; i < 32; i++)
    {
       if(bots[i].is_used)
@@ -68,7 +68,7 @@ void SaveSound(edict_t * pEdict, const Vector & origin, int volume, int channel,
 
          float distance = (bots[i].pEdict->v.origin - origin).Length();
 
-         if(distance < min_distance)
+         if(distance < min_distance && !FClassnameIs(pEdict, "rpg_rocket"))
          {
             min_distance = distance;
             bot_index = i;

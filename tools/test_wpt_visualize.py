@@ -179,9 +179,12 @@ class WptVisualizeTest(unittest.TestCase):
             for tool in (SVG, HTML):
                 with self.subTest(number=number, tool=tool):
                     self.check_error(tool, 'does not exist', self.wpt, '--wpt', number)
-        for text, option in (('--radius', '--radius=0'), ('--radius', '--radius=-5'),
-                             ('--radius', '--radius=nan'), ('--center', '--center=1,2'),
-                             ('--z-range', '--z-range=1'), ('--z-range', '--z-range=a,b')):
+        for option in ('--radius=0', '--radius=-5', '--radius=nan', '--radius=inf'):
+            for tool in (SVG, HTML):
+                with self.subTest(option=option, tool=tool):
+                    self.check_error(tool, '--radius', self.wpt, '--wpt', '0', option)
+        for text, option in (('--center', '--center=1,2'), ('--z-range', '--z-range=1'),
+                             ('--z-range', '--z-range=a,b')):
             with self.subTest(option=option):
                 self.check_error(SVG, text, self.wpt, '--wpt', '0', option)
 

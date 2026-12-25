@@ -219,7 +219,9 @@ int select(int count, fd_set *restrict readable, fd_set *restrict writable, fd_s
    ready = real_select(count, readable, writable, failed, &now);
    if (ready == 0)
    {
-      move_forward(duration(timeout->tv_sec, 0) + duration(timeout->tv_usec / 1000000, timeout->tv_usec % 1000000 * 1000));
+      int64_t ns = duration(timeout->tv_sec, 0) + duration(timeout->tv_usec / 1000000, timeout->tv_usec % 1000000 * 1000);
+
+      move_forward(ns < MAX_SECONDS * SECOND ? ns : MAX_SECONDS * SECOND);
       *timeout = now;
    }
    return ready;

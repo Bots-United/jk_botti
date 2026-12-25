@@ -272,7 +272,7 @@ class RunTest(unittest.TestCase):
         self.assertLess(time.monotonic() - begin, 45)
         self.assertEqual(status, 1)
         self.assertIn('Problems:\n  old hang server 1: crashed or did not stop.\n', output)
-        self.assertTrue(output.endswith('whole --time:\n  old hang server 1\n  old slow server 1\n'), output)
+        self.assertTrue(output.endswith('whole --time:\n  old slow server 1\n'), output)
         self.assert_child_is_stopped()
 
     def test_problems(self):
@@ -640,7 +640,7 @@ class FastClockTests:
         self.assertFalse(os.path.exists(self.done))
         for name in ('nanosleep', 'sleep', 'select'):
             with self.subTest(name):
-                self.assertGreaterEqual(self.run_edge(name, '1000')[0], 100000000)
+                self.assertEqual(self.run_edge(name, '1000')[0], 100000000)
 
     def test_select_does_not_search_symbols(self):
         self.assertEqual(self.run_edge('select', '1000')[1], 0)

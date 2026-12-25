@@ -4,6 +4,7 @@
 #include <memory.h>
 #include <math.h>
 #include <limits.h>
+#include <float.h>
 
 #include "geneticalg.h"
 
@@ -361,9 +362,11 @@ static int fitness_sort(const void *va, const void *vb)
    return (a->m_fitness > b->m_fitness) - (a->m_fitness < b->m_fitness);
 }
 
-// NaN has no sort order and would spoil the fitness sums, use the lowest real fitness instead
-static void replace_nan_fitness(CPopulation &population)
+// NaN has no sort order and would spoil the fitness sums, use the lowest real fitness instead.
+// Infinite and huge values are limited, so that the sums are finite.
+static void replace_bad_fitness(CPopulation &population)
 {
+   const double limit = DBL_MAX / 4 / population.get_size();
    int i;
    double lowest = 0.0;
    bool found = false;
@@ -377,9 +380,13 @@ static void replace_nan_fitness(CPopulation &population)
       }
    }
 
-   for (i = 0; i < population.get_size(); i++)
-      if (isnan(population.get_fitness_of(i)))
-         population.get_individual(i)->m_fitness = lowest;
+   for (i = 0; i < population.get_size(); i++) {
+      double fitness = population.get_fitness_of(i);
+
+      if (isnan(fitness))
+         fitness = lowest;
+      population.get_individual(i)->m_fitness = fmax(-limit, fmin(limit, fitness));
+   }
 }
 
 CPopulation *CGeneticAlgorithm::epoch(CPopulation &old_pop, CPopulation &new_pop)
@@ -416,7 +423,7 @@ CPopulation *CGeneticAlgorithm::epoch(CPopulation &old_pop, CPopulation &new_pop
    // reset the appropriate variables
    reset_fitness_values();
 
-   replace_nan_fitness(*m_population);
+   replace_bad_fitness(*m_population);
 
    // sort the population (for scaling and elitism)
    qsort(m_population->get_individual(0), m_population->get_size(), sizeof(CGenome), fitness_sort);

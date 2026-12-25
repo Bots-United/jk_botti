@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <math.h>
 #include <limits.h>
+#include <float.h>
 
 #include "test_common.h"
 
@@ -309,6 +310,57 @@ static int test_CGeneticAlgorithm(void)
       ASSERT_TRUE(old_pop.get_fitness_of(9) == -1.0);
       ASSERT_TRUE(ga.m_worst_fitness == -9.0);
       ASSERT_TRUE(ga.m_total_fitness == -(1 + 2 + 3 + 5 + 6 + 7 + 8 + 9 + 9 + 9));
+   }
+   PASS();
+
+   TEST("epoch with infinite and huge fitness");
+   {
+      static const double fitness[][4] = {
+         { 1.0, INFINITY, 2.0, 3.0 }, { 1.0, -INFINITY, 2.0, 3.0 }, { NAN, -INFINITY, INFINITY, 1.0 },
+         { INFINITY, INFINITY, INFINITY, INFINITY }, { -INFINITY, -INFINITY, -INFINITY, -INFINITY },
+         { DBL_MAX, DBL_MAX, -DBL_MAX, -DBL_MAX } };
+
+      for (unsigned int k = 0; k < sizeof(fitness) / sizeof(fitness[0]); k++) {
+         CPopulation old_pop(4, 5);
+         CPopulation new_pop(4, 5);
+         CGeneticAlgorithm ga(0.2, 0.7);
+
+         for (int i = 0; i < 4; i++)
+            old_pop.get_individual(i)->m_fitness = fitness[k][i];
+
+         ASSERT_PTR_NOT_NULL(ga.epoch(old_pop, new_pop));
+         for (int i = 1; i < 4; i++)
+            ASSERT_TRUE(old_pop.get_fitness_of(i - 1) <= old_pop.get_fitness_of(i));
+         ASSERT_TRUE(isfinite(ga.m_total_fitness));
+         ASSERT_TRUE(isfinite(ga.m_total_fitness - ga.m_worst_fitness * 4));
+      }
+   }
+   PASS();
+
+   TEST("infinite fitness is always or never selected");
+   {
+      fast_random_seed(42);
+      CPopulation old_pop(4, 5);
+      CPopulation new_pop(4, 5);
+      CGeneticAlgorithm ga(0.2, 0.7);
+
+      for (int i = 0; i < 4; i++)
+         old_pop.get_individual(i)->m_fitness = i + 1;
+      old_pop.get_individual(1)->m_fitness = INFINITY;
+      ASSERT_PTR_NOT_NULL(ga.epoch(old_pop, new_pop));
+      ga.m_population = &old_pop;
+      for (int i = 0; i < 100; i++)
+         ASSERT_PTR_EQ(ga.get_individual_random_weighted(), old_pop.get_individual(3));
+
+      int count[4] = { 0, 0, 0, 0 };
+
+      old_pop.get_individual(3)->m_fitness = -INFINITY;
+      ASSERT_PTR_NOT_NULL(ga.epoch(old_pop, new_pop));
+      ga.m_population = &old_pop;
+      for (int i = 0; i < 100; i++)
+         count[ga.get_individual_random_weighted() - old_pop.get_individual(0)]++;
+      ASSERT_INT(count[0], 0);
+      ASSERT_TRUE(count[1] > 0 && count[2] > 0 && count[3] > 0);
    }
    PASS();
 

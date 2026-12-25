@@ -447,6 +447,8 @@ def main():
     parser.add_argument('--output', '-o', default='-', help='Output HTML file')
 
     args = parser.parse_args()
+    if not (args.radius > 0 and math.isfinite(args.radius)):
+        parser.error('--radius must be more than 0')
 
     wpt_data = read_wpt(args.wpt_file)
     waypoints = wpt_data['waypoints']
