@@ -2404,7 +2404,7 @@ static qboolean BotIsGoodTimeForTripmine(bot_t &pBot)
       return FALSE;
 
    if (pBot.curr_waypoint_index == -1 || (waypoints[pBot.curr_waypoint_index].flags &
-       (W_FL_LADDER | W_FL_DOOR | W_FL_CROUCH | W_FL_LIFT_START | W_FL_LIFT_END | W_FL_TELEPORT)))
+       (W_FL_LADDER | W_FL_CROUCH | W_FL_LIFT_START | W_FL_LIFT_END | W_FL_TELEPORT)))
       return FALSE;
 
    // walk away from the mine to direction where bot is already going to

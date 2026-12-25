@@ -3785,9 +3785,6 @@ void WaypointPrintInfo(edict_t *pEntity)
    if (flags & W_FL_LADDER)
       ClientPrint(pEntity, HUD_PRINTNOTIFY, "This waypoint is on a ladder\n");
 
-   if (flags & W_FL_DOOR)
-      ClientPrint(pEntity, HUD_PRINTNOTIFY, "This is a door waypoint\n");
-
    if (flags & W_FL_HEALTH)
       ClientPrint(pEntity, HUD_PRINTNOTIFY, "There is health near this waypoint\n");
 

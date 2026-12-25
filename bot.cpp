@@ -2916,12 +2916,6 @@ static void BotThinkAdjustSpeedForWaypoint(bot_t &pBot)
    // does the bot have a waypoint?
    if (pBot.curr_waypoint_index != -1 && pBot.jump_state == JUMP_NONE)
    {
-      // check if the next waypoint is a door waypoint...
-      if (waypoints[pBot.curr_waypoint_index].flags & W_FL_DOOR)
-      {
-         pBot.f_move_speed = pBot.f_max_speed / 3;  // slow down for doors
-      }
-
       // check if the next waypoint is a ladder waypoint... (item is taken first)
       if ((waypoints[pBot.curr_waypoint_index].flags & W_FL_LADDER) && pBot.pBotPickupItem == NULL && !BotWaitForLadder(pBot))
       {

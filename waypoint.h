@@ -19,7 +19,7 @@
 #define W_FL_JUMP        (1<<2) /* jump waypoint */
 #define W_FL_LADDER      (1<<3)  /* waypoint on a ladder */
 //#define W_FL_OLDLIFT   (1<<4)  /* wait for lift to be down before approaching this waypoint */
-#define W_FL_DOOR        (1<<5)  /* wait for door to open */
+//#define W_FL_DOOR      (1<<5)  /* reserved, waypoint files of jk_botti 0.20-0.23 can have it */
 
 #define W_FL_LONGJUMP    (1<<6)  /* item (longjump) */
 #define W_FL_HEALTH      (1<<7)  /* health kit (or wall mounted) location */
