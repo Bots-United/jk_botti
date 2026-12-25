@@ -109,6 +109,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6
+      - name: Install packages
+        run: .github/scripts/apt_install.sh gcc-i686-linux-gnu libc6:i386
       - name: Run tests of tools
         run: python3 -m unittest discover tools
 

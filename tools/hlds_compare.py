@@ -17,6 +17,12 @@ Usage:
 Version is anything that git understands, or '.' for the working tree. The
 others are compared to the first one. Use 'name=version' to select the name that
 is printed. Metamod has to be installed in HLDS. Linux only.
+
+With --fast servers do not wait for the clock, and --time is in seconds of the
+game. Starting takes about a second, after that game runs over 100 times faster
+on a free processor. --binary has to be the server itself, not a script that runs
+other programs before it. Bots get stuck more in long games, so use the same time
+when results are compared.
 """
 
 import argparse
@@ -35,6 +41,9 @@ import time
 
 REPOSITORY = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CROSS_COMPILER = 'i686-linux-gnu-'
+COMPILER_32BIT = ['gcc', '-m32']
+FAST_CLOCK = os.path.join(REPOSITORY, 'tools', 'fast_clock.c')
+START_TIME = 120  # seconds for --fast server to run without getting ready
 QUIT_TIME = 15  # seconds for server to stop by itself
 COPY_SIZE = 1024 * 1024  # larger files are linked
 
@@ -372,6 +381,16 @@ def build_version(directory, variant, make_args, log_path):
     return plugin
 
 
+def build_fast_clock(path):
+    """32-bit library, like the server."""
+    compiler = [CROSS_COMPILER + 'gcc'] if shutil.which(CROSS_COMPILER + 'gcc') else COMPILER_32BIT
+    command = compiler + ['-O2', '-shared', '-fPIC', '-o', path, FAST_CLOCK, '-ldl']
+    try:
+        subprocess.run(command, check=True)
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise SystemExit('cannot build %s: %s' % (FAST_CLOCK, error))
+
+
 def link_files(source, target, skip):
     """Make directory with everything in source except logs.
 
@@ -440,7 +459,11 @@ def create_server(hlds, game, target, version_directory, plugin, map_name, confi
             file.write(text)
 
 
-def start_server(directory, args, map_name, port, log):
+def done_path(directory):
+    return os.path.join(directory, 'fast_clock_done')
+
+
+def start_server(directory, args, map_name, port, log, fast_clock=None):
     command = [os.path.join('.', args.binary), '-game', args.game, '-insecure', '-nomaster', '-noipx',
                '-maxplayers', str(min(32, args.bots + 2)), '+ip', '127.0.0.1', '-port', str(port),
                '+localinfo', 'mm_gamedll', args.gamedll,
@@ -450,6 +473,9 @@ def start_server(directory, args, map_name, port, log):
     environment['LD_LIBRARY_PATH'] = '.:' + environment.get('LD_LIBRARY_PATH', '')
     # engine needs executable stack, new glibc does not allow it without this
     environment.setdefault('GLIBC_TUNABLES', 'glibc.rtld.execstack=2')
+    if fast_clock:
+        preload = ' '.join(filter(None, (fast_clock, environment.get('LD_PRELOAD'))))
+        environment.update(LD_PRELOAD=preload, FAST_CLOCK_SECONDS=str(args.time), FAST_CLOCK_DONE=done_path(directory))
     return subprocess.Popen(command, cwd=directory, env=environment, bufsize=0, stdin=subprocess.PIPE,
                             stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
@@ -462,34 +488,35 @@ def kill_server(process):
         pass
 
 
-def run_servers(jobs, run_time, max_running, start):
-    """Run each job for run_time seconds. start(job, slot) returns process, slots are not shared."""
+def run_servers(jobs, run_time, max_running, start, is_done=lambda job: False):
+    """Run each job until is_done(job), at most run_time seconds. start(job, slot) returns process, slots are not shared."""
     waiting = list(jobs)
-    running = {}  # slot: [process, time to quit, asked to quit]
+    running = {}  # slot: [process, time to quit, asked to quit, job]
 
     try:
         while waiting or running:
             for slot in range(max_running):
                 if waiting and slot not in running:
-                    running[slot] = [start(waiting.pop(0), slot), time.monotonic() + run_time, False]
+                    job = waiting.pop(0)
+                    running[slot] = [start(job, slot), time.monotonic() + run_time, False, job]
 
             time.sleep(0.1)
 
             for slot, item in list(running.items()):
-                process, end, is_quitting = item
+                process, end, is_quitting, job = item
                 if process.poll() is not None:
                     process.stdin.close()
                     del running[slot]
                 elif is_quitting and time.monotonic() > end + QUIT_TIME:
                     kill_server(process)
-                elif not is_quitting and time.monotonic() > end:
-                    item[2] = True
+                elif not is_quitting and (time.monotonic() > end or is_done(job)):
+                    item[1:3] = time.monotonic(), True
                     try:
                         process.stdin.write(b'quit\n')
                     except BrokenPipeError:
                         pass
     finally:
-        for process, _, _ in running.values():
+        for process, _, _, _ in running.values():
             kill_server(process)
             process.wait()
             process.stdin.close()
@@ -523,6 +550,12 @@ def compare(args):
     config = bot_config(args.bots, args.skills, args.autowaypoint, extra)
 
     try:
+        fast_clock = None
+        if args.fast:
+            os.makedirs(work)
+            fast_clock = os.path.join(work, 'fast_clock.so')
+            build_fast_clock(fast_clock)
+
         plugins = {}
         for name, ref in versions:
             print('building %s' % name, flush=True)
@@ -536,17 +569,25 @@ def compare(args):
                 for map_name in args.maps for name in names]
         max_running = min(args.jobs, len(jobs))
 
+        def server_directory(job):
+            return os.path.join(work, '%s.%s.%d' % job)
+
         def start(job, slot):
             name, map_name, number = job
-            directory = os.path.join(work, '%s.%s.%d' % job)
+            directory = server_directory(job)
             create_server(hlds, args.game, directory, os.path.join(work, 'src', name), plugins[name], map_name,
                           config, args.waypoints)
             with open(os.path.join(output, log_name(name, map_name, number)), 'wb') as log:
-                return start_server(directory, args, map_name, args.port + slot, log)
+                return start_server(directory, args, map_name, args.port + slot, log, fast_clock)
 
-        print('running %d servers, %d at the same time, about %d s' %
-              (len(jobs), max_running, math.ceil(len(jobs) / max_running) * args.time), flush=True)
-        run_servers(jobs, args.time, max_running, start)
+        if args.fast:
+            print('running %d servers, %d at the same time' % (len(jobs), max_running), flush=True)
+            run_servers(jobs, args.time + START_TIME, max_running, start,
+                        lambda job: os.path.exists(done_path(server_directory(job))))
+        else:
+            print('running %d servers, %d at the same time, about %d s' %
+                  (len(jobs), max_running, math.ceil(len(jobs) / max_running) * args.time), flush=True)
+            run_servers(jobs, args.time, max_running, start)
     finally:
         if not args.keep:
             shutil.rmtree(work, ignore_errors=True)
@@ -584,6 +625,7 @@ def parse_args(arguments):
     parser.add_argument('--maps', type=names, help='names separated with comma')
     parser.add_argument('--servers', type=positive, default=8, help='servers for each version and map (default 8)')
     parser.add_argument('--time', type=positive, default=120, help='seconds that each server runs (default 120)')
+    parser.add_argument('--fast', action='store_true', help='do not wait for the clock, --time is in the game')
     parser.add_argument('--jobs', type=positive, default=os.cpu_count() or 1,
                         help='servers at the same time (default is number of processors)')
     parser.add_argument('--bots', type=positive, default=6, help='bots on each server, up to 32 (default 6)')
