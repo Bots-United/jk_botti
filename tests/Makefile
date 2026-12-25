@@ -124,6 +124,9 @@ test_bot_config_init: $(BOT_CONFIG_INIT_OBJS)
 BOT_MODELS_OBJS = engine_mock.o test_bot_models.o \
 	util.o safe_snprintf.o random_num.o
 
+test_bot_models.o: test_bot_models.cpp ../bot_models.cpp windows.h
+	${CXX} ${TEST_CXXFLAGS} -I. -c $< -o $@
+
 test_bot_models: $(BOT_MODELS_OBJS)
 	${CXX} $(COVERAGE_FLAGS) -o $@ $(BOT_MODELS_OBJS) -lm
 

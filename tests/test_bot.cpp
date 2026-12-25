@@ -3280,6 +3280,33 @@ static int test_BotCreate_skin_already_used(void)
    return 0;
 }
 
+static int test_BotCreate_long_skin_name(void)
+{
+   TEST("BotCreate: listenserver accepts long custom model name");
+   setup_engine_funcs();
+   g_engfuncs.pfnIsDedicatedServer = []() -> int { return 0; };
+
+   number_skins = 1;
+   strcpy(bot_skins[0].model_name, "abcdefghijklmnopqrstuvwxyz12345");
+   bot_skins[0].skin_used = FALSE;
+
+   edict_t *fake = mock_alloc_edict();
+   mock_create_fake_client_result = fake;
+   fake->v.netname = (string_t)(long)"TestBot";
+
+   BotCreate("abcdefghijklmnopqrstuvwxyz12345", "TestBot", 3, 100, 200, -1);
+
+   int idx = -1;
+   for (int i = 0; i < 32; i++)
+      if (bots[i].is_used) { idx = i; break; }
+
+   ASSERT_TRUE(idx >= 0);
+   ASSERT_STR(bots[idx].skin, "abcdefghijklmnopqrstuvwxyz12345");
+
+   PASS();
+   return 0;
+}
+
 static int test_BotCreate_skill_from_lvl_tag(void)
 {
    TEST("BotCreate: [lvl4] tag -> extracts skill=4");
@@ -6047,6 +6074,7 @@ int main(void)
    fail |= test_BotCreate_picks_name_when_null();
    fail |= test_BotCreate_level_tag();
    fail |= test_BotCreate_skin_already_used();
+   fail |= test_BotCreate_long_skin_name();
    fail |= test_BotCreate_skill_from_lvl_tag();
    fail |= test_BotCreate_add_level_tag();
 

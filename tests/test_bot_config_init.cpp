@@ -170,6 +170,44 @@ static int test_logo_no_trailing_newline(void)
    return 0;
 }
 
+static int test_logo_crlf(void)
+{
+   TEST("BotLogoInit: CRLF file, blank lines skipped");
+   reset_config_state();
+   create_temp_file("logo1\r\n\r\nlogo2\r\n", tmp_logo_path, sizeof(tmp_logo_path));
+
+   BotLogoInit();
+   ASSERT_INT(num_logos, 2);
+   ASSERT_STR(bot_logos[0], "logo1");
+   ASSERT_STR(bot_logos[1], "logo2");
+
+   PASS();
+   return 0;
+}
+
+static int test_long_line_is_one_entry(void)
+{
+   char content[256];
+
+   TEST("BotLogoInit/BotNameInit: long line is one entry");
+   reset_config_state();
+   memset(content, 'a', 200);
+   strcpy(&content[200], "\nsecond\n");
+   create_temp_file(content, tmp_logo_path, sizeof(tmp_logo_path));
+   create_temp_file(content, tmp_name_path, sizeof(tmp_name_path));
+
+   BotLogoInit();
+   ASSERT_INT(num_logos, 2);
+   ASSERT_STR(bot_logos[1], "second");
+
+   BotNameInit();
+   ASSERT_INT(number_names, 2);
+   ASSERT_STR(bot_names[1], "second");
+
+   PASS();
+   return 0;
+}
+
 static int test_logo_truncation(void)
 {
    TEST("BotLogoInit: long logo name truncated to 15 chars");
@@ -402,6 +440,7 @@ int main(void)
    fail |= test_logo_blank_lines_skipped();
    fail |= test_logo_newline_strip();
    fail |= test_logo_no_trailing_newline();
+   fail |= test_logo_crlf();
    fail |= test_logo_truncation();
    fail |= test_logo_max_limit();
 
@@ -417,6 +456,7 @@ int main(void)
    fail |= test_name_high_ascii_removed();
    fail |= test_name_duplicates_skipped();
    fail |= test_line_starting_with_nul();
+   fail |= test_long_line_is_one_entry();
 
    cleanup_temp_files();
 

@@ -73,7 +73,6 @@ void LoadBotChat(void)
    FILE *bfp;
    char filename[256];
    char buffer[256];
-   char *stat;
    int section = -1;
    int i, length;
 
@@ -99,24 +98,14 @@ void LoadBotChat(void)
 
    while (bfp != NULL)
    {
-      stat = fgets(buffer, 80, bfp);
-
-      if (stat == NULL)
+      if (!UTIL_ReadLine(bfp, buffer, sizeof(buffer)))
       {
          fclose(bfp);
          bfp = NULL;
          continue;
       }
 
-      buffer[80] = 0;  // truncate lines longer than 80 characters
-
       length = strlen(buffer);
-
-      if (length > 0 && buffer[length-1] == '\n')
-      {
-         buffer[length-1] = 0;  // remove '\n'
-         length--;
-      }
 
       if (strcmp(buffer, "[bot_chat]") == 0)
       {
@@ -165,7 +154,7 @@ static void BotTrimBlanks(const char *in_string, char *out_string, int sizeof_ou
 
    dest=&out_string[0];
 
-   while ((pos < sizeof_out_string) && (in_string[pos]))
+   while ((dest < &out_string[sizeof_out_string-1]) && (in_string[pos]))
    {
       *dest++ = in_string[pos];
       pos++;
@@ -267,14 +256,14 @@ static void BotDropCharacter(const char *in_string, char *out_string, int sizeof
 
    pos = RANDOM_LONG2(1, len-1);  // don't drop position zero
 
-   is_bad = !isalpha(out_string[pos]) || (out_string[pos-1] == '%');
+   is_bad = !isalpha((unsigned char)out_string[pos]) || (out_string[pos-1] == '%');
    for (count = 0; is_bad && count < len && count < 20; count++)
    {
       pos = RANDOM_LONG2(1, len-1);
-      is_bad = !isalpha(out_string[pos]) || (out_string[pos-1] == '%');
+      is_bad = !isalpha((unsigned char)out_string[pos]) || (out_string[pos-1] == '%');
    }
 
-   if (count < len && count < 20)
+   if (!is_bad)
    {
       src = &out_string[pos+1];
       dest = &out_string[pos];
@@ -300,14 +289,14 @@ static void BotSwapCharacter(const char *in_string, char *out_string, int sizeof
 
    pos = RANDOM_LONG2(1, len-2);  // don't swap position zero
 
-   is_bad = !isalpha(out_string[pos]) || !isalpha(out_string[pos+1]) || (out_string[pos-1] == '%');
+   is_bad = !isalpha((unsigned char)out_string[pos]) || !isalpha((unsigned char)out_string[pos+1]) || (out_string[pos-1] == '%');
    for (count = 0; is_bad && count < len && count < 20; count++)
    {
       pos = RANDOM_LONG2(1, len-2);
-      is_bad = !isalpha(out_string[pos]) || !isalpha(out_string[pos+1]) || (out_string[pos-1] == '%');
+      is_bad = !isalpha((unsigned char)out_string[pos]) || !isalpha((unsigned char)out_string[pos+1]) || (out_string[pos-1] == '%');
    }
 
-   if (count < len && count < 20)
+   if (!is_bad)
    {
       temp = out_string[pos];
       out_string[pos] = out_string[pos+1];
@@ -349,7 +338,7 @@ static void BotChatName(const char *original_name, char *out_name, int sizeof_ou
       pos=0;
       while ((pos < sizeof_out_name) && (out_name[pos]))
       {
-         out_name[pos] = tolower(out_name[pos]);
+         out_name[pos] = tolower((unsigned char)out_name[pos]);
          pos++;
       }
    }
@@ -393,7 +382,7 @@ static void BotChatText(const char *in_text, char *out_text, int sizeof_out_text
       pos=0;
       while (temp_text[pos])
       {
-         temp_text[pos] = tolower(temp_text[pos]);
+         temp_text[pos] = tolower((unsigned char)temp_text[pos]);
          pos++;
       }
    }
@@ -569,7 +558,10 @@ void BotChatTaunt(bot_t &pBot, edict_t *victim_edict)
          BotChatName(temp_name, chat_name, sizeof(chat_name));
       }
       else
+      {
+         temp_name[0] = 0;
          safe_strcopy(chat_name, sizeof(chat_name), "NULL");
+      }
 
       bot_name = STRING(pBot.pEdict->v.netname);
 
@@ -612,7 +604,10 @@ void BotChatWhine(bot_t &pBot)
             BotChatName(temp_name, chat_name, sizeof(chat_name));
          }
          else
+         {
+            temp_name[0] = 0;
             safe_strcopy(chat_name, sizeof(chat_name), "NULL");
+         }
 
          bot_name = STRING(pEdict->v.netname);
 
