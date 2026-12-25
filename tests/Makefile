@@ -9,8 +9,10 @@ ifneq ($(findstring clang++,$(CXX)),)
 GCOV ?= $(subst clang++,llvm-cov,$(CXX_NAME))$(comma)gcov
 # lcov takes generated functions of clang, at line 0, as errors
 LCOV_IGNORE = ,format,category
+CXXFLAGS ?= -Wall -Wno-write-strings
 else
-GCOV ?= $(subst g++,gcov,$(CXX_NAME))
+GCOV ?= $(or $(subst g++,gcov,$(CXX_NAME)),gcov)
+CXXFLAGS ?= -Wall -Wno-write-strings -Wno-class-memaccess
 endif
 
 PARENT_INCLUDES = -I"../metamod" -I"../common" -I"../dlls" -I"../engine" -I"../pm_shared"
