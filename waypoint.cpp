@@ -106,6 +106,7 @@ static qboolean WaypointReachable(const Vector &v_src, const Vector &v_dest, con
 static qboolean WaypointConnectTeleports(void);
 static void WaypointSlowFloydsStop(void);
 static void WaypointRouteInit(qboolean ForceRebuild);
+static edict_t *WaypointFindItemOfType(int wpt_index, int flags, int itemflags);
 
 
 static void WaypointFreeBackup(void)
@@ -310,7 +311,7 @@ void WaypointInit(void)
 // Returns TRUE when path was not there already.
 static qboolean WaypointAddPath(short int add_index, short int path_index)
 {
-   int i;
+   int i, free_index = -1;
 
    if((waypoints[add_index].flags | waypoints[path_index].flags) & W_FL_DELETED)
    {
@@ -322,12 +323,17 @@ static qboolean WaypointAddPath(short int add_index, short int path_index)
 
    for(i = 0; i < p.last_idx_used; i++)
    {
-      if(p.index[i] == -1 || p.index[i] == path_index)
-      {
-         qboolean is_new = p.index[i] != path_index;
-         p.index[i] = path_index;
-         return is_new;
-      }
+      if(p.index[i] == path_index)
+         return FALSE;
+
+      if(p.index[i] == -1 && free_index == -1)
+         free_index = i;
+   }
+
+   if(free_index != -1)
+   {
+      p.index[free_index] = path_index;
+      return TRUE;
    }
 
    if(i >= MAX_PATH_INDEX)
@@ -1367,9 +1373,9 @@ static qboolean WaypointAddSpawnItems(void)
             if((waypoints[j].origin - spawnpoints[i].origin).Length() < 50.0)
             {
                // just add flags and return
-               if(waypoints[j].flags != spawnpoints[i].flags)
+               if((waypoints[j].flags | spawnpoints[i].flags) != waypoints[j].flags)
                   flags_updated++;
-               if(waypoints[j].itemflags != spawnpoints[i].itemflags)
+               if((waypoints[j].itemflags | spawnpoints[i].itemflags) != waypoints[j].itemflags)
                   itemflags_updated++;
 
                waypoints[j].flags |= spawnpoints[i].flags;
@@ -1409,7 +1415,8 @@ static qboolean WaypointAddSpawnItems(void)
    {
       UTIL_ConsolePrintf("Added total %d map-object based waypoints and updated flags for %d!\n", count, flags_updated + itemflags_updated);
 
-      if (count)
+      // items cannot be saved without the repairs under them, they are found again on next map start
+      if (count && !g_waypoint_repaired)
          g_waypoint_updated = TRUE;
    }
 
@@ -2133,15 +2140,17 @@ int WaypointFindNearestGoal(edict_t *pEntity, int src, int flags, int itemflags,
 
       if (waypoints[index].flags & (W_FL_LONGJUMP | W_FL_HEALTH | W_FL_ARMOR | W_FL_AMMO | W_FL_WEAPON))
       {
-         edict_t *wpt_item = WaypointFindItem(index);
+         edict_t *wpt_item = WaypointFindItemOfType(index, flags, itemflags);
          if ((wpt_item == NULL) || (wpt_item->v.effects & EF_NODRAW) || (wpt_item->v.frame > 0))
             continue;
       }
 
       if (pv_src != NULL)
          distance = (waypoints[index].origin - *pv_src).Length();
-      else
+      else if (WaypointIsRouteValid(src, index))
          distance = WaypointDistanceFromTo(src, index);
+      else
+         continue;  // distance is not known
 
       if (range > 0.0f && distance >= range)
          continue;
@@ -2198,7 +2207,7 @@ int WaypointFindRandomGoal(int *out_indexes, int max_indexes, edict_t *pEntity, 
 
       if (waypoints[index].flags & (W_FL_LONGJUMP | W_FL_HEALTH | W_FL_ARMOR | W_FL_AMMO | W_FL_WEAPON))
       {
-         edict_t *wpt_item = WaypointFindItem(index);
+         edict_t *wpt_item = WaypointFindItemOfType(index, flags, itemflags);
          if ((wpt_item == NULL) || (wpt_item->v.effects & EF_NODRAW) || (wpt_item->v.frame > 0))
             continue;
       }
@@ -2395,11 +2404,13 @@ static void WaypointSearchItems(edict_t *pEntity, const Vector &v_origin, int wp
 
    while ((pent = UTIL_FindEntityInSphere( pent, v_origin, radius )) != NULL)
    {
-      UTIL_TraceMove( v_origin, pent->v.origin, ignore_monsters,
+      Vector v_item = UTIL_GetOrigin(pent);
+
+      UTIL_TraceMove( v_origin, v_item, ignore_monsters,
                       pEntity ? pEntity->v.pContainingEntity : NULL, &tr );
 
-      // make sure entity is visible...
-      if (tr.flFraction > 0.999999f)
+      // make sure entity is visible, trace stops at the surface of chargers...
+      if (tr.flFraction > 0.999999f || tr.pHit == pent)
       {
          safe_strcopy(item_name, sizeof(item_name), STRING(pent->v.classname));
 
@@ -2409,7 +2420,7 @@ static void WaypointSearchItems(edict_t *pEntity, const Vector &v_origin, int wp
              (strcmp("item_longjump", item_name) == 0) ||
              ((GetWeaponItemFlag(item_name) != 0) && (pent->v.owner == NULL)))
          {
-            distance = (pent->v.origin - v_origin).Length();
+            distance = (v_item - v_origin).Length();
 
             if (distance < min_distance)
             {
@@ -2467,8 +2478,11 @@ static void WaypointSearchItems(edict_t *pEntity, const Vector &v_origin, int wp
 }
 
 
-edict_t *WaypointFindItem( int wpt_index )
+// Find available item at the waypoint. When goal flags are given, only item that matches with them.
+static edict_t *WaypointFindItemOfType(int wpt_index, int flags, int itemflags)
 {
+   const int all_items = W_FL_LONGJUMP | W_FL_HEALTH | W_FL_ARMOR | W_FL_AMMO | W_FL_WEAPON;
+   int wpt_flags = waypoints[wpt_index].flags & all_items;
    edict_t *pent = NULL;
    float radius = 40;
    TraceResult tr;
@@ -2481,26 +2495,35 @@ edict_t *WaypointFindItem( int wpt_index )
 
    min_distance = 99999.0;
 
+   // waypoint can match with the goal also by something else than items
+   if (wpt_flags & flags)
+      wpt_flags &= flags;
+
+   if (!itemflags)
+      itemflags = ~0;
+
    Vector v_origin = waypoints[wpt_index].origin;
    //********************************************************
    // look for the nearest health, armor, ammo, weapon, etc.
    //********************************************************
    while ((pent = UTIL_FindEntityInSphere( pent, v_origin, radius )) != NULL)
    {
-      UTIL_TraceMove( v_origin, pent->v.origin, ignore_monsters, NULL, &tr );
+      Vector v_item = UTIL_GetOrigin(pent);
+
+      UTIL_TraceMove( v_origin, v_item, ignore_monsters, NULL, &tr );
 
       // make sure entity is visible...
       if (((tr.flFraction > 0.999999f) || (tr.pHit == pent)) && !(pent->v.effects & EF_NODRAW) && !(pent->v.frame > 0))
       {
          safe_strcopy(item_name, sizeof(item_name), STRING(pent->v.classname));
 
-         if(((waypoints[wpt_index].flags & W_FL_HEALTH) && ((strncmp("item_health", item_name, 11) == 0) || strncmp("func_healthcharger", item_name, 18) == 0)) ||
-            ((waypoints[wpt_index].flags & W_FL_ARMOR) && ((strncmp("item_battery", item_name, 12) == 0) || strncmp("func_recharge", item_name, 13) == 0)) ||
-            ((waypoints[wpt_index].flags & W_FL_AMMO) && GetAmmoItemFlag(item_name) != 0) ||
-            ((waypoints[wpt_index].flags & W_FL_LONGJUMP) && strcmp("item_longjump", item_name) == 0) ||
-            ((waypoints[wpt_index].flags & W_FL_WEAPON) && GetWeaponItemFlag(item_name) != 0 && pent->v.owner == NULL))
+         if(((wpt_flags & W_FL_HEALTH) && ((strncmp("item_health", item_name, 11) == 0) || strncmp("func_healthcharger", item_name, 18) == 0)) ||
+            ((wpt_flags & W_FL_ARMOR) && ((strncmp("item_battery", item_name, 12) == 0) || strncmp("func_recharge", item_name, 13) == 0)) ||
+            ((wpt_flags & W_FL_AMMO) && (GetAmmoItemFlag(item_name) & itemflags) != 0) ||
+            ((wpt_flags & W_FL_LONGJUMP) && strcmp("item_longjump", item_name) == 0) ||
+            ((wpt_flags & W_FL_WEAPON) && (GetWeaponItemFlag(item_name) & itemflags) != 0 && pent->v.owner == NULL))
          {
-            distance = (pent->v.origin - v_origin).Length();
+            distance = (v_item - v_origin).Length();
 
             if (distance < min_distance)
             {
@@ -2512,6 +2535,12 @@ edict_t *WaypointFindItem( int wpt_index )
    }
 
    return nearest_pent;
+}
+
+
+edict_t *WaypointFindItem( int wpt_index )
+{
+   return WaypointFindItemOfType(wpt_index, 0, 0);
 }
 
 
@@ -3091,7 +3120,8 @@ qboolean WaypointLoad(edict_t *pEntity)
    // if file exists, read the waypoint structure from it
    if (bfp != NULL)
    {
-      gzread(bfp, &header, sizeof(header));
+      if (gzread(bfp, &header, sizeof(header)) != (int)sizeof(header))
+         header.filetype[0] = 0;
 
       header.filetype[7] = 0;
       if (strcmp(header.filetype, WAYPOINT_MAGIC) == 0)
@@ -3113,19 +3143,20 @@ qboolean WaypointLoad(edict_t *pEntity)
          {
             WaypointInit();  // remove any existing waypoints
 
-            if (header.number_of_waypoints > MAX_WAYPOINTS)
+            if (header.number_of_waypoints < 0 || header.number_of_waypoints > MAX_WAYPOINTS)
             {
-               UTIL_ConsolePrintf("Waypoint file has too many waypoints (%d > %d)!\n",
+               UTIL_ConsolePrintf("Waypoint file has bad number of waypoints (%d, max %d)!\n",
                   header.number_of_waypoints, MAX_WAYPOINTS);
                gzclose(bfp);
                return FALSE;
             }
 
             int count_wp = 0, count_paths = 0;
+            qboolean is_complete = TRUE;
 
-            for (i=0; i < header.number_of_waypoints; i++)
+            for (i=0; i < header.number_of_waypoints && is_complete; i++)
             {
-               gzread(bfp, &waypoints[i], sizeof(waypoints[0]));
+               is_complete = gzread(bfp, &waypoints[i], sizeof(waypoints[0])) == (int)sizeof(waypoints[0]);
                num_waypoints++;
 
                if(!(waypoints[i].flags & W_FL_DELETED))
@@ -3133,19 +3164,31 @@ qboolean WaypointLoad(edict_t *pEntity)
             }
 
             // read and add waypoint paths...
-            for (index=0; index < num_waypoints; index++)
+            for (index=0; index < num_waypoints && is_complete; index++)
             {
                // read the number of paths from this node...
-               gzread(bfp, &num, sizeof(num));
+               is_complete = gzread(bfp, &num, sizeof(num)) == (int)sizeof(num) && num >= 0;
+               if (!is_complete)
+                  break;
+
                count_paths += num;
 
-               for (i=0; i < num; i++)
+               for (i=0; i < num && is_complete; i++)
                {
-                  gzread(bfp, &path_index, sizeof(path_index));
+                  is_complete = gzread(bfp, &path_index, sizeof(path_index)) == (int)sizeof(path_index);
 
-                  if (path_index >= 0 && path_index < MAX_WAYPOINTS)
+                  if (is_complete && path_index >= 0 && path_index < num_waypoints)
                      WaypointAddPath(index, path_index);
                }
+            }
+
+            if (!is_complete)
+            {
+               UTIL_ConsolePrintf("Waypoint file is corrupt! Waypoints not loaded!\n");
+
+               WaypointInit();
+               gzclose(bfp);
+               return FALSE;
             }
 
             g_waypoint_paths = TRUE;  // keep track so path can be freed
@@ -4468,9 +4511,11 @@ static qboolean WaypointRouteInitLoadCached(qboolean ForceRebuild, unsigned int 
                   shortest_path = NULL;
                   from_to = NULL;
                }
-
-               wp_matrix_initialized = TRUE;
-               wp_matrix_save_on_mapend = FALSE;
+               else
+               {
+                  wp_matrix_initialized = TRUE;
+                  wp_matrix_save_on_mapend = FALSE;
+               }
             }
          }
       }
