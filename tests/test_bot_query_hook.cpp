@@ -555,6 +555,90 @@ static int test_goldsrc_info_lowercase_env(void)
    return 0;
 }
 
+// Build GoldSrc server info with the extra mod fields, last byte is bot count
+static size_t build_goldsrc_mod_info(unsigned char *buf, unsigned char is_mod)
+{
+   build_header(buf, 'm');
+   size_t off = 5;
+   off = append_string(buf, off, "127.0.0.1:27015");
+   off = append_string(buf, off, "Test Server");
+   off = append_string(buf, off, "stalkyard");
+   off = append_string(buf, off, "mymod");
+   off = append_string(buf, off, "My Mod");
+   buf[off++] = 10;      // players
+   buf[off++] = 32;      // max players
+   buf[off++] = 48;      // protocol
+   buf[off++] = 'D';     // server type
+   buf[off++] = 'L';     // environment
+   buf[off++] = 0;       // visibility
+   buf[off++] = is_mod;  // is_mod
+   off = append_string(buf, off, "http://example.com/");
+   off = append_string(buf, off, "http://example.com/dl");
+   buf[off++] = 0;       // NULL
+   memset(buf + off, 0x11, 8); // version, size
+   off += 8;
+   buf[off++] = 0;       // type
+   buf[off++] = 1;       // dll
+   buf[off++] = 1;       // VAC
+   buf[off++] = 7;       // bots
+   return off;
+}
+
+static int test_goldsrc_info_mod(void)
+{
+   TEST("handle_goldsrc_server_info: mod fields skipped");
+   reset_test_state();
+   gpGlobals->maxClients = 32;
+
+   unsigned char buf[256];
+   size_t len = build_goldsrc_mod_info(buf, 1);
+
+   handle_goldsrc_server_info_reply(0, buf, len, 0, NULL, 0);
+   ASSERT_INT((int)last_sendto_length, (int)len);
+   ASSERT_INT(memcmp(last_sendto_buf, buf, len - 1), 0);
+   ASSERT_INT(last_sendto_buf[len - 1], 0);
+
+   PASS();
+   return 0;
+}
+
+static int test_goldsrc_info_invalid_mod(void)
+{
+   TEST("handle_goldsrc_server_info: invalid mod byte -> no change");
+   reset_test_state();
+   gpGlobals->maxClients = 32;
+
+   unsigned char buf[256];
+   size_t len = build_goldsrc_mod_info(buf, 2);
+
+   handle_goldsrc_server_info_reply(0, buf, len, 0, NULL, 0);
+   ASSERT_INT((int)last_sendto_length, (int)len);
+   ASSERT_INT(memcmp(last_sendto_buf, buf, len), 0);
+
+   PASS();
+   return 0;
+}
+
+static int test_goldsrc_info_mod_truncated(void)
+{
+   TEST("handle_goldsrc_server_info: truncated mod info -> no change");
+   reset_test_state();
+   gpGlobals->maxClients = 32;
+
+   unsigned char buf[256];
+   size_t full = build_goldsrc_mod_info(buf, 1);
+
+   for (size_t len = 6; len < full; len++)
+   {
+      handle_goldsrc_server_info_reply(0, buf, len, 0, NULL, 0);
+      ASSERT_INT((int)last_sendto_length, (int)len);
+      ASSERT_INT(memcmp(last_sendto_buf, buf, len), 0);
+   }
+
+   PASS();
+   return 0;
+}
+
 // ============================================================
 // main
 // ============================================================
@@ -582,6 +666,9 @@ int main(void)
    fail |= test_source_info_maxclients_mismatch();
    fail |= test_goldsrc_info_zeros_bot_count();
    fail |= test_goldsrc_info_lowercase_env();
+   fail |= test_goldsrc_info_mod();
+   fail |= test_goldsrc_info_invalid_mod();
+   fail |= test_goldsrc_info_mod_truncated();
 
    printf("\n%d/%d tests passed\n", tests_passed, tests_run);
    return fail ? EXIT_FAILURE : EXIT_SUCCESS;
