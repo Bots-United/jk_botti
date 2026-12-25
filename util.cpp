@@ -596,7 +596,7 @@ static breakable_list_t * UTIL_AddFuncBreakable(edict_t *pEdict)
 
    // fill in data
    next->next = NULL;
-   next->material_breakable = FALSE;
+   next->material_breakable = TRUE; // game uses glass when map does not set material
    next->pEdict = pEdict;
 
    //link end of list next

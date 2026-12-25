@@ -1048,6 +1048,20 @@ static int test_update_func_breakable(void)
    ASSERT_PTR_NOT_NULL(UTIL_LookupBreakable(e1));
    PASS();
 
+   edict_t *e2 = mock_alloc_edict();
+   mock_set_classname(e2, "func_breakable");
+   e2->v.health = 100;
+
+   TEST("no material setting -> breakable glass");
+   UTIL_UpdateFuncBreakable(e2, "health", "100");
+   ASSERT_PTR_NOT_NULL(UTIL_LookupBreakable(e2));
+   PASS();
+
+   TEST("unbreakable glass after other settings");
+   UTIL_UpdateFuncBreakable(e2, "material", "7");
+   ASSERT_PTR_NULL(UTIL_LookupBreakable(e2));
+   PASS();
+
    return 0;
 }
 
