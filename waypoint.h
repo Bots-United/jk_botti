@@ -103,6 +103,7 @@ qboolean WaypointLoad(edict_t *pEntity);
 void WaypointSave(void);
 void WaypointAutoSave(void);
 int  WaypointFindReachable(edict_t *pEntity, float range);
+qboolean WaypointPathHurts(int src, int dst, float gravity);
 void WaypointThink(edict_t *pEntity);
 void WaypointFloyds(short *shortest_path, short *from_to);
 void CollectMapSpawnItems(edict_t *pSpawn);

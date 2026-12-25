@@ -53,6 +53,12 @@ float wp_display_time[MAX_WAYPOINTS];
 WAYPOINT spawnpoints[MAX_WAYPOINTS / 2];
 int num_spawnpoints = 0;
 
+// Has to change when distances are calculated in a new way, old files are then not used.
+#define WAYPOINT_MATRIX_HEADER "jkbotti_matrixC\0"
+
+// Added to length of path where bot gets hurt by falling. There can be no other way, so these paths are still used.
+#define WAYPOINT_FALL_DISTANCE 500
+
 // memory storage for matrix arrays
 unsigned short waypoint_matrix_mem_array_shortest_path[MAX_WAYPOINT_MATRIX];
 unsigned short waypoint_matrix_mem_array_from_to_array[MAX_WAYPOINT_MATRIX];
@@ -3569,6 +3575,99 @@ static qboolean WaypointReachable(const Vector &v_src, const Vector &v_dest, con
 }
 
 
+// Does bot get hurt when it falls on the way between these places?
+static qboolean WaypointFallHurts(const Vector &v_src, const Vector &v_dest, int reachable_flags, float gravity)
+{
+   const float step = 16.0f, speed = 320.0f;
+   const int hull = WaypointHull(reachable_flags);
+   const Vector v_way = v_dest - v_src;
+   const float distance = v_way.Make2D().Length();
+   const int num_steps = (int)MIN(distance, REACHABLE_RANGE) / (int)step;
+   struct { float distance, z; } floors[(int)(REACHABLE_RANGE / step) + 2];
+   int num_floors = 0;
+
+   if (reachable_flags & W_FL_LADDER)
+      return FALSE;
+
+   for (int i = 0; i <= num_steps + 1; i++)
+   {
+      TraceResult tr;
+      const float check_distance = (i <= num_steps) ? i * step : distance;
+      const Vector v_check = (i > num_steps) ? v_dest : (i == 0) ? v_src : v_src + v_way * (check_distance / distance);
+      Vector v_start = v_check;
+
+      // straight line goes through the floor before the edge, so check from the height of the previous floor
+      if (num_floors > 0 && i <= num_steps)
+         v_start.z = MAX(v_check.z, floors[num_floors - 1].z);
+
+      UTIL_TraceHull(v_start, v_start - Vector(0, 0, 4096), ignore_monsters, hull, NULL, &tr);
+
+      // floor goes up, or waypoint is nearer to the floor than center of the hull
+      if (tr.fStartSolid || tr.fAllSolid)
+         UTIL_TraceHull(v_start + Vector(0, 0, 18), v_start - Vector(0, 0, 4096), ignore_monsters, hull, NULL, &tr);
+
+      // way goes down under something
+      if ((tr.fStartSolid || tr.fAllSolid) && v_check.z < v_start.z)
+         UTIL_TraceHull(v_check, v_check - Vector(0, 0, 4096), ignore_monsters, hull, NULL, &tr);
+
+      const qboolean is_solid = tr.fStartSolid || tr.fAllSolid;
+
+      // bot might fit to the waypoint only by crouching, so height of the waypoint is used then
+      if (!is_solid || i > num_steps)
+      {
+         floors[num_floors].distance = check_distance;
+         floors[num_floors++].z = is_solid ? v_dest.z : tr.vecEndPos.z;
+      }
+   }
+
+   for (int edge = 0; edge + 1 < num_floors; edge++)
+   {
+      if (floors[edge].z - floors[edge + 1].z <= 45.0f)
+         continue;
+
+      // bot jumps, unless way goes down a high ledge (see BotJumpHurtsAtEdge)
+      const float end_floor = floors[num_floors - 1].z;
+      const float up_speed = (floors[edge].z - end_floor > JumpSafeHeight(gravity) && floors[edge + 1].z >= end_floor - 18.0f) ? 0.0f : JUMP_UP_SPEED;
+
+      // it goes forward during the fall, and can land on something before the bottom or hit a wall
+      int land = edge + 1;
+      while (land + 1 < num_floors)
+      {
+         float time = (floors[land + 1].distance - floors[edge].distance) / speed;
+         float height = floors[edge].z + up_speed * time - 0.5f * gravity * time * time;
+         if (height <= floors[land].z || height < floors[land + 1].z - 18.0f)
+            break;
+         land++;
+      }
+
+      const float fall_height = floors[edge].z - floors[land].z;
+
+      // bot does not touch the places that it goes over
+      edge = land - 1;
+
+      if (up_speed * up_speed + 2.0f * gravity * fall_height <= FALL_HURT_SPEED * FALL_HURT_SPEED)
+         continue;
+
+      Vector v_feet = v_src + v_way * (floors[land].distance / MAX(distance, 0.001f));
+      v_feet.z = floors[land].z - ((hull == head_hull) ? 17.0f : 35.0f);
+      if (POINT_CONTENTS(v_feet) != CONTENTS_WATER)
+         return TRUE;
+   }
+
+   return FALSE;
+}
+
+
+// Does bot get hurt by falling on this path? Teleport stops the fall.
+qboolean WaypointPathHurts(int src, int dst, float gravity)
+{
+   if ((waypoints[src].flags & W_FL_TELEPORT) || (waypoints[dst].flags & (W_FL_LIFT_END | W_FL_TELEPORT)))
+      return FALSE;
+
+   return WaypointFallHurts(waypoints[src].origin, waypoints[dst].origin, GetReachableFlags(src, dst), gravity);
+}
+
+
 // find the nearest reachable waypoint
 int WaypointFindReachable(edict_t *pEntity, float range)
 {
@@ -4021,7 +4120,7 @@ static void WaypointSaveFloydsMatrix(unsigned short *shortest_path, unsigned sho
 
    if (bfp != NULL)
    {
-      num_items = gzwrite(bfp, "jkbotti_matrixA\0", 16);
+      num_items = gzwrite(bfp, WAYPOINT_MATRIX_HEADER, 16);
       if (num_items != 16)
       {
          // if couldn't write enough data, close file and delete it
@@ -4091,6 +4190,27 @@ void WaypointSaveFloydsMatrix(void)
 }
 
 
+static void WaypointAddFallDistances(unsigned short *shortest_path, int src)
+{
+   const float gravity = 800.0f;  // standard sv_gravity, as distances are saved to the matrix file
+   const PATH &p = paths[src];
+
+   for (int i = 0; i < p.last_idx_used; i++)
+   {
+      const int dst = p.index[i];
+
+      // waypoints can be added while matrix is being calculated
+      if (dst < 0 || dst >= (int)route_num_waypoints)
+         continue;
+
+      unsigned short &distance = shortest_path[src * route_num_waypoints + dst];
+
+      if (distance != WAYPOINT_UNREACHABLE && WaypointPathHurts(src, dst, gravity))
+         distance = MIN(distance + WAYPOINT_FALL_DISTANCE, WAYPOINT_MAX_DISTANCE);
+   }
+}
+
+
 static struct {
    int state;
    unsigned int x, y, z;
@@ -4127,7 +4247,7 @@ static int WaypointSlowFloyds(unsigned short *shortest_path, unsigned short *fro
       slow_floyds.changed = 1;
       slow_floyds.escaped = 0;
 
-      slow_floyds.state = 1;
+      slow_floyds.state = 2;
 
       for (y=0; y < route_num_waypoints; y++)
       {
@@ -4135,6 +4255,20 @@ static int WaypointSlowFloyds(unsigned short *shortest_path, unsigned short *fro
          {
             from_to[y * route_num_waypoints + z] = z;
          }
+      }
+
+      return 1;
+   }
+
+   if(slow_floyds.state == 2)
+   {
+      // Not done when map is loaded, as floors made of entities do not exist then.
+      if(slow_floyds.y < route_num_waypoints)
+         WaypointAddFallDistances(shortest_path, slow_floyds.y++);
+      else
+      {
+         slow_floyds.y = 0;
+         slow_floyds.state = 1;
       }
 
       return 1;
@@ -4296,9 +4430,9 @@ static qboolean WaypointRouteInitLoadCached(qboolean ForceRebuild, unsigned int 
       char header[16];
       unsigned int num_items;
 
-      // first try read header 'jkbotti_matrixA\0', 16 bytes
+      // read first header, 16 bytes
       num_items = gzread(bfp, header, 16);
-      if(num_items != 16 || strcmp(header, "jkbotti_matrixA\0") != 0)
+      if(num_items != 16 || memcmp(header, WAYPOINT_MATRIX_HEADER, 16) != 0)
       {
          // if couldn't read enough data
          UTIL_ConsolePrintf("[matrix load] - error reading first matrix file header, recalculating...\n");
@@ -4322,7 +4456,7 @@ static qboolean WaypointRouteInitLoadCached(qboolean ForceRebuild, unsigned int 
          {
             // first try read header 'jkbotti_matrixB\0', 16 bytes
             num_items = gzread(bfp, header, 16);
-            if(num_items != 16 || strcmp(header, "jkbotti_matrixB\0") != 0)
+            if(num_items != 16 || memcmp(header, "jkbotti_matrixB\0", 16) != 0)
             {
                // if couldn't read enough data
                UTIL_ConsolePrintf("[matrix load] - error reading second matrix file header, recalculating...\n");

@@ -62,7 +62,7 @@ def read_matrix(path, num_wpts):
         f = open(path, 'rb')
 
     magic_a = f.read(16)
-    assert magic_a == b'jkbotti_matrixA\x00', f'Bad magic A: {magic_a}'
+    assert magic_a in (b'jkbotti_matrixA\x00', b'jkbotti_matrixC\x00'), f'Bad magic A: {magic_a}'
 
     array_size = num_wpts * num_wpts
     sp_data = f.read(array_size * 2)
