@@ -69,7 +69,10 @@ static bool box_clip_trace(const float *mins, const float *maxs, edict_t *pent, 
       if (ptr->pHit == NULL || ptr->fAllSolid)
          ptr->pHit = pent;
       if (ptr->fAllSolid)
+      {
          ptr->flFraction = 1.0f;
+         ptr->vecPlaneNormal = Vector(0, 0, 0);
+      }
       return !ptr->fAllSolid;
    }
 
