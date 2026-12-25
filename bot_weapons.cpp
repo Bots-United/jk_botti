@@ -58,7 +58,7 @@ bot_weapon_select_t valve_weapon_select[NUM_OF_WEAPON_SELECTS] =
    {VALVE_WEAPON_GAUSS, WEAPON_SUBMOD_ALL, "weapon_gauss", WEAPON_FIRE, 1.0,
     SKILL4, SKILL2, FALSE, TRUE,
     32.0, 500.0, 100.0, 3000.0, 500.0,
-    60, FALSE, 80, 1, 10, TRUE, FALSE, FALSE, TRUE, 0.0, 0.8, TRUE, 30, 30,
+    60, FALSE, 80, 2, 10, TRUE, FALSE, FALSE, TRUE, 0.0, 0.8, TRUE, 30, 30,
     W_IFL_GAUSS, W_IFL_AMMO_GAUSS, 0, TRUE, FALSE },
 
    {VALVE_WEAPON_SHOTGUN, WEAPON_SUBMOD_ALL, "weapon_shotgun", WEAPON_FIRE, 1.0,
@@ -124,7 +124,7 @@ bot_weapon_select_t valve_weapon_select[NUM_OF_WEAPON_SELECTS] =
    {GEARBOX_WEAPON_DISPLACER, WEAPON_SUBMOD_OP4 | WEAPON_SUBMOD_ARENA, "weapon_displacer", WEAPON_FIRE_AT_FEET, 1.0,
     SKILL2, NOSKILL, FALSE, FALSE,
     400.0, 1200.0, 0.0, 0.0, 450.0,
-    30, FALSE, 100, 100, 0, FALSE, FALSE, FALSE, FALSE, 0.0, 0.0, FALSE, 100, -1,
+    30, FALSE, 100, 100, 0, FALSE, FALSE, FALSE, FALSE, 0.0, 0.0, FALSE, 99, -1,
     W_IFL_DISPLACER, W_IFL_AMMO_GAUSS, 0, TRUE, FALSE },
 
    {GEARBOX_WEAPON_SHOCKRIFLE, WEAPON_SUBMOD_OP4, "weapon_shockrifle", WEAPON_FIRE, 1.0,
@@ -553,7 +553,7 @@ qboolean IsValidSecondaryAttack(bot_t &pBot, const bot_weapon_select_t &select, 
        ((weapon_defs[weapon_index].iAmmo2 == -1 && !select.secondary_use_primary_ammo) ||
          (weapon_defs[weapon_index].iAmmo2 != -1 && pBot.m_rgAmmo[weapon_defs[weapon_index].iAmmo2] >= select.min_secondary_ammo) ||
          (select.secondary_use_primary_ammo &&
-          (weapon_defs[weapon_index].iAmmo1 == -1 || pBot.m_rgAmmo[weapon_defs[weapon_index].iAmmo1] >= select.min_primary_ammo))))
+          (weapon_defs[weapon_index].iAmmo1 == -1 || pBot.m_rgAmmo[weapon_defs[weapon_index].iAmmo1] >= select.min_secondary_ammo))))
    {
       secondary_valid = TRUE;
 
@@ -722,9 +722,9 @@ qboolean BotAllWeaponsRunningOutOfAmmo(bot_t &pBot, const qboolean GoodWeaponsOn
          !IsValidPrimaryAttack(pBot, pSelect[select_index], 0.0, 0.0, TRUE))
          continue;
 
-      // both primary and secondary ammo low? continue
+      // primary ammo low and no secondary ammo to make up for it? continue
       if(BotPrimaryAmmoLow(pBot, pSelect[select_index]) == AMMO_LOW &&
-         BotSecondaryAmmoLow(pBot, pSelect[select_index]) == AMMO_LOW)
+         BotSecondaryAmmoLow(pBot, pSelect[select_index]) != AMMO_OK)
          continue;
 
       // this gun had enough ammo

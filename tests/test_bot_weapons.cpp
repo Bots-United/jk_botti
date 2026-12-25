@@ -609,6 +609,24 @@ static int test_IsValidSecondaryAttack(void)
    bot.current_weapon.iAmmo2 = 0;
    PASS();
 
+   TEST("shared ammo is compared to min_secondary_ammo");
+   bot.m_rgAmmo[6] = 9;
+   ASSERT_INT(IsValidSecondaryAttack(bot, *gauss, 200.0, 0.0, FALSE), FALSE);
+   ASSERT_INT(IsValidPrimaryAttack(bot, *gauss, 200.0, 0.0, FALSE), TRUE);
+   bot.m_rgAmmo[6] = 10;
+   ASSERT_INT(IsValidSecondaryAttack(bot, *gauss, 200.0, 0.0, FALSE), TRUE);
+   bot.m_rgAmmo[3] = 1;
+   ASSERT_INT(IsValidSecondaryAttack(bot, *GetWeaponSelect(VALVE_WEAPON_SHOTGUN), 200.0, 0.0, FALSE), FALSE);
+   bot.m_rgAmmo[3] = 2;
+   ASSERT_INT(IsValidSecondaryAttack(bot, *GetWeaponSelect(VALVE_WEAPON_SHOTGUN), 200.0, 0.0, FALSE), TRUE);
+   PASS();
+
+   TEST("last uranium is not enough for any gauss attack");
+   bot.m_rgAmmo[6] = 1; // primary shot takes 2
+   ASSERT_INT(IsValidPrimaryAttack(bot, *gauss, 200.0, 0.0, FALSE), FALSE);
+   ASSERT_INT(IsValidSecondaryAttack(bot, *gauss, 200.0, 0.0, FALSE), FALSE);
+   PASS();
+
    return 0;
 }
 
@@ -644,6 +662,19 @@ static int test_BotPrimaryAmmoLow(void)
    TEST("ammo > low threshold -> AMMO_OK");
    bot.m_rgAmmo[1] = 100; // 100 > 50
    ASSERT_INT(BotPrimaryAmmoLow(bot, *mp5), AMMO_OK);
+   PASS();
+
+   TEST("displacer: full uranium is not low, one shot less is");
+   {
+      bot_weapon_select_t *displacer = GetWeaponSelect(GEARBOX_WEAPON_DISPLACER);
+      weapon_defs[GEARBOX_WEAPON_DISPLACER].iId = GEARBOX_WEAPON_DISPLACER;
+      weapon_defs[GEARBOX_WEAPON_DISPLACER].iAmmo1 = 6;
+      weapon_defs[GEARBOX_WEAPON_DISPLACER].iAmmo2 = -1;
+      bot.m_rgAmmo[6] = 100;
+      ASSERT_INT(BotPrimaryAmmoLow(bot, *displacer), AMMO_OK);
+      bot.m_rgAmmo[6] = 80;
+      ASSERT_INT(BotPrimaryAmmoLow(bot, *displacer), AMMO_LOW);
+   }
    PASS();
 
    return 0;
@@ -918,6 +949,32 @@ static int test_BotAllWeaponsRunningOutOfAmmo(void)
    bot.m_rgAmmo[1] = 10;   // primary low (<=50)
    bot.m_rgAmmo[8] = 1;    // secondary low (<=2)
    ASSERT_INT(BotAllWeaponsRunningOutOfAmmo(bot, TRUE), TRUE);
+   PASS();
+
+   TEST("GoodWeaponsOnly, low primary but enough secondary -> FALSE");
+   bot.m_rgAmmo[8] = 5;
+   ASSERT_INT(BotAllWeaponsRunningOutOfAmmo(bot, TRUE), FALSE);
+   PASS();
+
+   TEST("GoodWeaponsOnly, low ammo and no secondary ammo type -> TRUE");
+   {
+      static const int guns[][2] = { // low_ammo_primary
+         { VALVE_WEAPON_CROSSBOW, 5 }, { VALVE_WEAPON_RPG, 2 }, { VALVE_WEAPON_EGON, 20 }, { VALVE_WEAPON_GLOCK, 30 } };
+      for (int i = 0; i < 4; i++)
+      {
+         int ammo = weapon_defs[guns[i][0]].iAmmo1;
+         pe->v.weapons = (1u << guns[i][0]);
+         bot.m_rgAmmo[ammo] = guns[i][1];
+         ASSERT_INT(BotAllWeaponsRunningOutOfAmmo(bot, TRUE), TRUE);
+         bot.m_rgAmmo[ammo] = guns[i][1] + 1;
+         ASSERT_INT(BotAllWeaponsRunningOutOfAmmo(bot, TRUE), FALSE);
+      }
+   }
+   PASS();
+
+   TEST("GoodWeaponsOnly, gun that recharges itself -> FALSE");
+   pe->v.weapons = (1u << VALVE_WEAPON_HORNETGUN);
+   ASSERT_INT(BotAllWeaponsRunningOutOfAmmo(bot, TRUE), FALSE);
    PASS();
 
    TEST("GoodWeaponsOnly, no secondary attack and no ammo -> TRUE");
