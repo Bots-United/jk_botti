@@ -6162,6 +6162,47 @@ static int test_satchel_timeout(void)
    return 0;
 }
 
+static int g_last_trace_hull = -1;
+
+static void trace_remember_hull(const float *v1, const float *v2, int fNoMonsters, int hullNumber,
+                                edict_t *pentToSkip, TraceResult *ptr)
+{
+   g_last_trace_hull = hullNumber;
+   trace_nohit(v1, v2, fNoMonsters, hullNumber, pentToSkip, ptr);
+}
+
+static int test_prediction_of_ducking_player(void)
+{
+   printf("GetPredictedPlayerPosition with old data only:\n");
+
+   bot_t testbot;
+
+   TEST("present ducking state selects the hull");
+   for (int ducking = 0; ducking < 2; ducking++)
+   {
+      setup_weapon_bot(testbot, 500);
+      edict_t *pEnemy = testbot.pBotEnemy;
+      if (ducking)
+         pEnemy->v.flags |= FL_DUCKING;
+      GatherPlayerData(pEnemy);
+      gpGlobals->time += 1.0f;  // no new data from the player
+      mock_trace_hull_fn = trace_remember_hull;
+      GetPredictedPlayerPosition(testbot, pEnemy);
+      ASSERT_INT(g_last_trace_hull, ducking ? head_hull : human_hull);
+   }
+   PASS();
+
+   TEST("negative latency setting: all data is removed");
+   setup_weapon_bot(testbot, 500);
+   skill_settings[4].ping_emu_latency = -1.0f;
+   GatherPlayerData(testbot.pBotEnemy);
+   ASSERT_PTR_NULL(players[ENTINDEX(testbot.pBotEnemy) - 1].position_latest);
+   ASSERT_PTR_NULL(players[ENTINDEX(testbot.pBotEnemy) - 1].position_oldest);
+   PASS();
+
+   return 0;
+}
+
 // ============================================================
 // Main
 // ============================================================
@@ -6348,6 +6389,8 @@ int main(void)
    rc |= test_satchel_throw();
    printf("\n");
    rc |= test_satchel_timeout();
+   printf("\n");
+   rc |= test_prediction_of_ducking_player();
 
    printf("\n%d/%d tests passed.\n", tests_passed, tests_run);
 

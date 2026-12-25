@@ -391,6 +391,7 @@ static qboolean GetPredictedPlayerPosition_HandleMissingData(bot_t &pBot, edict_
       newertmp.velocity = pPlayer->v.basevelocity + pPlayer->v.velocity;
       newertmp.time = gpGlobals->time;
       newertmp.was_alive = !!IsAlive(pPlayer);
+      newertmp.ducking = (pPlayer->v.flags & FL_DUCKING) == FL_DUCKING;
 
       newer = &newertmp;
    }

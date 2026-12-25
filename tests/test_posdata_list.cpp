@@ -17,6 +17,10 @@ struct Vector {
    float x, y, z;
 };
 
+// Asserts stop the server
+static int assert_count = 0;
+#define JKASSERT(x) do { if (x) assert_count++; } while(0)
+
 #include "../posdata_list.h"
 
 #define TEST_POOL_SIZE 4
@@ -326,6 +330,36 @@ static int test_timetrim_all_removed(void)
    ASSERT_INT(n2->inuse, FALSE);
    PASS();
 
+   TEST("all removed: no assert");
+   ASSERT_INT(assert_count, 0);
+   PASS();
+
+   return 0;
+}
+
+static int test_time_step_backwards(void)
+{
+   posdata_t pool[TEST_POOL_SIZE];
+   posdata_t *latest = NULL, *oldest = NULL;
+   memset(pool, 0, sizeof(pool));
+
+   printf("posdata time order when time steps backwards:\n");
+
+   for (int i = 0; i < 3; i++)
+      posdata_link_as_latest(&latest, &oldest, posdata_get_slot(pool, TEST_POOL_SIZE, 1.0f + i, &latest, &oldest));
+
+   // first slot is free, the rest are in use
+   posdata_timetrim(&latest, &oldest, 1.5f);
+   posdata_link_as_latest(&latest, &oldest, posdata_get_slot(pool, TEST_POOL_SIZE, 2.5f, &latest, &oldest));
+
+   TEST("no node is newer than the latest one");
+   int count = 0;
+   for (posdata_t *node = latest; node; node = node->older, count++)
+      ASSERT_TRUE(!node->older || node->older->time <= node->time);
+   ASSERT_INT(count, 3);
+   ASSERT_TRUE(latest->time == 2.5f && latest->older->time == 2.5f && oldest->time == 2.0f);
+   PASS();
+
    return 0;
 }
 
@@ -352,6 +386,8 @@ int main(void)
    rc |= test_timetrim_empty_list();
    printf("\n");
    rc |= test_timetrim_all_removed();
+   printf("\n");
+   rc |= test_time_step_backwards();
 
    printf("\n%d/%d tests passed.\n", tests_passed, tests_run);
 
