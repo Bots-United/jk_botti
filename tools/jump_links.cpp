@@ -94,6 +94,26 @@ template <typename T> static bool BspReadLump(const std::string &data, int lump,
 }
 
 
+// Engine turns key "angle" to angles: -1 is up, other negative ones are down.
+static void MapSetKey(keyvalues_t &keyvalues, const std::string &key, const std::string &value)
+{
+   if (key != "angle")
+   {
+      keyvalues[key] = value;
+      return;
+   }
+
+   const float angle = atof(value.c_str());
+   Vector v_angles(0, 0, 0);
+   char angles[128];
+
+   sscanf(MapKey(keyvalues, "angles"), "%f %f %f", &v_angles.x, &v_angles.y, &v_angles.z);
+   v_angles = (angle >= 0.0f) ? Vector(v_angles.x, angle, v_angles.z) : Vector(((int)angle == -1) ? -90 : 90, 0, 0);
+   safevoid_snprintf(angles, sizeof(angles), "%f %f %f", v_angles.x, v_angles.y, v_angles.z);
+   keyvalues["angles"] = angles;
+}
+
+
 static void MapReadEntities(const std::vector<char> &text)
 {
    std::vector<std::string> strings;
@@ -112,7 +132,7 @@ static void MapReadEntities(const std::vector<char> &text)
       {
          keyvalues_t keyvalues;
          for (size_t k = 0; k + 1 < strings.size(); k += 2)
-            keyvalues[strings[k]] = strings[k + 1];
+            MapSetKey(keyvalues, strings[k], strings[k + 1]);
          map_keyvalues.push_back(keyvalues);
       }
    }
@@ -154,16 +174,12 @@ static int MapSolid(const edict_t &e)
 }
 
 
-// Engine turns key "angle" to angles: -1 is up, other negative ones are down. Game dll has own values for the same.
+// Game dll has own angles for up and down.
 static Vector MapMoveDirection(const keyvalues_t &keyvalues)
 {
-   const float angle = atof(MapKey(keyvalues, "angle"));
    Vector v_angles(0, 0, 0);
 
    sscanf(MapKey(keyvalues, "angles"), "%f %f %f", &v_angles.x, &v_angles.y, &v_angles.z);
-   if (*MapKey(keyvalues, "angle"))
-      v_angles = (angle >= 0.0f) ? Vector(v_angles.x, angle, v_angles.z) : Vector(((int)angle == -1) ? -90 : 90, 0, 0);
-
    if (v_angles == Vector(0, -1, 0))
       return Vector(0, 0, 1);
    if (v_angles == Vector(0, -2, 0))

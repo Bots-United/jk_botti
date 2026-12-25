@@ -312,8 +312,11 @@ def log_name(version, map_name, number):
     return '%s.%s.%d.log' % (version, map_name, number)
 
 
-def print_report(directory):
-    """Print results from saved logs, returns False if some servers had problems."""
+def print_report(directory, late=()):
+    """Print results from saved logs, returns False if some servers had problems.
+
+    late has version, map and number of servers that did not run for the whole time.
+    """
     with open(os.path.join(directory, 'run.json')) as file:
         run = json.load(file)
     versions, maps = run['versions'], run['maps']
@@ -330,7 +333,11 @@ def print_report(directory):
     problems = find_problems(versions, maps, results)
     if problems:
         print('\nProblems:\n  ' + '\n  '.join(problems))
-    return not problems
+    # others are not in the rates, and are listed as problems
+    late = [job for job in late if usable([results[job[0]][job[1]][job[2] - 1]])]
+    if late:
+        print('\nDid not run for the whole --time:\n  ' + '\n  '.join('%s %s server %d' % job for job in late))
+    return not problems and not late
 
 
 def parse_version(text):
@@ -618,10 +625,7 @@ def compare(args):
         json.dump({'versions': names, 'maps': args.maps, 'servers': args.servers}, file)
 
     print('logs are in %s\n' % output)
-    is_good = print_report(output)
-    if late:
-        print('\nDid not run for the whole --time:\n  ' + '\n  '.join('%s %s server %d' % job for job in late))
-    return is_good and not late
+    return print_report(output, late)
 
 
 def parse_args(arguments):
