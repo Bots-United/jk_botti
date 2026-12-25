@@ -148,24 +148,6 @@ static qboolean check_and_set_float(const char *name, float *value,
    return TRUE;
 }
 
-static qboolean check_and_set_float100(const char *name, float *value,
-   const char *arg2, const char *arg3,
-   const char *label, char *msg, size_t msgsize,
-   const printfunc_t printfunc, void *pfarg)
-{
-   if ((arg2 != NULL) && (*arg2 != 0) && !FStrEq(arg2, name))
-      return FALSE;
-   if ((arg3 != NULL) && (*arg3 != 0)) {
-      float temp = atof(arg3)/100;
-      *value = temp;
-      safevoid_snprintf(msg, msgsize, "'%s' for %s is %s'%.0f'.\n", name, label, "now ", temp*100);
-   } else {
-      safevoid_snprintf(msg, msgsize, "'%s' for %s is %s'%.0f'.\n", name, label, "", (*value)*100);
-   }
-   printfunc(PRINTFUNC_INFO, pfarg, msg);
-   return TRUE;
-}
-
 static void set_bool_toggle(int *value, const char *arg1,
    char *enabled_msg, char *disabled_msg,
    const printfunc_t printfunc, void *pfarg)
@@ -438,8 +420,8 @@ static void ProcessBotSkillSetupCommand(const int cmdtype, const printfunc_t pri
       got_match |= check_and_set_float("pause_time_min", &skill_settings[skill_idx].pause_time_min, arg2, arg3, skill_label, msg, sizeof(msg), printfunc, arg);
       got_match |= check_and_set_float("pause_time_max", &skill_settings[skill_idx].pause_time_max, arg2, arg3, skill_label, msg, sizeof(msg), printfunc, arg);
 
-      got_match |= check_and_set_float100("normal_strafe", &skill_settings[skill_idx].normal_strafe, arg2, arg3, skill_label, msg, sizeof(msg), printfunc, arg);
-      got_match |= check_and_set_float100("battle_strafe", &skill_settings[skill_idx].battle_strafe, arg2, arg3, skill_label, msg, sizeof(msg), printfunc, arg);
+      got_match |= check_and_set_float("normal_strafe", &skill_settings[skill_idx].normal_strafe, arg2, arg3, skill_label, msg, sizeof(msg), printfunc, arg);
+      got_match |= check_and_set_float("battle_strafe", &skill_settings[skill_idx].battle_strafe, arg2, arg3, skill_label, msg, sizeof(msg), printfunc, arg);
 
       got_match |= check_and_set_int("keep_optimal_dist", &skill_settings[skill_idx].keep_optimal_dist, arg2, arg3, skill_label, msg, sizeof(msg), printfunc, arg);
       got_match |= check_and_set_float("shootcone_diameter", &skill_settings[skill_idx].shootcone_diameter, arg2, arg3, skill_label, msg, sizeof(msg), printfunc, arg);
@@ -739,13 +721,13 @@ static qboolean ProcessCommand(const int cmdtype, const printfunc_t printfunc, v
          printfunc(PRINTFUNC_INFO, arg, "bot_conntimes is not supported on listenserver!");
       }
 
-      safevoid_snprintf(msg, sizeof(msg), "bot_conntimes is %d (%s)\n", bot_conntimes, (bot_conntimes==0?"disabled":"enabled"));
-      printfunc(PRINTFUNC_INFO, arg, msg);
-
       if(bot_conntimes == 0)
          unhook_sendto_function();
-      else
-         hook_sendto_function();
+      else if(!hook_sendto_function())
+         bot_conntimes = 0;
+
+      safevoid_snprintf(msg, sizeof(msg), "bot_conntimes is %d (%s)\n", bot_conntimes, (bot_conntimes==0?"disabled":"enabled"));
+      printfunc(PRINTFUNC_INFO, arg, msg);
 
       return TRUE;
    }
@@ -1183,6 +1165,13 @@ static char * parse_next_token(char *cmd_line, int *cmd_index)
       return NULL;
    cmd_line[(*cmd_index)++] = 0;
    char *token = &cmd_line[*cmd_index];
+   if (*token == '\"')
+   {
+      // spaces belong to token only if quote is closed
+      const char *end_quote = strchr(token + 1, '\"');
+      if (end_quote)
+         *cmd_index += end_quote - token;
+   }
    while (cmd_line[*cmd_index] != ' ' && cmd_line[*cmd_index] != 0)
       (*cmd_index)++;
    return token;
@@ -1217,7 +1206,8 @@ void ProcessBotCfgFile(void)
    int ch;
    char cmd_line[256];
    int cmd_index;
-   char server_cmd[80], server_cmd_print[80-1];
+   char server_cmd[sizeof(cmd_line) + 1], server_cmd_print[80-1];
+   qboolean line_too_long = FALSE;
    char *cmd, *arg1, *arg2, *arg3, *arg4, *arg5;
 
    if (bot_cfg_pause_time > gpGlobals->time)
@@ -1232,7 +1222,7 @@ void ProcessBotCfgFile(void)
    ch = fgetc(bot_cfg_fp);
 
    // skip any leading blanks
-   while (ch == ' ')
+   while (ch == ' ' || ch == '\t')
       ch = fgetc(bot_cfg_fp);
 
    while ((ch != EOF) && (ch != '\r') && (ch != '\n'))
@@ -1246,7 +1236,7 @@ void ProcessBotCfgFile(void)
 
       // skip multiple spaces in input file
       while ((cmd_line[cmd_index] == ' ') &&
-             (ch == ' '))
+             (ch == ' ' || ch == '\t'))
          ch = fgetc(bot_cfg_fp);
 
       cmd_index++;
@@ -1256,9 +1246,19 @@ void ProcessBotCfgFile(void)
          break;
    }
 
+   // rest of long line must not be read as next command
+   while ((ch != EOF) && (ch != '\r') && (ch != '\n'))
+   {
+      line_too_long = TRUE;
+      ch = fgetc(bot_cfg_fp);
+   }
+
    if (ch == '\r')  // is it a carriage return?
    {
       ch = fgetc(bot_cfg_fp);  // skip the linefeed
+
+      if (ch != '\n' && ch != EOF)
+         ungetc(ch, bot_cfg_fp);
    }
 
    // if reached end of file, then close it
@@ -1293,6 +1293,9 @@ void ProcessBotCfgFile(void)
 
    if ((cmd_line[0] == '#') || (cmd_line[0] == '/' && cmd_line[1] == '/') || (cmd_line[0] == 0))
       return;  // return if comment or blank line
+
+   if (line_too_long)
+      UTIL_ConsolePrintf("line[%d] is too long, using only first %d characters\n", bot_cfg_linenumber, (int)sizeof(cmd_line) - 1);
 
    arg1 = cfg_trim_quotes(arg1);
    arg2 = cfg_trim_quotes(arg2);

@@ -77,8 +77,8 @@ same way as those of ladders.
 Bots take shortcuts by walking off ledges and jumping over gaps that have no
 waypoint path, when the fall does not hurt and there is a way back. These
 places are searched on each map start and are not saved. They depend on
-'sv_gravity' and 'sv_maxspeed'. Client command 'pathwaypoint on' shows also
-these for the nearest waypoint.
+'sv_gravity' and 'sv_maxspeed'. Server console command
+'jk_botti show_waypoints 1' shows also these for the nearest waypoint.
 
 Statistics of how bots move around the map are written to server log when map
 ends or bot leaves, if trace logging is enabled with 'bot_trace' in config.
@@ -583,10 +583,10 @@ List of available settings:
       is used always.
       Value: 0.0-10.0
       
- - keep_optimal_distance
-      How often bot out of 1000 times the bot tries to keep at optimum distance
+ - keep_optimal_dist
+      How often out of 100 times the bot tries to keep at optimum distance
       of weapon when attacking.
-      Value: 0-999
+      Value: 0-100
  
  - shootcone_diameter
       Bot guesses if it's ok to fire target by thinking of virtual cone which 
