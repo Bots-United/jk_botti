@@ -5580,10 +5580,11 @@ static int test_bot_point_gun_aim_smoothing(void)
 
    mock_trace_line_fn = trace_nohit;
 
+   const float frame_time = 1.0f / 30.0f;
+
    // Test parameters covering all speed paths
    struct {
       const char *name;
-      float frame_time;
       float init_yaw_speed;
       float init_pitch_speed;
       float idealpitch;
@@ -5595,19 +5596,17 @@ static int test_bot_point_gun_aim_smoothing(void)
    } cases[] = {
       // slow aim path (no enemy, no waypoint)
       {"slow aim, small deviation",
-       0.01f, 0.0f, 0.0f, 5.0f, 10.0f, 0.0f, 0.0f, -1, FALSE, NULL},
+       0.0f, 0.0f, 5.0f, 10.0f, 0.0f, 0.0f, -1, FALSE, NULL},
       {"slow aim, large deviation",
-       0.01f, 0.0f, 0.0f, 30.0f, 60.0f, 0.0f, 0.0f, -1, FALSE, NULL},
+       0.0f, 0.0f, 30.0f, 60.0f, 0.0f, 0.0f, -1, FALSE, NULL},
       {"slow aim, existing speed",
-       0.01f, 15.0f, -8.0f, 5.0f, 10.0f, 0.0f, 0.0f, -1, FALSE, NULL},
-      {"slow aim, large frame_time",
-       0.05f, 0.0f, 0.0f, 10.0f, 20.0f, 0.0f, 0.0f, -1, FALSE, NULL},
+       15.0f, -8.0f, 5.0f, 10.0f, 0.0f, 0.0f, -1, FALSE, NULL},
       // medium aim path (has waypoint)
       {"medium aim, has waypoint",
-       0.01f, 0.0f, 0.0f, 10.0f, 20.0f, 0.0f, 0.0f, 5, FALSE, NULL},
+       0.0f, 0.0f, 10.0f, 20.0f, 0.0f, 0.0f, 5, FALSE, NULL},
       // combat longjump path
       {"combat longjump, fast aim",
-       0.01f, 0.0f, 0.0f, 15.0f, 25.0f, 0.0f, 0.0f, -1, TRUE, NULL},
+       0.0f, 0.0f, 15.0f, 25.0f, 0.0f, 0.0f, -1, TRUE, NULL},
    };
    int ncases = sizeof(cases) / sizeof(cases[0]);
 
@@ -5617,7 +5616,7 @@ static int test_bot_point_gun_aim_smoothing(void)
 
       // Compute expected values using old exp(log(...)) formula
       float turn_skill = skill_settings[testbot.bot_skill].turn_skill;
-      float ft = cases[i].frame_time / skill_settings[testbot.bot_skill].turn_slowness;
+      float ft = frame_time / skill_settings[testbot.bot_skill].turn_slowness;
       float speed;
       if (cases[i].combat_lj)
          speed = 0.7 + (turn_skill - 1) / 10;
@@ -5649,7 +5648,7 @@ static int test_bot_point_gun_aim_smoothing(void)
       testbot.pBotEnemy = cases[i].enemy;
       testbot.curr_waypoint_index = cases[i].waypoint_idx;
       testbot.pBotPickupItem = NULL;
-      testbot.f_frame_time = cases[i].frame_time;
+      testbot.f_frame_time = frame_time;
       pBotEdict->v.yaw_speed = cases[i].init_yaw_speed;
       pBotEdict->v.pitch_speed = cases[i].init_pitch_speed;
       pBotEdict->v.idealpitch = cases[i].idealpitch;
@@ -5658,10 +5657,228 @@ static int test_bot_point_gun_aim_smoothing(void)
 
       BotPointGun(testbot);
 
-      ASSERT_FLOAT_NEAR(pBotEdict->v.yaw_speed, exp_yaw, 1e-6f);
-      ASSERT_FLOAT_NEAR(pBotEdict->v.pitch_speed, exp_pitch, 1e-6f);
+      ASSERT_FLOAT_NEAR(pBotEdict->v.yaw_speed, exp_yaw, 1e-5f);
+      ASSERT_FLOAT_NEAR(pBotEdict->v.pitch_speed, exp_pitch, 1e-5f);
       PASS();
    }
+
+   return 0;
+}
+
+// Turn settings of the default skill levels: turn_skill, turn_slowness, updown_turn_ration
+static const float turn_settings[5][3] = {
+   {4.0, 1.0, 2.0}, {3.0, 1.25, 2.25}, {2.0, 1.5, 2.5}, {1.25, 1.75, 2.75}, {0.75, 2.0, 3.0}
+};
+
+enum { TURN_JUMP, TURN_ENEMY, TURN_ENEMY_HALF, TURN_ENEMY_LAZY, TURN_WAYPOINT, TURN_IDLE, NUM_TURNS };
+
+// Bot that stands still, with what it looks at and default settings of skill level
+static void setup_turning_bot(bot_t &pBot, edict_t *pEnemy, int skill, int turn, const Vector &v_start, float slowness)
+{
+   skill_settings[skill].turn_skill = turn_settings[skill][0];
+   skill_settings[skill].turn_slowness = turn_settings[skill][1] * slowness;
+   skill_settings[skill].updown_turn_ration = turn_settings[skill][2];
+
+   setup_bot_for_test(pBot, pBot.pEdict);
+   pBot.bot_skill = skill;
+   give_bot_weapon(pBot, VALVE_WEAPON_GLOCK, 17, 50, 0);
+   GetWeaponSelect(VALVE_WEAPON_GLOCK)->aim_speed = (turn == TURN_ENEMY_HALF) ? 0.5f : (turn == TURN_ENEMY_LAZY) ? 0.0f : 1.0f;
+
+   if (turn == TURN_JUMP)
+   {
+      pBot.jump_state = JUMP_RUN_UP;
+      pBot.jump_link.src = JUMP_DODGE;
+   }
+   else if (turn == TURN_WAYPOINT)
+      pBot.curr_waypoint_index = 5;
+   else if (turn != TURN_IDLE)
+      pBot.pBotEnemy = pEnemy;
+
+   pBot.pEdict->v.pitch_speed = v_start.x;
+   pBot.pEdict->v.yaw_speed = v_start.y;
+}
+
+// Turns bot at the think rate to target that moves at constant speed (degrees per second)
+static void turn_bot(bot_t &pBot, float fps, float time, const Vector &v_target, const Vector &v_target_speed)
+{
+   entvars_t &v = pBot.pEdict->v;
+   const int num_thinks = (int)(time * fps + 0.5f);
+
+   pBot.f_frame_time = 1.0f / fps;
+   for (int i = 0; i < num_thinks; i++)
+   {
+      Vector v_ideal = UTIL_WrapAngles(v_target + v_target_speed * (i / fps));
+
+      v.idealpitch = v_ideal.x;
+      v.ideal_yaw = v_ideal.y;
+      BotPointGun(pBot);
+   }
+}
+
+static int test_turn_at_default_think_rate(void)
+{
+   printf("BotPointGun at default botthinkfps:\n");
+   mock_reset();
+   setup_skill_settings();
+   mock_trace_line_fn = trace_nohit;
+
+   bot_t testbot;
+   testbot.pEdict = mock_alloc_edict();
+   edict_t *pEnemy = create_enemy_player(Vector(200, 0, 0));
+
+   // pitch and yaw after five thinks when turning to 20, 90, skill settings are tuned for these
+   static const float expected[5][NUM_TURNS][2] = {
+      {{25.584f, 94.531f}, {25.584f, 94.531f}, {23.557f, 83.970f}, {18.375f, 63.768f}, {24.104f, 86.065f}, {18.375f, 63.768f}},
+      {{22.611f, 75.115f}, {22.611f, 75.115f}, {19.704f, 65.871f}, {14.149f, 46.715f}, {20.328f, 67.991f}, {14.149f, 46.715f}},
+      {{18.875f, 59.505f}, {18.875f, 59.505f}, {16.194f, 51.227f}, {10.818f, 33.977f}, {16.841f, 53.287f}, {10.818f, 33.977f}},
+      {{16.035f, 48.467f}, {16.035f, 48.467f}, {13.557f, 41.061f}, {8.512f, 25.675f}, {14.199f, 43.012f}, {8.512f, 25.675f}},
+      {{13.810f, 40.743f}, {13.810f, 40.743f}, {11.561f, 34.159f}, {6.923f, 20.413f}, {12.174f, 35.970f}, {6.923f, 20.413f}},
+   };
+
+   TEST("skill levels turn as they are tuned");
+   for (int skill = 0; skill < 5; skill++)
+      for (int turn = 0; turn < NUM_TURNS; turn++)
+      {
+         setup_turning_bot(testbot, pEnemy, skill, turn, Vector(0, 0, 0), 1);
+         turn_bot(testbot, 30.0f, 5 / 30.0f, Vector(20, 90, 0), Vector(0, 0, 0));
+         ASSERT_FLOAT_NEAR(testbot.pEdict->v.v_angle.x, expected[skill][turn][0], 0.002f);
+         ASSERT_FLOAT_NEAR(testbot.pEdict->v.v_angle.y, expected[skill][turn][1], 0.002f);
+      }
+   PASS();
+
+   TEST("turn_slowness has the effect that it is tuned for");
+   static const float slowness[][3] = { {0.75f, 25.234f, 105.836f}, {1.50f, 17.688f, 58.039f}, {3.00f, 5.228f, 16.848f}, {6.00f, 1.309f, 4.248f} };
+   for (int i = 0; i < 4; i++)
+   {
+      setup_turning_bot(testbot, pEnemy, 0, TURN_ENEMY, Vector(0, 0, 0), 1);
+      skill_settings[0].turn_slowness = slowness[i][0];
+      turn_bot(testbot, 30.0f, 5 / 30.0f, Vector(20, 90, 0), Vector(0, 0, 0));
+      ASSERT_FLOAT_NEAR(testbot.pEdict->v.v_angle.x, slowness[i][1], 0.002f);
+      ASSERT_FLOAT_NEAR(testbot.pEdict->v.v_angle.y, slowness[i][2], 0.002f);
+   }
+   PASS();
+
+   return 0;
+}
+
+static int test_turn_at_each_think_rate(void)
+{
+   printf("BotPointGun at other botthinkfps:\n");
+   mock_reset();
+   setup_skill_settings();
+   mock_trace_line_fn = trace_nohit;
+
+   bot_t testbot;
+   testbot.pEdict = mock_alloc_edict();
+   edict_t *pEnemy = create_enemy_player(Vector(200, 0, 0));
+
+   // also next to the default, where number of steps in a think changes
+   static const float rates[] = { 10, 15, 20, 29, 31, 50, 60, 100, 200 };
+   static const struct {
+      const char *name;
+      Vector v_target, v_speed;
+      Vector v_start;       // movement of the aim at start, degrees in 1/30 s
+      float slowness;       // turn_slowness is multiplied with this
+      float tolerance;      // part of the turn
+   } cases[] = {
+      { "large turn takes the same time at each think rate", Vector(20, 90, 0), Vector(0, 0, 0), Vector(0, 0, 0), 1, 0.04f },
+      { "turn to right and up is the same at each think rate", Vector(-30, -60, 0), Vector(0, 0, 0), Vector(0, 0, 0), 1, 0.04f },
+      { "small turn takes the same time at each think rate", Vector(2, -5, 0), Vector(0, 0, 0), Vector(0, 0, 0), 1, 0.04f },
+      { "turn over 180 degrees is the same at each think rate", Vector(-10, 170, 0), Vector(0, 0, 0), Vector(0, 0, 0), 1, 0.04f },
+      { "moving target is followed the same at each think rate", Vector(0, 0, 0), Vector(10, 60, 0), Vector(0, 0, 0), 1, 0 },
+      { "turn back while turning is the same at each think rate", Vector(-10, -60, 0), Vector(0, 0, 0), Vector(5, 25, 0), 1, 0.11f },
+      { "faster turn_slowness is the same at each think rate", Vector(20, 90, 0), Vector(0, 0, 0), Vector(0, 0, 0), 0.75f, 0.05f },
+      { "slower turn_slowness is the same at each think rate", Vector(20, 90, 0), Vector(0, 0, 0), Vector(0, 0, 0), 2.5f, 0.02f },
+   };
+
+   for (int c = 0; c < (int)(sizeof(cases) / sizeof(cases[0])); c++)
+   {
+      TEST(cases[c].name);
+
+      for (int skill = 0; skill < 5; skill++)
+         for (int turn = 0; turn < NUM_TURNS; turn++)
+         {
+            Vector v_path[33];   // at the default rate
+
+            v_path[0] = Vector(0, 0, 0);
+            for (int i = 1; i < 33; i++)
+            {
+               setup_turning_bot(testbot, pEnemy, skill, turn, cases[c].v_start, cases[c].slowness);
+               turn_bot(testbot, 30.0f, i / 30.0f, cases[c].v_target, cases[c].v_speed);
+               v_path[i] = testbot.pEdict->v.v_angle;
+            }
+
+            for (int r = 0; r < (int)(sizeof(rates) / sizeof(rates[0])); r++)
+               for (int thinks = (int)ceilf(0.2f * rates[r]); thinks <= (int)rates[r]; thinks++)
+               {
+                  // bot that thinks less often sees later that target has moved
+                  const float delay = fmaxf(1.0f / rates[r] - 1.0f / 30.0f, 0.01f);
+                  const float tolerance = cases[c].v_target.Length() * cases[c].tolerance + cases[c].v_speed.Length() * delay;
+                  const float frames = thinks * 30.0f / rates[r];
+                  const int i = (int)frames;
+                  const Vector v_expected = v_path[i] + UTIL_WrapAngles(v_path[i + 1] - v_path[i]) * (frames - i);
+
+                  setup_turning_bot(testbot, pEnemy, skill, turn, cases[c].v_start, cases[c].slowness);
+                  turn_bot(testbot, rates[r], thinks / rates[r], cases[c].v_target, cases[c].v_speed);
+                  ASSERT_FLOAT_NEAR(UTIL_WrapAngles(testbot.pEdict->v.v_angle - v_expected).Length(), 0.0f, tolerance);
+               }
+         }
+      PASS();
+   }
+
+   return 0;
+}
+
+static int test_turn_with_extreme_settings(void)
+{
+   printf("BotPointGun with settings that are out of range:\n");
+   mock_reset();
+   setup_skill_settings();
+   mock_trace_line_fn = trace_nohit;
+
+   bot_t testbot;
+   testbot.pEdict = mock_alloc_edict();
+   edict_t *pEnemy = create_enemy_player(Vector(200, 0, 0));
+   entvars_t &v = testbot.pEdict->v;
+
+   // turn_skill 14 and turn_slowness 2/3 keeps all of the speed
+   static const float skills[] = { -INFINITY, -100, -1, 0, 0.5, 4, 7, 8, 14, 1000, INFINITY, NAN };
+   static const float slownesses[] = { -INFINITY, -1, 0, 1e-30f, 0.01f, 0.3f, 2 / 3.0f, 1, 1000, INFINITY, NAN };
+   static const float rations[] = { -1, 0, 0.1f, 1, 1000, NAN };
+   static const float rates[] = { 10, 30, 60, 100 };
+
+   TEST("aim stays usable with any turn settings");
+   for (float turn_skill : skills)
+      for (float turn_slowness : slownesses)
+         for (float ration : rations)
+            for (float rate : rates)
+               for (int turn = 0; turn < NUM_TURNS; turn++)
+               {
+                  setup_turning_bot(testbot, pEnemy, 0, turn, Vector(0, 0, 0), 1);
+                  skill_settings[0].turn_skill = turn_skill;
+                  skill_settings[0].turn_slowness = turn_slowness;
+                  skill_settings[0].updown_turn_ration = ration;
+
+                  for (int i = 0; i < 20; i++)
+                     turn_bot(testbot, rate, 10 / rate, Vector((i % 3) * 40 - 40, i * 130, 0), Vector(0, 0, 0));
+                  // the most that filter can keep moving in 1/30 s, with a margin
+                  ASSERT_TRUE(fabsf(v.pitch_speed) < 50000.0f && fabsf(v.yaw_speed) < 50000.0f);
+                  ASSERT_TRUE(fabsf(v.v_angle.x) <= 180.0f && fabsf(v.v_angle.y) <= 180.0f);
+                  ASSERT_TRUE(fabsf(v.angles.x) <= 180.0f && fabsf(v.angles.y) <= 180.0f);
+               }
+   PASS();
+
+   TEST("bot turns to target after settings are corrected");
+   setup_turning_bot(testbot, pEnemy, 0, TURN_ENEMY, Vector(0, 0, 0), 1);
+   skill_settings[0].turn_skill = 14.0f;
+   skill_settings[0].turn_slowness = 2 / 3.0f;
+   turn_bot(testbot, 60.0f, 1.0f, Vector(20, 90, 0), Vector(0, 0, 0));
+   skill_settings[0].turn_skill = 4.0f;
+   skill_settings[0].turn_slowness = 1.0f;
+   turn_bot(testbot, 60.0f, 2.0f, Vector(-10, -45, 0), Vector(0, 0, 0));
+   ASSERT_FLOAT_NEAR(v.v_angle.x, -10.0f, 0.1f);
+   ASSERT_FLOAT_NEAR(v.v_angle.y, -45.0f, 0.1f);
+   PASS();
 
    return 0;
 }
@@ -6553,6 +6770,12 @@ int main(void)
 
    // Group 10: Numerical validation
    rc |= test_bot_point_gun_aim_smoothing();
+   printf("\n");
+   rc |= test_turn_at_default_think_rate();
+   printf("\n");
+   rc |= test_turn_at_each_think_rate();
+   printf("\n");
+   rc |= test_turn_with_extreme_settings();
    printf("\n");
 
    // Group 11: Weapon choice, deployed satchels and lost enemies

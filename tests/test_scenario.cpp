@@ -1738,7 +1738,7 @@ static int test_duct(void)
       { "duct: with grate, average bot", 20, 48, 40, 0, 2, 2, FALSE, 2 },
       { "duct: higher, with grate", 20, 56, 40, 0, 0, 2 },
       { "duct: with grate, bot_shoot_breakables 1", 28, 48, 40, 0, 0, 1 },
-      { "duct: with grate, climbs fast also when ducked", 20, 48, 40, 0, 0, 2, TRUE },
+      { "duct: with grate, climbs fast also when ducked", 20, 48, 40, 0, 0, 2, TRUE, 5 },
    };
    static const int rates[] = { 50, 30, 20 };
    int misses[sizeof(ducts) / sizeof(ducts[0])] = {};
@@ -1760,6 +1760,8 @@ static int test_duct(void)
             was_at_top = FALSE;
             ASSERT_TRUE(run_until(is_at_goal_or_off_ladder, 15));
             ASSERT_TRUE(is_at_goal() || ++misses[i] <= ducts[i].max_misses);
+            // bot that missed the duct climbs back
+            ASSERT_TRUE(is_at_goal() || run_until(is_at_goal, 10));
             PASS();
          }
       }

@@ -65,6 +65,10 @@ static qboolean BotAimsAtSomething (bot_t &pBot)
 }
 
 
+// speeds of aim filter are degrees per frame of this length, skill settings are tuned for it
+#define AIM_FRAME_TIME (1.0f / 30.0f)
+
+
 //
 static void BotPointGun(bot_t &pBot)
 {
@@ -74,12 +78,11 @@ static void BotPointGun(bot_t &pBot)
    // where it wants to look. There is some kind of filtering for the view, to make
    // it human-like.
 
-   float frame_time = pBot.f_frame_time / skill_settings[pBot.bot_skill].turn_slowness;
-   float speed; // speed : 0.1 - 1
-   Vector v_deviation;
-   float turn_skill = skill_settings[pBot.bot_skill].turn_skill;
-
-   v_deviation = UTIL_WrapAngles (Vector (pEdict->v.idealpitch, pEdict->v.ideal_yaw, 0) - pEdict->v.v_angle);
+   // speed kept from earlier frames would grow without limit with settings outside of these
+   float turn_skill = fminf(fmaxf(skill_settings[pBot.bot_skill].turn_skill, 0.0f), 7.0f);
+   float updown_turn_ration = fmaxf(skill_settings[pBot.bot_skill].updown_turn_ration, 1.0f);
+   float frame_time = AIM_FRAME_TIME / fmaxf(skill_settings[pBot.bot_skill].turn_slowness, 0.1f);
+   float speed; // speed : 0.1 - 1.3
 
    // if bot is aiming at something, aim fast, else take our time...
    if (BotIsTurningForCombatJump(pBot))
@@ -102,28 +105,46 @@ static void BotPointGun(bot_t &pBot)
 
    // thanks Tobias "Killaruna" Heimann and Johannes "@$3.1415rin" Lampel for this one
    double decay = pow(speed / 2, frame_time * 20);
-   pEdict->v.yaw_speed = (pEdict->v.yaw_speed * decay
-                             + speed * v_deviation.y * (1 - decay))
-                            * frame_time * 20;
-   pEdict->v.pitch_speed = (pEdict->v.pitch_speed * decay
-                               + speed * v_deviation.x * (1 - decay))
-                              * frame_time * 20;
 
-   // influence of y movement on x axis, based on skill (less influence than x on y since it's
-   // easier and more natural for the bot to "move its mouse" horizontally than vertically)
-   if (pEdict->v.pitch_speed > 0)
-      pEdict->v.pitch_speed += pEdict->v.yaw_speed / (skill_settings[pBot.bot_skill].updown_turn_ration * (1 + turn_skill));
-   else
-      pEdict->v.pitch_speed -= pEdict->v.yaw_speed / (skill_settings[pBot.bot_skill].updown_turn_ration * (1 + turn_skill));
+   // longer frame than filter is made for would make the aim swing over the target
+   const float frames = pBot.f_frame_time / AIM_FRAME_TIME;
+   const int num_steps = (frames > 1.01f) ? (int)ceilf(frames - 0.01f) : 1;
+   const float step = frames / num_steps;
 
-   // influence of x movement on y axis, based on skill
-   if (pEdict->v.yaw_speed > 0)
-      pEdict->v.yaw_speed += pEdict->v.pitch_speed / (1 + turn_skill);
-   else
-      pEdict->v.yaw_speed -= pEdict->v.pitch_speed / (1 + turn_skill);
+   // part of the change of speed that happens in this step
+   const double kept = decay * (frame_time * 20);
+   const double change = (1 - pow(kept, step)) / (1 - kept);
 
-   // move the aim cursor
-   pEdict->v.v_angle = UTIL_WrapAngles (pEdict->v.v_angle + Vector (pEdict->v.pitch_speed, pEdict->v.yaw_speed, 0));
+   for (int i = 0; i < num_steps; i++)
+   {
+      Vector v_deviation = UTIL_WrapAngles (Vector (pEdict->v.idealpitch, pEdict->v.ideal_yaw, 0) - pEdict->v.v_angle);
+
+      float yaw_speed = (pEdict->v.yaw_speed * decay
+                         + speed * v_deviation.y * (1 - decay))
+                        * frame_time * 20;
+      float pitch_speed = (pEdict->v.pitch_speed * decay
+                           + speed * v_deviation.x * (1 - decay))
+                          * frame_time * 20;
+
+      // influence of y movement on x axis, based on skill (less influence than x on y since it's
+      // easier and more natural for the bot to "move its mouse" horizontally than vertically)
+      if (pitch_speed > 0)
+         pitch_speed += yaw_speed / (updown_turn_ration * (1 + turn_skill));
+      else
+         pitch_speed -= yaw_speed / (updown_turn_ration * (1 + turn_skill));
+
+      // influence of x movement on y axis, based on skill
+      if (yaw_speed > 0)
+         yaw_speed += pitch_speed / (1 + turn_skill);
+      else
+         yaw_speed -= pitch_speed / (1 + turn_skill);
+
+      pEdict->v.yaw_speed = pEdict->v.yaw_speed * (1 - change) + yaw_speed * change;
+      pEdict->v.pitch_speed = pEdict->v.pitch_speed * (1 - change) + pitch_speed * change;
+
+      // move the aim cursor
+      pEdict->v.v_angle = UTIL_WrapAngles (pEdict->v.v_angle + Vector (pEdict->v.pitch_speed, pEdict->v.yaw_speed, 0) * step);
+   }
 
    // set the body angles to point the gun correctly
    pEdict->v.angles.x = UTIL_WrapAngle (-pEdict->v.v_angle.x / 3);
