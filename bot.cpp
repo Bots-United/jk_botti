@@ -2595,7 +2595,7 @@ static void BotDoRandomMovement_ExecuteAction(bot_t &pBot, qboolean jump, qboole
          pBot.f_random_jump_time = pBot.f_random_jump_duck_end + RANDOM_FLOAT2(0.3, 0.6); // don't try too often
       }
       else
-         pBot.f_random_jump_time = pBot.f_random_jump_duck_end + RANDOM_FLOAT2(0.3, 0.6); // don't try too often
+         pBot.f_random_jump_time = gpGlobals->time + RANDOM_FLOAT2(0.3, 0.6); // don't try too often
 
       return;
    }
@@ -2980,6 +2980,26 @@ static qboolean BotIsStoppingLadderJump(const bot_t &pBot)
 }
 
 
+// Next to a drop only the way that bot came along is safe to back up.
+static qboolean BotCanBackAway(const bot_t &pBot)
+{
+   if (!pBot.b_narrow_path)
+      return TRUE;
+
+   if (pBot.curr_waypoint_index == -1 || pBot.v_prev_waypoint_origin.is_zero_vector())
+      return FALSE;
+
+   const edict_t *pEdict = pBot.pEdict;
+   Vector v_path = waypoints[pBot.curr_waypoint_index].origin - pBot.v_prev_waypoint_origin;
+
+   v_path.z = 0;
+   v_path = v_path.Normalize();
+
+   return DotProduct(v_path, UTIL_AnglesToForward(Vector(0, pEdict->v.v_angle.y, 0))) > 0.98f &&
+          DotProduct(v_path, pEdict->v.origin - pBot.v_prev_waypoint_origin) > 48.0f;
+}
+
+
 static void BotThinkFinalizeMovement(bot_t &pBot)
 {
    edict_t *pEdict = pBot.pEdict;
@@ -3020,7 +3040,7 @@ static void BotThinkFinalizeMovement(bot_t &pBot)
       calc.x = f_strafe_speed;
       calc.y = pBot.f_move_speed;
 
-      calc = calc.Normalize() * (pBot.b_on_ladder || pBot.b_not_maxspeed ? pBot.f_move_speed : pBot.f_max_speed);
+      calc = calc.Normalize() * (pBot.b_on_ladder || pBot.b_not_maxspeed ? fabsf(pBot.f_move_speed) : pBot.f_max_speed);
 
       f_strafe_speed = calc.x;
       pBot.f_move_speed = calc.y;
@@ -3199,8 +3219,9 @@ void BotThink( bot_t &pBot )
    if (pBot.f_grenade_found_time + 1.0 > gpGlobals->time && !BotIsHoldingForLift(pBot))
    {
       // move backwards for 1.0 second after seeing a grenade...
-      pBot.f_move_speed = -pBot.f_move_speed;
-      pBot.f_strafe_direction = RANDOM_FLOAT2(0, 1) * (pBot.f_strafe_direction>=0?1:-1);
+      if (BotCanBackAway(pBot))
+         pBot.f_move_speed = -pBot.f_move_speed;
+      pBot.f_strafe_direction = pBot.b_narrow_path ? 0.0f : RANDOM_FLOAT2(0, 1) * (pBot.f_strafe_direction>=0?1:-1);
 
       // disable normal strafe code until we have cleared grenade
       pBot.f_strafe_time = gpGlobals->time + 2.0f;

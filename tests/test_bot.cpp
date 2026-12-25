@@ -304,12 +304,16 @@ static edict_t *mock_pfnCreateFakeClient(const char *netname)
    return mock_create_fake_client_result;
 }
 
+static float mock_forwardmove = 0.0f;
+static float mock_sidemove = 0.0f;
+
 static void mock_pfnRunPlayerMove(edict_t *fakeclient, const float *viewangles,
    float forwardmove, float sidemove, float upmove,
    unsigned short buttons, byte impulse, byte msec)
 {
-   (void)fakeclient; (void)viewangles; (void)forwardmove;
-   (void)sidemove; (void)upmove; (void)buttons; (void)impulse; (void)msec;
+   mock_forwardmove = forwardmove;
+   mock_sidemove = sidemove;
+   (void)fakeclient; (void)viewangles; (void)upmove; (void)buttons; (void)impulse; (void)msec;
 }
 
 static int mock_decal_index_ret = 1;
@@ -2896,6 +2900,66 @@ static int test_BotThink_grenade_reverse(void)
    return 0;
 }
 
+static int test_BotThink_moves_back_slowly(void)
+{
+   TEST("BotThink: backs away from grenade also on narrow path");
+   setup_engine_funcs();
+   edict_t *e = mock_alloc_edict();
+   bot_t bot;
+   setup_alive_bot(bot, e);
+   bot.curr_waypoint_index = 0;
+   num_waypoints = 1;
+   waypoints[0].flags = 0;
+   waypoints[0].origin = Vector(500, 0, 0);
+   bot.b_narrow_path = TRUE;
+   bot.v_prev_waypoint_origin = Vector(-100, 0, 0);
+   mock_random_float_ret = 1.0f;
+   bot.f_strafe_time = gpGlobals->time + 1.0f;
+   bot.f_grenade_found_time = gpGlobals->time;
+   bot.f_grenade_search_time = gpGlobals->time + 10.0f;
+   BotThink(bot);
+   ASSERT_TRUE(bot.b_not_maxspeed);
+   ASSERT_FLOAT_NEAR(mock_forwardmove, -250.0f, 0.1f);
+   ASSERT_FLOAT(mock_sidemove, 0.0f);
+   PASS();
+
+   TEST("BotThink: does not back over the edge next to the path");
+   for (int i = 0; i < 4; i++)
+   {
+      // 1: not facing along the path, 2: path has just started, 3: start of the path is not known
+      e->v.v_angle.y = e->v.ideal_yaw = (i == 1) ? 40 : 0;
+      e->v.origin.x = (i == 3) ? 100 : 0;
+      bot.v_prev_waypoint_origin = Vector((i == 2) ? -20 : (i == 3) ? 0 : -100, 0, 0);
+      BotThink(bot);
+      ASSERT_INT(mock_forwardmove < 0.0f, i == 0);
+      ASSERT_FLOAT(mock_sidemove, 0.0f);
+   }
+   e->v.v_angle.y = e->v.ideal_yaw = 0;
+   bot.curr_waypoint_index = -1;
+   BotThink(bot);
+   ASSERT_TRUE(mock_forwardmove > 0.0f);
+   PASS();
+
+   TEST("BotThinkFinalizeMovement: direction is kept at all speeds");
+   for (int i = 0; i < 8; i++)
+   {
+      const float move = (i & 1) ? -100.0f : 100.0f;
+      const float strafe = (i & 2) ? -1.0f : 1.0f;
+
+      bot.b_not_maxspeed = (i & 4) != 0;
+      bot.f_move_speed = move;
+      bot.f_strafe_direction = strafe;
+      BotThinkFinalizeMovement(bot);
+      ASSERT_TRUE(mock_forwardmove * move > 0.0f);
+      ASSERT_TRUE(mock_sidemove * strafe > 0.0f);
+      ASSERT_FLOAT_NEAR(sqrtf(mock_forwardmove * mock_forwardmove + mock_sidemove * mock_sidemove),
+                        bot.b_not_maxspeed ? 100.0f : 320.0f, 0.1f);
+   }
+   num_waypoints = 0;
+   PASS();
+   return 0;
+}
+
 // ============================================================
 // BotThink - door waypoint slows down
 // ============================================================
@@ -4018,6 +4082,7 @@ static int test_BotDoRandom_jump_start(void)
 
    ASSERT_TRUE(FBitSet(e->v.button, IN_JUMP));
    ASSERT_INT(bot.prev_random_type, 1);
+   ASSERT_TRUE(bot.f_random_jump_time >= gpGlobals->time + 0.3f);
    PASS();
 
    TEST("BotDoRandom: no random jump on the way to jump over a gap");
@@ -6113,6 +6178,7 @@ int main(void)
    fail |= test_BotThink_sets_need_init_on_alive();
    fail |= test_BotThink_sets_flags();
    fail |= test_BotThink_grenade_reverse();
+   fail |= test_BotThink_moves_back_slowly();
    fail |= test_BotThink_door_waypoint_slows();
    fail |= test_BotThink_crouch_waypoint();
    fail |= test_BotThink_recently_attacked_resets_pause();

@@ -1889,6 +1889,39 @@ static int test_zigzag(void)
 
 static qboolean is_getting_item(void) { return bot.pBotPickupItem == pItem; }
 
+static int test_grenade_on_narrow_path(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      TEST("narrow path: bot backs away from a grenade");
+      setup_world(seed);
+      add_box(-700, -24, -64, 700, 24, 0);
+      add_box(-2000, -2000, -1100, 2000, 2000, -1000);
+      for (int i = 0; i < 4; i++)
+      {
+         add_waypoint(i, -600 + 350 * i, 0, 36);
+         if (i > 0)
+            add_path(i - 1, i);
+      }
+      set_goal(3);
+      start_bot(Vector(-600, 0, 37));
+      ASSERT_TRUE(run_until([]() -> qboolean { return is_alive() && bot_edict->v.origin.x > -100; }, 20));
+      ASSERT_TRUE(bot.b_narrow_path);
+
+      edict_t *pGrenade = mock_alloc_edict();
+      mock_set_classname(pGrenade, "grenade");
+      pGrenade->v.origin = bot_edict->v.origin + Vector(200, 0, -30);
+      run_for(1.0f);
+      ASSERT_TRUE(bot_edict->v.origin.x < -140);
+
+      mock_set_classname(pGrenade, "info_target");
+      ASSERT_TRUE(run_until(is_at_goal, 20));
+      ASSERT_INT(sim_player(bot_edict).spawns, 1);
+      PASS();
+   }
+   return 0;
+}
+
 static int test_unreachable_item(void)
 {
    for (int seed = 0; seed < SEEDS; seed++)
@@ -2177,6 +2210,7 @@ int main(void)
    fail |= test_death_in_camp();
    fail |= test_item_at_corner();
    fail |= test_zigzag();
+   fail |= test_grenade_on_narrow_path();
    fail |= test_unreachable_item();
    fail |= test_moved_in_fight();
    fail |= test_no_shooting();
