@@ -8,6 +8,7 @@
 #include "engine_mock.h"
 
 #define MAX_BOXES 32
+#define TRACE_EPSILON (1.0f / 32.0f)   // traces stop this far from the surface
 
 typedef struct
 {
@@ -71,17 +72,12 @@ static void box_world_trace(const float *v1, const float *v2, int fNoMonsters, i
       }
       else if (enter < ptr->flFraction)
       {
-         ptr->flFraction = enter;
+         ptr->flFraction = fmaxf(0.0f, enter - TRACE_EPSILON / fabs(v2[axis] - v1[axis]));
          ptr->pHit = box_edicts[b];
          ptr->vecPlaneNormal = Vector(0, 0, 0);
          ptr->vecPlaneNormal[axis] = (v2[axis] > v1[axis]) ? -1.0f : 1.0f;
       }
    }
-
-   // stop just before the surface like the engine does
-   float length = (Vector(v2) - Vector(v1)).Length();
-   if (ptr->flFraction > 0.0f && ptr->flFraction < 1.0f && length > 0.0f)
-      ptr->flFraction = (ptr->flFraction * length > 0.03f) ? ptr->flFraction - 0.03f / length : 0.0f;
 
    for (int i = 0; i < 3; i++)
       ptr->vecEndPos[i] = v1[i] + (v2[i] - v1[i]) * ptr->flFraction;
