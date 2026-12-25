@@ -2602,6 +2602,29 @@ static int test_find_landing(void)
    ASSERT_FALSE(JumpFindLanding(v_start, Vector(500, 0, 268), dont_ignore_monsters, bot.pEdict, v_land));
 
    PASS();
+
+   TEST("JumpFindLanding: fall along a wall must not hurt");
+   setup_combat(1200, 100);
+   v_start.z = 37;
+   const Vector v_longjump(LONGJUMP_SPEED, 0, LONGJUMP_UP_SPEED);
+   num_boxes = 0;
+   add_box(-600, -300, -400, 0, 300, 0);
+   add_box(480, -300, -400, 500, 300, 300);
+   add_box(0, -300, -400, 480, 300, -140);
+   ASSERT_TRUE(JumpFindLanding(v_start, v_longjump, dont_ignore_monsters, bot.pEdict, v_land));
+   ASSERT_FLOAT_NEAR(v_land.x, 464, 1);
+   ASSERT_FLOAT_NEAR(v_land.z, -104, 1);
+   boxes[2].maxs[2] = -175;
+   ASSERT_FALSE(JumpFindLanding(v_start, v_longjump, dont_ignore_monsters, bot.pEdict, v_land));
+
+   // speed upwards is lost at the ceiling
+   num_boxes = 0;
+   add_box(-600, -300, -64, 600, 300, 0);
+   add_box(-600, -300, 200, 600, 300, 264);
+   ASSERT_TRUE(JumpFindLanding(v_start, Vector(300, 0, 700), dont_ignore_monsters, bot.pEdict, v_land));
+   ASSERT_FLOAT_NEAR(v_land.z, 36, 1);
+
+   PASS();
    return 0;
 }
 

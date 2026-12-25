@@ -295,7 +295,17 @@ qboolean JumpFindLanding(const Vector &v_start, const Vector &v_velocity, IGNORE
          return FALSE;
 
       if (tr.flFraction < 1.0f)
-         return JumpFindFloor(tr.vecEndPos, JUMP_MAX_SLIDE, v_land, must_stay);
+      {
+         if (!JumpFindFloor(tr.vecEndPos, JUMP_MAX_SLIDE, v_land, must_stay))
+            return FALSE;
+
+         // wall does not slow down the fall, ceiling stops the way up
+         float fall_speed = gravity * (t - JUMP_FLIGHT_STEP * (1.0f - tr.flFraction)) - v_velocity.z;
+         if (tr.vecPlaneNormal.z < -0.7f)
+            fall_speed = 0.0f;
+
+         return fall_speed * fall_speed + 2.0f * gravity * (tr.vecEndPos.z - v_land.z) <= JUMP_MAX_FALL_SPEED * JUMP_MAX_FALL_SPEED;
+      }
 
       v_from = v_to;
    }
