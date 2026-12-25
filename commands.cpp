@@ -148,24 +148,6 @@ static qboolean check_and_set_float(const char *name, float *value,
    return TRUE;
 }
 
-static qboolean check_and_set_float100(const char *name, float *value,
-   const char *arg2, const char *arg3,
-   const char *label, char *msg, size_t msgsize,
-   const printfunc_t printfunc, void *pfarg)
-{
-   if ((arg2 != NULL) && (*arg2 != 0) && !FStrEq(arg2, name))
-      return FALSE;
-   if ((arg3 != NULL) && (*arg3 != 0)) {
-      float temp = atof(arg3)/100;
-      *value = temp;
-      safevoid_snprintf(msg, msgsize, "'%s' for %s is %s'%.0f'.\n", name, label, "now ", temp*100);
-   } else {
-      safevoid_snprintf(msg, msgsize, "'%s' for %s is %s'%.0f'.\n", name, label, "", (*value)*100);
-   }
-   printfunc(PRINTFUNC_INFO, pfarg, msg);
-   return TRUE;
-}
-
 static void set_bool_toggle(int *value, const char *arg1,
    char *enabled_msg, char *disabled_msg,
    const printfunc_t printfunc, void *pfarg)
@@ -438,8 +420,8 @@ static void ProcessBotSkillSetupCommand(const int cmdtype, const printfunc_t pri
       got_match |= check_and_set_float("pause_time_min", &skill_settings[skill_idx].pause_time_min, arg2, arg3, skill_label, msg, sizeof(msg), printfunc, arg);
       got_match |= check_and_set_float("pause_time_max", &skill_settings[skill_idx].pause_time_max, arg2, arg3, skill_label, msg, sizeof(msg), printfunc, arg);
 
-      got_match |= check_and_set_float100("normal_strafe", &skill_settings[skill_idx].normal_strafe, arg2, arg3, skill_label, msg, sizeof(msg), printfunc, arg);
-      got_match |= check_and_set_float100("battle_strafe", &skill_settings[skill_idx].battle_strafe, arg2, arg3, skill_label, msg, sizeof(msg), printfunc, arg);
+      got_match |= check_and_set_float("normal_strafe", &skill_settings[skill_idx].normal_strafe, arg2, arg3, skill_label, msg, sizeof(msg), printfunc, arg);
+      got_match |= check_and_set_float("battle_strafe", &skill_settings[skill_idx].battle_strafe, arg2, arg3, skill_label, msg, sizeof(msg), printfunc, arg);
 
       got_match |= check_and_set_int("keep_optimal_dist", &skill_settings[skill_idx].keep_optimal_dist, arg2, arg3, skill_label, msg, sizeof(msg), printfunc, arg);
       got_match |= check_and_set_float("shootcone_diameter", &skill_settings[skill_idx].shootcone_diameter, arg2, arg3, skill_label, msg, sizeof(msg), printfunc, arg);

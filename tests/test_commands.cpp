@@ -1533,14 +1533,17 @@ static int test_srv_bot_skill_setup_bool(void)
    return 0;
 }
 
-static int test_srv_bot_skill_setup_float100(void)
+static int test_srv_bot_skill_setup_strafe(void)
 {
-   TEST("ProcessCommand: bot_skill_setup normal_strafe");
+   TEST("ProcessCommand: bot_skill_setup strafe is in percents");
    reset_test_state();
    memset(skill_settings, 0, sizeof(skill_settings));
    setup_mock_argv("jk_botti", "bot_skill_setup", "2", "normal_strafe", "50", "", "");
    jk_botti_ServerCommand();
-   ASSERT_FLOAT_NEAR(skill_settings[1].normal_strafe, 0.5f, 0.01f);
+   ASSERT_FLOAT_NEAR(skill_settings[1].normal_strafe, 50.0f, 0.01f);
+   setup_mock_argv("jk_botti", "bot_skill_setup", "2", "battle_strafe", "7.5", "", "");
+   jk_botti_ServerCommand();
+   ASSERT_FLOAT_NEAR(skill_settings[1].battle_strafe, 7.5f, 0.01f);
    PASS();
    return 0;
 }
@@ -2004,17 +2007,19 @@ static int test_ProcessBotCfgFile_tabs_converted(void)
 // Coverage improvement tests
 // ============================================================
 
-static int test_srv_bot_skill_setup_float100_query(void)
+static int test_srv_bot_skill_setup_strafe_query(void)
 {
-   TEST("ProcessCommand: bot_skill_setup normal_strafe query (get branch)");
+   TEST("ProcessCommand: bot_skill_setup normal_strafe query");
    reset_test_state();
+   g_engfuncs.pfnServerPrint = capture_server_print;
    memset(skill_settings, 0, sizeof(skill_settings));
-   skill_settings[1].normal_strafe = 0.75f;
+   skill_settings[1].normal_strafe = 9.5f;
    // Query without setting: arg2=setting name, arg3=empty
    setup_mock_argv("jk_botti", "bot_skill_setup", "2", "normal_strafe", "", "", "");
    jk_botti_ServerCommand();
    // Value should remain unchanged
-   ASSERT_FLOAT_NEAR(skill_settings[1].normal_strafe, 0.75f, 0.01f);
+   ASSERT_FLOAT_NEAR(skill_settings[1].normal_strafe, 9.5f, 0.01f);
+   ASSERT_STR(stats_print_buf, "[jk_botti] 'normal_strafe' for skill[2] is '9.5000'.\n");
    PASS();
    return 0;
 }
@@ -2253,7 +2258,7 @@ int main(void)
    fail |= test_srv_bot_skill_setup_no_arg();
    fail |= test_srv_bot_skill_setup_float();
    fail |= test_srv_bot_skill_setup_bool();
-   fail |= test_srv_bot_skill_setup_float100();
+   fail |= test_srv_bot_skill_setup_strafe();
    fail |= test_srv_bot_skill_setup_unknown();
 
    // botweapon
@@ -2290,7 +2295,7 @@ int main(void)
 
    // Coverage improvement tests
    printf(" Coverage improvement:\n");
-   fail |= test_srv_bot_skill_setup_float100_query();
+   fail |= test_srv_bot_skill_setup_strafe_query();
    fail |= test_srv_team_blockedlist_set_twice();
    fail |= test_ProcessBotCfgFile_pause_clamp();
    fail |= test_ProcessBotCfgFile_config_error();
