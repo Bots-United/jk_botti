@@ -224,6 +224,7 @@ static void SpawnInitWorld(void)
    // do level initialization stuff here...
    LiftsReset();
    TeleportsReset();
+   EventIndicesReset();
    WaypointInit();
    WaypointLoad(NULL);
 

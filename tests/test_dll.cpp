@@ -151,6 +151,8 @@ void WaypointAddLift(edict_t *pent, const Vector &start, const Vector &end)
 
 static int lifts_reset_called = 0;
 void LiftsReset(void) { lifts_reset_called++; }
+static int event_indices_reset_called = 0;
+void EventIndicesReset(void) { event_indices_reset_called++; }
 static char lift_manager_target[32];
 void LiftAddManagerTarget(edict_t *, const char *target) { snprintf(lift_manager_target, sizeof(lift_manager_target), "%s", target); }
 
@@ -431,6 +433,7 @@ static void reset_test_state(void)
    collect_map_spawn_items_arg = NULL;
    waypoint_init_called = 0;
    lifts_reset_called = 0;
+   event_indices_reset_called = 0;
    waypoint_load_called = 0;
    waypoint_save_called = 0;
    waypoint_save_floyds_called = 0;
@@ -760,6 +763,7 @@ static int test_spawn_worldspawn(void)
    ASSERT_TRUE(free_posdata_list_called > 0);
    ASSERT_TRUE(waypoint_init_called > 0);
    ASSERT_TRUE(lifts_reset_called > 0);
+   ASSERT_INT(event_indices_reset_called, 1);
    ASSERT_TRUE(waypoint_load_called > 0);
    ASSERT_INT(g_in_intermission, FALSE);
 

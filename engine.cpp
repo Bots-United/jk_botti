@@ -110,6 +110,14 @@ static edict_t *FindExplosionOwner(const Vector &v_origin)
 }
 
 
+// Engine numbers events again on every map
+void EventIndicesReset(void)
+{
+   for (event_info_t *pei = g_event_info; pei->eventname[0]; pei++)
+      pei->eventindex = -1;
+}
+
+
 //
 static FORCE_STACK_ALIGN unsigned short pfnPrecacheEvent_Post(int type, const char* psz)
 {

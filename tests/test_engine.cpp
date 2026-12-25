@@ -557,6 +557,35 @@ static int test_PlaybackEvent_deathmatch_0(void)
 static int test_PlaybackEvent_zero_volume_no_sound(void)
 {
    TEST("PlaybackEvent: event with volume=0 -> no SaveSound");
+static int test_EventIndicesReset(void)
+{
+   TEST("EventIndicesReset: next map can reuse the event index");
+
+   test_reset();
+   gpGlobals->deathmatch = 1;
+
+   gpMetaGlobals->status = MRES_IGNORED;
+   unsigned short idx = 30;
+   gpMetaGlobals->orig_ret = (void *)&idx;
+   g_eng_hooks_post.pfnPrecacheEvent(1, "events/glock1.sc");
+
+   EventIndicesReset();
+
+   edict_t *bot_edict = setup_bot(3);
+   bots[3].f_recoil = 0.0f;
+   g_eng_hooks.pfnPlaybackEvent(0, bot_edict, 30, 0.0f, NULL, NULL,
+                                 0.0f, 0.0f, 0, 0, 0, 0);
+   ASSERT_INT(count_active_sounds(), 0);
+
+   g_eng_hooks_post.pfnPrecacheEvent(1, "events/python.sc");
+   g_eng_hooks.pfnPlaybackEvent(0, bot_edict, 30, 0.0f, NULL, NULL,
+                                 0.0f, 0.0f, 0, 0, 0, 0);
+   ASSERT_FLOAT(bots[3].f_recoil, -10.0f);
+
+   PASS();
+   return 0;
+}
+
 
    test_reset();
    gpGlobals->deathmatch = 1;
@@ -1967,6 +1996,7 @@ int main(void)
    fail |= test_MessageBegin_non_bot_player();
    fail |= test_MessageBegin_other_dest_WeaponList();
 
+   fail |= test_EventIndicesReset();
    // MessageEnd tests
    fail |= test_MessageEnd_calls_botMsgEndFunction();
    fail |= test_MessageEnd_no_end_function();
