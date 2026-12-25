@@ -119,6 +119,7 @@ public:
 
    CPopulation *epoch(CPopulation &old_population, CPopulation &new_population);
 
+   // valid only as long as the new_population given to last epoch()
    CPopulation *get_population(void) { return m_population; }
 
    int get_generation() const { return m_generation; }

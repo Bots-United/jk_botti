@@ -8,10 +8,26 @@
 
 #include "test_common.h"
 
+#include "new_baseclass.h"
+
+// calloc of the tested code: fails on request, and on sizes above 64 MB
+static int calloc_fail_at = 0;
+
+static void *test_calloc(size_t count, size_t size)
+{
+   if (calloc_fail_at > 0 && --calloc_fail_at == 0)
+      return NULL;
+   if (size > 0 && count > (64u << 20) / size)
+      return NULL;
+   return calloc(count, size);
+}
+
 // Make private members accessible for testing
 #define private public
 #define protected public
+#define calloc test_calloc
 #include "../geneticalg.cpp"
+#undef calloc
 #undef private
 #undef protected
 
@@ -86,6 +102,27 @@ static int test_CPopulation(void)
    {
       CPopulation pop(INT_MAX, INT_MAX);
       ASSERT_INT(pop.m_pool_size, 0);
+      ASSERT_INT(pop.get_size(), 0);
+      ASSERT_PTR_NULL(pop.get_fittest_individual());
+   }
+   PASS();
+
+   TEST("genepool size over 32-bit size_t is not wrapped");
+   {
+      CPopulation pop(1, 1 << 29);
+      ASSERT_INT(pop.get_size(), 0);
+      ASSERT_PTR_NULL(pop.get_fittest_individual());
+   }
+   PASS();
+
+   TEST("failure of any allocation leaves empty population");
+   for (int i = 1; i <= 2; i++) {
+      calloc_fail_at = i;
+      CPopulation pop(4, 3);
+      ASSERT_INT(calloc_fail_at, 0);
+      ASSERT_INT(pop.get_size(), 0);
+      ASSERT_INT(pop.get_genome_length(), 0);
+      ASSERT_PTR_NULL(pop.get_fittest_individual());
    }
    PASS();
 
@@ -94,7 +131,8 @@ static int test_CPopulation(void)
       CPopulation pop(4, 3);
       pop.free_mem();
       pop.free_mem();
-      // no crash = pass
+      ASSERT_INT(pop.get_size(), 0);
+      ASSERT_PTR_NULL(pop.get_fittest_individual());
    }
    PASS();
 
@@ -166,6 +204,23 @@ static int test_CGeneticAlgorithm(void)
       CPopulation new_pop(10, 3);
       CGeneticAlgorithm ga(0.2, 0.7);
       ASSERT_PTR_NULL(ga.epoch(old_pop, new_pop));
+   }
+   PASS();
+
+   TEST("epoch rejects empty populations");
+   {
+      CPopulation old_pop(0, 5);
+      CPopulation new_pop(0, 5);
+      CGeneticAlgorithm ga(0.2, 0.7);
+      ASSERT_PTR_NULL(ga.epoch(old_pop, new_pop));
+   }
+   PASS();
+
+   TEST("epoch rejects same population as old and new");
+   {
+      CPopulation pop(10, 5);
+      CGeneticAlgorithm ga(0.2, 0.7);
+      ASSERT_PTR_NULL(ga.epoch(pop, pop));
    }
    PASS();
 

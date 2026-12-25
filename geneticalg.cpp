@@ -41,9 +41,9 @@ void CGenome::copy_from(const CGenome &from)
 
 /*************************************************************** CPopulation */
 CPopulation::CPopulation(int population_size, int genome_length):
-      m_pop_size(population_size),
+      m_pop_size(0),
       m_individuals(NULL),
-      m_genome_length(genome_length),
+      m_genome_length(0),
       m_pool_size(0),
       m_genepool(NULL)
 {
@@ -54,12 +54,16 @@ CPopulation::CPopulation(int population_size, int genome_length):
        population_size > INT_MAX / genome_length)
       return;
 
-   m_pool_size = population_size * genome_length;
-
-   m_individuals = new CGenome[m_pop_size];
-   m_genepool = (double *)calloc(1, sizeof(double) * m_pool_size);
-   if (!m_genepool)
+   m_individuals = (CGenome *)calloc(population_size, sizeof(CGenome));
+   m_genepool = (double *)calloc(population_size * genome_length, sizeof(double));
+   if (!m_individuals || !m_genepool) {
+      free_mem();
       return;
+   }
+
+   m_pop_size = population_size;
+   m_genome_length = genome_length;
+   m_pool_size = population_size * genome_length;
 
    for (i = 0; i < m_pop_size; i++)
       m_individuals[i] = CGenome(&m_genepool[i * m_genome_length], m_genome_length, 0.0);
@@ -71,7 +75,7 @@ CPopulation::CPopulation(int population_size, int genome_length):
 void CPopulation::free_mem(void)
 {
    if (m_individuals) {
-      delete[] m_individuals;
+      free(m_individuals);
       m_individuals = NULL;
    }
 
@@ -79,6 +83,10 @@ void CPopulation::free_mem(void)
       free(m_genepool);
       m_genepool = NULL;
    }
+
+   m_pop_size = 0;
+   m_genome_length = 0;
+   m_pool_size = 0;
 }
 
 void CPopulation::swap(CPopulation &other)
@@ -365,6 +373,16 @@ CPopulation *CGeneticAlgorithm::epoch(CPopulation &old_pop, CPopulation &new_pop
 
    if (old_pop.get_genome_length() != new_pop.get_genome_length()) {
       printf("CGeneticAlgorithm::epoch(): ERROR, different size genomes\n");
+      return NULL;
+   }
+
+   if (old_pop.get_size() <= 0) {
+      printf("CGeneticAlgorithm::epoch(): ERROR, empty populations\n");
+      return NULL;
+   }
+
+   if (&old_pop == &new_pop) {
+      printf("CGeneticAlgorithm::epoch(): ERROR, same population given as old and new\n");
       return NULL;
    }
 
