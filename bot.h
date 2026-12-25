@@ -143,13 +143,14 @@ typedef struct
 #define JUMP_NONE    0
 #define JUMP_RUN_UP  1
 #define JUMP_FLYING  2
-#define JUMP_RUN     3  // straight to the edge, drop
+#define JUMP_RUN     3  // straight to the edge, drop and normal jump
 
 // jump_link_t.type
 #define JUMP_LINK_LONGJUMP 0
 #define JUMP_LINK_GAUSS    1
 #define JUMP_LINK_DROP     2  // walking off a ledge
-#define JUMP_LINK_TYPES    3
+#define JUMP_LINK_RUNJUMP  3  // normal jump
+#define JUMP_LINK_TYPES    4
 
 typedef struct
 {
@@ -183,7 +184,9 @@ typedef struct
    int stuck;
    int items;
    int jumps, jumps_failed;          // on route, with long jump and gauss
-   int drops, drops_failed;          // walking off a ledge, interrupted ones are not counted
+   // failed ones do not include interrupted
+   int drops, drops_failed;          // walking off a ledge
+   int runjumps, runjumps_failed;    // normal jump over a gap
    int combat_jumps;
    int lifts, lifts_failed;
    int teleports, teleports_failed;
@@ -353,6 +356,7 @@ typedef struct
    int jump_launch_waypoint;         // route continues from this waypoint with a jump
    qboolean b_gaussjump_for_goal;
    qboolean b_drop_for_goal;
+   qboolean b_runjump_for_goal;
    float f_jump_health;              // before the jump
 
    float f_gauss_charge_start;       // 0 when not charging for a jump

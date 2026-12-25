@@ -570,7 +570,7 @@ static void MapInitEngine(const char *bsp_path)
 
 static void PrintLinks(void)
 {
-   static const char *names[JUMP_LINK_TYPES] = { "jump", "gaussjump", "drop" };
+   static const char *names[JUMP_LINK_TYPES] = { "jump", "gaussjump", "drop", "runjump" };
 
    for (int type = 0; type < JUMP_LINK_TYPES; type++)
    {
