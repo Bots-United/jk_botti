@@ -269,8 +269,15 @@ static int test_links(void)
    ASSERT_TRUE(has_output("Search used "));
    PASS();
 
+   TEST("jump_links: normal jump over narrow gap");
+   setup_map(120);
+   ASSERT_INT(run_map(), 0);
+   ASSERT_TRUE(has_output("\nrunjump 0 -> 1 saving "));
+   PASS();
+
    TEST("jump_links: brush without hull for players");
    {
+      setup_map(300);
       bsp_model_t model = map_file.models[0];
       model.headnode[1] = model.headnode[2] = model.headnode[3] = map_file.clipnodes.size();
       map_file.models.push_back(model);

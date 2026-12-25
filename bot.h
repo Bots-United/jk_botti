@@ -149,7 +149,8 @@ typedef struct
 #define JUMP_LINK_LONGJUMP 0
 #define JUMP_LINK_GAUSS    1
 #define JUMP_LINK_DROP     2  // walking off a ledge
-#define JUMP_LINK_TYPES    3
+#define JUMP_LINK_RUNJUMP  3  // normal jump
+#define JUMP_LINK_TYPES    4
 
 typedef struct
 {

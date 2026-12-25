@@ -22,6 +22,12 @@
 
 #define MAX_JUMP_LINKS     1024  // of each type
 
+// Bot runs over the launch place without stopping, and steers in the air.
+static inline qboolean JumpHasStraightRun(const jump_link_t &link)
+{
+   return link.type == JUMP_LINK_DROP || link.type == JUMP_LINK_RUNJUMP;
+}
+
 void JumpLinksReset(void);
 qboolean JumpLinksThink(double end_time);
 void JumpLinksShow(edict_t *pPlayer, int waypoint);
