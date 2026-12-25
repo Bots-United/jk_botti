@@ -133,7 +133,7 @@ static int mock_Cmd_Argc(void)
 // Mock for SERVER_COMMAND and SERVER_EXECUTE
 // ============================================================
 
-static char mock_server_cmd_buf[256];
+static char mock_server_cmd_buf[512];
 static int mock_server_execute_count;
 
 static void mock_pfnServerCommand(char *str)
@@ -2166,6 +2166,195 @@ static int test_ProcessBotCfgFile_crlf(void)
    return 0;
 }
 
+// opens temporary cfg file with given content
+static int open_test_cfg(const char *text)
+{
+   reset_test_state();
+   gpGlobals->time = 10.0;
+   g_engfuncs.pfnServerPrint = capture_server_print;
+   stats_print_buf[0] = 0;
+   stats_print_count = 0;
+   bot_cfg_fp = tmpfile();
+   ASSERT_PTR_NOT_NULL(bot_cfg_fp);
+   fputs(text, bot_cfg_fp);
+   rewind(bot_cfg_fp);
+   return 0;
+}
+
+static void process_whole_cfg(void)
+{
+   while (bot_cfg_fp)
+   {
+      bot_cfg_pause_time = 0.0;
+      ProcessBotCfgFile();
+   }
+}
+
+static int test_ProcessBotCfgFile_quoted_spaces(void)
+{
+   TEST("ProcessBotCfgFile: quoted args keep spaces");
+   if (open_test_cfg("addbot barney \"My Bot\" 2 10 20\n"
+                     "addbot \"\" \"\" 4\n"
+                     "team_blockedlist \"red team;blue\"\n"))
+      return 1;
+   process_whole_cfg();
+   ASSERT_INT(cfg_bot_record_size, 2);
+   ASSERT_STR(cfg_bot_record[0].skin, "barney");
+   ASSERT_STR(cfg_bot_record[0].name, "My Bot");
+   ASSERT_INT(cfg_bot_record[0].skill, 2);
+   ASSERT_INT(cfg_bot_record[0].top_color, 10);
+   ASSERT_INT(cfg_bot_record[0].bottom_color, 20);
+   ASSERT_PTR_NULL(cfg_bot_record[1].skin);
+   ASSERT_PTR_NULL(cfg_bot_record[1].name);
+   ASSERT_INT(cfg_bot_record[1].skill, 4);
+   ASSERT_STR(team_blockedlist, "red team;blue");
+   FreeCfgBotRecord();
+   PASS();
+   return 0;
+}
+
+static int test_ProcessBotCfgFile_unclosed_quote(void)
+{
+   TEST("ProcessBotCfgFile: unclosed quote ends at space");
+   if (open_test_cfg("addbot \"barney O\"Neil 2\n"
+                     "addbot \"barney Bot 3\n"))
+      return 1;
+   process_whole_cfg();
+   ASSERT_INT(cfg_bot_record_size, 2);
+   ASSERT_STR(cfg_bot_record[0].skin, "barney O\"Neil");
+   ASSERT_STR(cfg_bot_record[0].name, "2");
+   ASSERT_STR(cfg_bot_record[1].skin, "barney");
+   ASSERT_STR(cfg_bot_record[1].name, "Bot");
+   ASSERT_INT(cfg_bot_record[1].skill, 3);
+   FreeCfgBotRecord();
+   PASS();
+   return 0;
+}
+
+static int test_ProcessBotCfgFile_long_comment(void)
+{
+   char text[512];
+
+   TEST("ProcessBotCfgFile: tail of long comment is not executed");
+   memset(text, '#', 255);
+   strcpy(&text[255], "botskill 5\nmin_bots 3\n");
+   if (open_test_cfg(text))
+      return 1;
+   ProcessBotCfgFile();
+   ASSERT_INT(stats_print_count, 0);
+   ProcessBotCfgFile();
+   ASSERT_INT(min_bots, 3);
+   ASSERT_INT(bot_cfg_linenumber, 2);
+   process_whole_cfg();
+   ASSERT_INT(default_bot_skill, 2);
+   ASSERT_INT(mock_server_execute_count, 0);
+   PASS();
+   return 0;
+}
+
+static int test_ProcessBotCfgFile_long_command(void)
+{
+   char text[512], expected[512];
+
+   TEST("ProcessBotCfgFile: too long command cut with a warning");
+   strcpy(text, "team_blockedlist ");
+   memset(&text[17], 'a', 283);
+   strcpy(&text[300], "\nmin_bots 3\n");
+   if (open_test_cfg(text))
+      return 1;
+   ProcessBotCfgFile();
+   ASSERT_STR(stats_print_buf, "[jk_botti] line[1] is too long, using only first 255 characters\n");
+   memset(expected, 'a', 255 - 17);
+   expected[255 - 17] = 0;
+   ASSERT_STR(team_blockedlist, expected);
+   process_whole_cfg();
+   ASSERT_INT(min_bots, 3);
+   ASSERT_INT(mock_server_execute_count, 0);
+
+   // longest line that fits
+   text[255] = 0;
+   strcat(text, "\n");
+   if (open_test_cfg(text))
+      return 1;
+   process_whole_cfg();
+   ASSERT_INT(stats_print_count, 0);
+   ASSERT_STR(team_blockedlist, expected);
+   PASS();
+   return 0;
+}
+
+static int test_ProcessBotCfgFile_long_server_cmd(void)
+{
+   char text[512];
+
+   TEST("ProcessBotCfgFile: long server command is not truncated");
+   strcpy(text, "hostname ");
+   memset(&text[9], 'x', 255 - 9);
+   strcpy(&text[255], "\n");
+   if (open_test_cfg(text))
+      return 1;
+   process_whole_cfg();
+   ASSERT_INT(mock_server_execute_count, 1);
+   ASSERT_STR(mock_server_cmd_buf, text);
+   PASS();
+   return 0;
+}
+
+static int test_ProcessBotCfgFile_tab_indent(void)
+{
+   TEST("ProcessBotCfgFile: tabs and spaces are equal blanks");
+   if (open_test_cfg("\tbotskill 3\n"
+                     " \t # comment\n"
+                     "min_bots \t 4\n"
+                     "max_bots\t\t6\n"))
+      return 1;
+   process_whole_cfg();
+   ASSERT_INT(default_bot_skill, 3);
+   ASSERT_INT(min_bots, 4);
+   ASSERT_INT(max_bots, 6);
+   ASSERT_INT(mock_server_execute_count, 0);
+   PASS();
+   return 0;
+}
+
+static int test_ProcessBotCfgFile_cr_only(void)
+{
+   TEST("ProcessBotCfgFile: CR line endings handled");
+   if (open_test_cfg("botskill 5\rmin_bots 3\r\rmax_bots 6\r"))
+      return 1;
+   process_whole_cfg();
+   ASSERT_INT(default_bot_skill, 5);
+   ASSERT_INT(min_bots, 3);
+   ASSERT_INT(max_bots, 6);
+   ASSERT_INT(mock_server_execute_count, 0);
+   PASS();
+   return 0;
+}
+
+static int test_ProcessBotCfgFile_shipped_cfg(void)
+{
+   TEST("ProcessBotCfgFile: shipped jk_botti.cfg");
+   if (open_test_cfg(""))
+      return 1;
+   fclose(bot_cfg_fp);
+   bot_cfg_fp = fopen("../addons/jk_botti/jk_botti.cfg", "r");
+   ASSERT_PTR_NOT_NULL(bot_cfg_fp);
+   process_whole_cfg();
+   ASSERT_INT(stats_print_count, 0);
+   ASSERT_INT(mock_server_execute_count, 0);
+   ASSERT_INT(cfg_bot_record_size, 5);
+   for (int i = 0; i < 5; i++)
+   {
+      ASSERT_PTR_NULL(cfg_bot_record[i].skin);
+      ASSERT_PTR_NULL(cfg_bot_record[i].name);
+      ASSERT_INT(cfg_bot_record[i].skill, i + 1);
+   }
+   ASSERT_INT(default_bot_skill, 3);
+   FreeCfgBotRecord();
+   PASS();
+   return 0;
+}
+
 // ============================================================
 // main
 // ============================================================
@@ -2323,6 +2512,14 @@ int main(void)
    fail |= test_ProcessBotCfgFile_leading_spaces();
    fail |= test_ProcessBotCfgFile_multiple_spaces();
    fail |= test_ProcessBotCfgFile_crlf();
+   fail |= test_ProcessBotCfgFile_quoted_spaces();
+   fail |= test_ProcessBotCfgFile_unclosed_quote();
+   fail |= test_ProcessBotCfgFile_long_comment();
+   fail |= test_ProcessBotCfgFile_long_command();
+   fail |= test_ProcessBotCfgFile_long_server_cmd();
+   fail |= test_ProcessBotCfgFile_tab_indent();
+   fail |= test_ProcessBotCfgFile_cr_only();
+   fail |= test_ProcessBotCfgFile_shipped_cfg();
 
    printf("\n%d/%d tests passed\n", tests_passed, tests_run);
    return fail ? EXIT_FAILURE : EXIT_SUCCESS;

@@ -1165,6 +1165,13 @@ static char * parse_next_token(char *cmd_line, int *cmd_index)
       return NULL;
    cmd_line[(*cmd_index)++] = 0;
    char *token = &cmd_line[*cmd_index];
+   if (*token == '\"')
+   {
+      // spaces belong to token only if quote is closed
+      const char *end_quote = strchr(token + 1, '\"');
+      if (end_quote)
+         *cmd_index += end_quote - token;
+   }
    while (cmd_line[*cmd_index] != ' ' && cmd_line[*cmd_index] != 0)
       (*cmd_index)++;
    return token;
@@ -1199,7 +1206,8 @@ void ProcessBotCfgFile(void)
    int ch;
    char cmd_line[256];
    int cmd_index;
-   char server_cmd[80], server_cmd_print[80-1];
+   char server_cmd[sizeof(cmd_line) + 1], server_cmd_print[80-1];
+   qboolean line_too_long = FALSE;
    char *cmd, *arg1, *arg2, *arg3, *arg4, *arg5;
 
    if (bot_cfg_pause_time > gpGlobals->time)
@@ -1214,7 +1222,7 @@ void ProcessBotCfgFile(void)
    ch = fgetc(bot_cfg_fp);
 
    // skip any leading blanks
-   while (ch == ' ')
+   while (ch == ' ' || ch == '\t')
       ch = fgetc(bot_cfg_fp);
 
    while ((ch != EOF) && (ch != '\r') && (ch != '\n'))
@@ -1228,7 +1236,7 @@ void ProcessBotCfgFile(void)
 
       // skip multiple spaces in input file
       while ((cmd_line[cmd_index] == ' ') &&
-             (ch == ' '))
+             (ch == ' ' || ch == '\t'))
          ch = fgetc(bot_cfg_fp);
 
       cmd_index++;
@@ -1238,9 +1246,19 @@ void ProcessBotCfgFile(void)
          break;
    }
 
+   // rest of long line must not be read as next command
+   while ((ch != EOF) && (ch != '\r') && (ch != '\n'))
+   {
+      line_too_long = TRUE;
+      ch = fgetc(bot_cfg_fp);
+   }
+
    if (ch == '\r')  // is it a carriage return?
    {
       ch = fgetc(bot_cfg_fp);  // skip the linefeed
+
+      if (ch != '\n' && ch != EOF)
+         ungetc(ch, bot_cfg_fp);
    }
 
    // if reached end of file, then close it
@@ -1275,6 +1293,9 @@ void ProcessBotCfgFile(void)
 
    if ((cmd_line[0] == '#') || (cmd_line[0] == '/' && cmd_line[1] == '/') || (cmd_line[0] == 0))
       return;  // return if comment or blank line
+
+   if (line_too_long)
+      UTIL_ConsolePrintf("line[%d] is too long, using only first %d characters\n", bot_cfg_linenumber, (int)sizeof(cmd_line) - 1);
 
    arg1 = cfg_trim_quotes(arg1);
    arg2 = cfg_trim_quotes(arg2);
