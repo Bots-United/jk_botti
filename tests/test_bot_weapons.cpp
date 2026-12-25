@@ -813,6 +813,13 @@ static int test_BotGetGoodWeaponCount(void)
    ASSERT_INT(count, 2);
    PASS();
 
+   TEST("counts guns that zoom or are aimed at feet");
+   pe->v.weapons = (1u << VALVE_WEAPON_CROSSBOW) | (1u << VALVE_WEAPON_RPG);
+   bot.m_rgAmmo[4] = 10;
+   bot.m_rgAmmo[5] = 3;
+   ASSERT_INT(BotGetGoodWeaponCount(bot, 10), 2);
+   PASS();
+
    return 0;
 }
 

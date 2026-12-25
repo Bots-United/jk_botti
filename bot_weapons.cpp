@@ -623,7 +623,7 @@ ammo_low_t BotSecondaryAmmoLow(bot_t &pBot, const bot_weapon_select_t &select)
 }
 
 //
-qboolean BotGetGoodWeaponCount(bot_t &pBot, const int stop_count)
+int BotGetGoodWeaponCount(bot_t &pBot, const int stop_count)
 {
    bot_weapon_select_t * pSelect = &weapon_select[0];
    int select_index;
@@ -639,7 +639,7 @@ qboolean BotGetGoodWeaponCount(bot_t &pBot, const int stop_count)
       if(!IsValidWeaponChoose(pBot, pSelect[select_index]))
          continue;
 
-      if(pSelect[select_index].avoid_this_gun || pSelect[select_index].type != WEAPON_FIRE)
+      if(pSelect[select_index].avoid_this_gun || (pSelect[select_index].type & WEAPON_FIRE) != WEAPON_FIRE)
          continue;
 
       // don't do distance check, check if enough ammo
