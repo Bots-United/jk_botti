@@ -696,10 +696,16 @@ static int test_bot_aim_pre(void)
    TEST("special shoot angle swap");
    testbot.b_set_special_shoot_angle = TRUE;
    testbot.f_special_shoot_angle = 45.0;
-   pBotEdict->v.v_angle.z = 10.0;
+   pBotEdict->v.v_angle = Vector(10.0, 0, 0);
+   pBotEdict->v.idealpitch = 10.0;
+   pBotEdict->v.ideal_yaw = 0;
+   pBotEdict->v.pitch_speed = 0;
+   pBotEdict->v.yaw_speed = 0;
    BotAimPre(testbot);
-   // After swap: v_angle.z = 45.0, f_special_shoot_angle = 10.0
-   ASSERT_FLOAT_NEAR(pBotEdict->v.v_angle.z, 45.0, 0.01);
+   // After swap: v_angle.x = 45.0, f_special_shoot_angle = 10.0
+   ASSERT_FLOAT_NEAR(pBotEdict->v.v_angle.x, 45.0, 0.01);
+   ASSERT_FLOAT_NEAR(pBotEdict->v.v_angle.z, 0.0, 0.01);
+   ASSERT_FLOAT_NEAR(pBotEdict->v.angles.x, -15.0, 0.01);
    ASSERT_FLOAT_NEAR(testbot.f_special_shoot_angle, 10.0, 0.01);
    PASS();
 
@@ -749,12 +755,14 @@ static int test_bot_aim_post(void)
    pBotEdict->v.punchangle.x = 0;
    testbot.b_set_special_shoot_angle = TRUE;
    testbot.f_special_shoot_angle = 30.0;
-   pBotEdict->v.v_angle.z = 5.0;
+   pBotEdict->v.v_angle = Vector(5.0, 0, 0);
    testbot.current_weapon.iId = VALVE_WEAPON_GLOCK;
    testbot.f_recoil = 0;
    BotAimPost(testbot);
-   // After restore: v_angle.z = 30.0, b_set_special_shoot_angle = FALSE
-   ASSERT_FLOAT_NEAR(pBotEdict->v.v_angle.z, 30.0, 0.01);
+   // After restore: v_angle.x = 30.0, b_set_special_shoot_angle = FALSE
+   ASSERT_FLOAT_NEAR(pBotEdict->v.v_angle.x, 30.0, 0.01);
+   ASSERT_FLOAT_NEAR(pBotEdict->v.v_angle.z, 0.0, 0.01);
+   ASSERT_FLOAT_NEAR(pBotEdict->v.angles.x, -10.0, 0.01);
    ASSERT_INT(testbot.b_set_special_shoot_angle, FALSE);
    ASSERT_FLOAT_NEAR(testbot.f_special_shoot_angle, 0.0, 0.01);
    PASS();
@@ -1916,6 +1924,100 @@ static int test_check_weapon_fire_conditions(void)
    ASSERT_INT(use_p, TRUE);
    ASSERT_INT(use_s, FALSE);
    PASS();
+
+   return 0;
+}
+
+// Fly the contact grenade of the MP5 (speed 800, half of sv_gravity 800) until it hits the player box
+// of the target or the floor under the target. Returns distance of the impact from target origin.
+static float fly_mp5_grenade(edict_t *pShooter, const Vector &v_target)
+{
+   const float dt = 0.001f;
+   Vector v_forward, v_right, v_up;
+
+   UTIL_MakeVectorsPrivate(pShooter->v.v_angle + pShooter->v.punchangle, v_forward, v_right, v_up);
+
+   Vector v_pos = pShooter->v.origin + pShooter->v.view_ofs + v_forward * 16;
+   Vector v_velocity = v_forward * 800;
+
+   for (int i = 0; i < 10000; i++)
+   {
+      v_velocity.z -= 0.5f * 800 * dt;
+      v_pos = v_pos + v_velocity * dt;
+
+      Vector v_diff = v_pos - v_target;
+
+      if (fabs(v_diff.x) <= 16 && fabs(v_diff.y) <= 16 && fabs(v_diff.z) <= 36)
+         break;
+      if (v_diff.z <= -36 && v_velocity.z < 0)
+         break;
+   }
+
+   return (v_pos - v_target).Length();
+}
+
+static int test_mp5_grenade_flight(void)
+{
+   printf("MP5 grenade flight:\n");
+
+   static const Vector shooter_origins[] = {
+      Vector(0, 0, 0), Vector(1500, -2200, 340), Vector(-3000, 900, -1200)
+   };
+   // horizontal distance and height difference of the origins
+   static const struct { float distance, height; } targets[] = {
+      { 350, 0 }, { 500, 0 }, { 650, 0 }, { 1000, 0 },
+      { 400, 128 }, { 600, 128 }, { 600, 228 }, { 600, -128 }, { 400, -200 }, { 600, -272 }
+   };
+   static const float yaws[] = { 0, 135, -70 };
+
+   for (int o = 0; o < 3; o++)
+   {
+      char name[64];
+      snprintf(name, sizeof(name), "grenade hits target, shooter at %.0f %.0f %.0f",
+               shooter_origins[o].x, shooter_origins[o].y, shooter_origins[o].z);
+      TEST(name);
+
+      for (size_t t = 0; t < sizeof(targets) / sizeof(targets[0]); t++)
+      {
+         mock_reset();
+         setup_skill_settings();
+         mock_trace_line_fn = trace_nohit;
+         mock_trace_hull_fn = trace_nohit;
+
+         edict_t *pBotEdict = mock_alloc_edict();
+         bot_t testbot;
+         setup_bot_for_test(testbot, pBotEdict);
+         pBotEdict->v.origin = shooter_origins[o];
+
+         float yaw = yaws[o];
+         Vector v_target = shooter_origins[o] +
+            Vector(cos(yaw * M_PI / 180) * targets[t].distance, sin(yaw * M_PI / 180) * targets[t].distance, targets[t].height);
+         testbot.pBotEnemy = create_enemy_player(v_target);
+
+         // bot has already turned directly at the enemy
+         Vector v_aim = UTIL_VecToAngles(v_target - GetGunPosition(pBotEdict));
+         float direct_pitch = UTIL_WrapAngle(-v_aim.x);
+         pBotEdict->v.v_angle = Vector(direct_pitch, UTIL_WrapAngle(v_aim.y), 0);
+         pBotEdict->v.idealpitch = pBotEdict->v.v_angle.x;
+         pBotEdict->v.ideal_yaw = pBotEdict->v.v_angle.y;
+
+         qboolean use_primary = FALSE, use_secondary = TRUE;
+         ASSERT_INT(CheckWeaponFireConditions(testbot, *GetWeaponSelect(VALVE_WEAPON_MP5), use_primary, use_secondary), TRUE);
+         ASSERT_INT(use_secondary, TRUE);
+
+         BotAimPre(testbot);
+         float miss = fly_mp5_grenade(pBotEdict, v_target);
+         BotAimPost(testbot);
+
+         if (miss > 60)
+            printf("[distance %.0f height %.0f: miss %.0f] ", targets[t].distance, targets[t].height, miss);
+         ASSERT_TRUE(miss <= 60);
+
+         // view returns to the enemy after the shot
+         ASSERT_FLOAT_NEAR(pBotEdict->v.v_angle.x, direct_pitch, 0.1);
+      }
+      PASS();
+   }
 
    return 0;
 }
@@ -5564,6 +5666,7 @@ int main(void)
    rc |= test_have_room_for_throw();
    printf("\n");
    rc |= test_check_weapon_fire_conditions();
+   rc |= test_mp5_grenade_flight();
    printf("\n");
    rc |= test_try_select_weapon();
    printf("\n");

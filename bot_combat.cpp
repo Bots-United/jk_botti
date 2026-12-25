@@ -145,9 +145,9 @@ void BotAimPre( bot_t &pBot )
    // special aiming angle for mp5 grenade
    if(pBot.b_set_special_shoot_angle)
    {
-      float old_angle = pBot.pEdict->v.v_angle.z;
+      float old_angle = pBot.pEdict->v.v_angle.x;
 
-      pBot.pEdict->v.v_angle.z = pBot.f_special_shoot_angle;
+      pBot.pEdict->v.v_angle.x = pBot.f_special_shoot_angle;
       pBot.pEdict->v.angles.x = UTIL_WrapAngle (-pBot.pEdict->v.v_angle.x / 3);
 
       pBot.f_special_shoot_angle = old_angle;
@@ -161,7 +161,7 @@ void BotAimPost( bot_t &pBot )
    // special aiming angle for mp5 grenade
    if(pBot.b_set_special_shoot_angle)
    {
-      pBot.pEdict->v.v_angle.z = pBot.f_special_shoot_angle;
+      pBot.pEdict->v.v_angle.x = pBot.f_special_shoot_angle;
       pBot.pEdict->v.angles.x = UTIL_WrapAngle (-pBot.pEdict->v.v_angle.x / 3);
 
       pBot.b_set_special_shoot_angle = FALSE;
@@ -1400,7 +1400,7 @@ static qboolean CheckWeaponFireConditions(bot_t & pBot, const bot_weapon_select_
       if(HaveRoomForThrow(pBot))
       {
          // setup bot aim angle by distance and height to enemy
-         Vector v_enemy = pBot.pBotEnemy->v.origin - (pEdict->v.origin + GetGunPosition(pEdict));
+         Vector v_enemy = pBot.pBotEnemy->v.origin - GetGunPosition(pEdict);
 
          float angle = ValveWeaponMP5_GetBestLaunchAngleByDistanceAndHeight(v_enemy.Length(), v_enemy.z);
          if(angle >= -89.0 && angle <= 89.0)
