@@ -153,6 +153,7 @@ static bot_t &setup_platforms(float gap, float height)
       skill_settings[i].can_longjump = TRUE;
       skill_settings[i].route_longjump_frequency = 100;
       skill_settings[i].route_drop_frequency = 100;
+      skill_settings[i].route_jump_frequency = 100;
    }
 
    return bot;
@@ -1554,6 +1555,174 @@ static int test_runjump_links(void)
    return 0;
 }
 
+static int test_runjump_route(void)
+{
+   TEST("BotJumpSelectRoute: normal jump by setting, speed and frame rate");
+   for (int i = 0; i < 5; i++)
+   {
+      bot_t &bot = setup_runjump(120, 0);
+      find_links();
+      if (i == 1)
+         skill_settings[0].route_jump_frequency = 0;
+      bot.f_max_speed = (i == 2) ? 270 : 320;
+      bot.f_frame_time = (i == 3) ? 0.06f : (i == 4) ? 0.05f : 0.03f;
+
+      const qboolean expect = i == 0 || i == 4;
+      ASSERT_INT(BotJumpSelectRoute(bot, 3), expect ? 1 : 3);
+      ASSERT_INT(bot.jump_state, expect ? JUMP_RUN_UP : JUMP_NONE);
+   }
+   PASS();
+
+   TEST("BotJumpSelectRoute: long jump is cheaper than normal jump");
+   for (int i = 0; i < 2; i++)
+   {
+      bot_t &bot = setup_runjump(130, 0);
+      waypoints[0].origin.x = -200;
+      find_links();
+      ASSERT_TRUE(has_link(0, 1, JUMP_LINK_RUNJUMP));
+      ASSERT_TRUE(has_link(0, 1, JUMP_LINK_LONGJUMP));
+      bot.b_longjump = i;
+      bot.pEdict->v.origin = waypoints[0].origin;
+      ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+      ASSERT_INT(bot.jump_link.type, i ? JUMP_LINK_LONGJUMP : JUMP_LINK_RUNJUMP);
+   }
+   PASS();
+
+   return 0;
+}
+
+static int test_runjump_lands(void)
+{
+   TEST("BotFollowJumpLink: normal jump over the gap");
+   static const struct { float x, y, gap, height; } starts[] = {
+      { -150, 0, 120, 0 }, { -180, 60, 120, 0 }, { -100, -70, 120, 0 }, { -30, 10, 120, 0 }, { -150, 0, 150, 0 },
+      { -150, 0, 80, 40 }, { -150, 20, 200, -100 }, { -150, 0, 60, 0 } };
+
+   for (unsigned int i = 0; i < ARRAYSIZE(starts); i++)
+   {
+      bot_t &bot = setup_runjump(starts[i].gap, starts[i].height);
+      find_links();
+      bot.pEdict->v.origin.x = starts[i].x;
+      bot.pEdict->v.origin.y = starts[i].y;
+      ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+      ASSERT_INT(bot.jump_link.type, JUMP_LINK_RUNJUMP);
+      ASSERT_TRUE(run_jump(bot, 6));
+      ASSERT_FLOAT_NEAR(bot.pEdict->v.origin.z, 36 + starts[i].height, 1);
+      ASSERT_TRUE(bot.pEdict->v.origin.x > starts[i].gap - 16);
+      ASSERT_INT(bot.stats.runjumps, 1);
+      ASSERT_INT(bot.stats.runjumps_failed + bot.stats.jumps + bot.stats.drops, 0);
+   }
+   PASS();
+
+   TEST("BotFollowJumpLink: wall right behind the landing place");
+   {
+      bot_t &bot = setup_runjump(120, 0);
+      waypoints[1].origin.x = 170;
+      add_box(188, -300, 0, 200, 300, 200);
+      set_route(1, 2, 350);
+      find_links();
+      ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+      ASSERT_TRUE(run_jump(bot, 3));
+      ASSERT_INT(bot.stats.runjumps, 1);
+   }
+   PASS();
+
+   TEST("BotFollowJumpLink: goes back when speed is not right at launch");
+   {
+      bot_t &bot = setup_runjump(120, 0);
+      find_links();
+      ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+      ASSERT_TRUE(run_drop_to(bot, JUMP_RUN));
+      bot.pEdict->v.origin = bot.jump_link.v_launch + Vector(2, 0, 0);
+      for (int i = 0; i < 3; i++)
+      {
+         // too slow, to wrong direction, in the air
+         static const Vector v_velocity[] = { Vector(100, 0, 0), Vector(300, 60, 0), Vector(310, 0, 0) };
+         bot.jump_state = JUMP_RUN;
+         bot.pEdict->v.velocity = v_velocity[i];
+         bot.b_on_ground = i != 2;
+         ASSERT_TRUE(BotFollowJumpLink(bot, FALSE));
+         ASSERT_INT(bot.jump_state, JUMP_RUN_UP);
+         ASSERT_FALSE(bot.pEdict->v.button & IN_JUMP);
+         ASSERT_TRUE(bot.v_jump_move.x < -200);
+      }
+      bot.b_on_ground = TRUE;
+      ASSERT_TRUE(run_jump(bot, 6));
+      ASSERT_INT(bot.stats.runjumps, 1);
+   }
+   PASS();
+
+   TEST("BotFollowJumpLink: waits when somebody is in the way of the jump");
+   {
+      bot_t &bot = setup_runjump(120, 0);
+      find_links();
+      ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+      add_box(40, -16, 0, 72, 16, 72);
+      ASSERT_FALSE(run_jump(bot, 3));
+      ASSERT_INT(bot.jump_state, JUMP_RUN_UP);
+      ASSERT_FLOAT_NEAR(bot.pEdict->v.origin.x, bot.jump_link.v_launch.x - RUNJUMP_RUN, 24);
+      num_boxes--;
+      ASSERT_TRUE(run_jump(bot, 6));
+      ASSERT_INT(bot.stats.runjumps, 1);
+
+      // comes to the way during the run
+      find_links();
+      bot.curr_waypoint_index = 0;
+      bot.pEdict->v.origin = waypoints[0].origin;
+      ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+      bot.pEdict->v.origin = bot.jump_link.v_launch + Vector(2, 0, 0);
+      bot.pEdict->v.velocity = Vector(300, 0, 0);
+      bot.jump_state = JUMP_RUN;
+      add_box(40, -16, 0, 72, 16, 72);
+      ASSERT_TRUE(BotFollowJumpLink(bot, FALSE));
+      ASSERT_INT(bot.jump_state, JUMP_RUN_UP);
+   }
+   PASS();
+
+   TEST("BotFollowJumpLink: normal jump is steered to the landing place");
+   {
+      bot_t &bot = setup_runjump(120, 0);
+      find_links();
+      ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+      ASSERT_TRUE(run_drop_to(bot, JUMP_FLYING));
+      ASSERT_TRUE(BotFollowJumpLink(bot, FALSE));
+      ASSERT_TRUE(bot.v_jump_move.x > 300);
+      ASSERT_TRUE(bot.f_longjump_time <= gpGlobals->time);
+      bot.pEdict->v.origin.x = bot.jump_link.v_land.x + 10;
+      ASSERT_TRUE(BotFollowJumpLink(bot, FALSE));
+      ASSERT_FLOAT_NEAR(bot.v_jump_move.x, -50, 1);
+   }
+   PASS();
+
+   TEST("BotFollowJumpLink: normal jump that falls short is counted");
+   {
+      bot_t &bot = setup_runjump(120, 0);
+      find_links();
+      ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+      ASSERT_TRUE(run_drop_to(bot, JUMP_FLYING));
+      bot.pEdict->v.velocity.x = 50;
+      ASSERT_FALSE(run_jump(bot, 4));
+      ASSERT_INT(bot.stats.runjumps_failed, 1);
+      ASSERT_INT(bot.stats.runjumps + bot.stats.jumps_failed + bot.stats.drops_failed, 0);
+   }
+   PASS();
+
+   TEST("BotDieInJump: normal jump");
+   for (int i = 0; i < 2; i++)
+   {
+      bot_t &bot = setup_runjump(120, 0);
+      ASSERT_TRUE(has_runjump());
+      ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+      bot.killer_edict = i ? mock_alloc_edict() : NULL;
+      BotDieInJump(bot);
+      ASSERT_INT(bot.stats.runjumps_failed, !i);
+      ASSERT_INT(bot.stats.jumps_failed, 0);
+   }
+   PASS();
+
+   return 0;
+}
+
 static int num_beams = 0;
 
 static void count_beams(int, int, const float *, edict_t *)
@@ -2753,6 +2922,8 @@ int main(void)
    fail |= test_failing_link();
    fail |= test_links_shown();
    fail |= test_runjump_links();
+   fail |= test_runjump_route();
+   fail |= test_runjump_lands();
    fail |= test_launch_place_is_forgotten();
    fail |= test_route_mine_at_launch();
    fail |= test_jump_waypoint_changed();

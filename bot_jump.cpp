@@ -54,9 +54,11 @@ extern int submod_id;
 
 #define RUNJUMP_MIN_DISTANCE   100.0f  // between waypoints
 #define RUNJUMP_MIN_SPEED      100.0f
+#define RUNJUMP_MAX_STEP       16.1f   // moving in one frame, for not running over the edge
 #define RUNJUMP_RUN            48.0f   // gives full speed
 #define RUNJUMP_MAX_UNEVEN     5.0f
 #define RUNJUMP_MAX_SHORT      12.0f   // from the planned landing place
+#define RUNJUMP_MAX_LONG       40.0f
 
 // Limit is lower, as ledges are often just below the height that hurts.
 #define DROP_MAX_FALL_SPEED    560.0f
@@ -965,6 +967,7 @@ static void BotDecideJumpsForGoal(bot_t &pBot)
    pBot.b_jump_for_goal = pBot.waypoint_goal != -1 && RANDOM_LONG2(1, 100) <= skill.route_longjump_frequency;
    pBot.b_gaussjump_for_goal = RANDOM_LONG2(1, 100) <= skill.route_taujump_frequency;
    pBot.b_drop_for_goal = RANDOM_LONG2(1, 100) <= skill.route_drop_frequency;
+   pBot.b_runjump_for_goal = RANDOM_LONG2(1, 100) <= skill.route_jump_frequency;
 }
 
 
@@ -1049,7 +1052,8 @@ int BotJumpSelectRoute(bot_t &pBot, int next_waypoint)
    use_type[JUMP_LINK_LONGJUMP] = BotWantsRouteLongjump(pBot);
    use_type[JUMP_LINK_GAUSS] = pBot.b_gaussjump_for_goal && BotCanGaussJump(pBot, GAUSS_MIN_CHARGE);
    use_type[JUMP_LINK_DROP] = pBot.b_drop_for_goal;
-   use_type[JUMP_LINK_RUNJUMP] = FALSE;
+   use_type[JUMP_LINK_RUNJUMP] = pBot.b_runjump_for_goal && pBot.f_max_speed >= jump_links_maxspeed &&
+      pBot.f_max_speed * pBot.f_frame_time <= RUNJUMP_MAX_STEP;
 
    float best_distance = WaypointDistanceFromTo(src, goal) - JUMP_MIN_SAVING;
 
@@ -1163,7 +1167,7 @@ static void BotAbortJump(bot_t &pBot, const char *reason)
       return;
    }
 
-   if (pBot.jump_link.type != JUMP_LINK_DROP)
+   if (!JumpHasStraightRun(pBot.jump_link))
       pBot.stats.jumps_failed++;
    pBot.f_jump_retry_time = gpGlobals->time + 10.0f;
    pBot.jump_launch_waypoint = -1;
@@ -1176,6 +1180,8 @@ static void BotMissJump(bot_t &pBot, const char *reason)
    BotAbortJump(pBot, reason);
    if (pBot.jump_link.type == JUMP_LINK_DROP)
       pBot.stats.drops_failed++;
+   else if (pBot.jump_link.type == JUMP_LINK_RUNJUMP)
+      pBot.stats.runjumps_failed++;
    BotCountJumpResult(pBot, FALSE);
 }
 
@@ -1649,8 +1655,48 @@ static void BotMoveToJumpPlace(bot_t &pBot, const Vector &v_place, const Vector 
 }
 
 
-// Run straight over the edge. Direction of movement matters, not the view or speed.
-static void BotDropRun(bot_t &pBot, qboolean did_shoot)
+// Nobody is in the way of the jump that lands to the planned place?
+static qboolean BotRunjumpIsFree(const bot_t &pBot, const Vector &v_start, float &speed, float &time)
+{
+   jump_flight_t flight = JumpFlightOfType(JUMP_LINK_RUNJUMP);
+   const Vector &v_land = pBot.jump_link.v_land;
+
+   flight.min_speed = 0.0f;  // bot is already past the launch place
+   speed = JumpSpeed(flight, v_start, v_land, time);
+   if (speed <= 0.0f)
+      return FALSE;
+
+   Vector v_velocity = (v_land - v_start).Make2D().Normalize() * speed;
+   v_velocity.z = flight.up_speed;
+
+   return JumpFlightIsClear(v_start + Vector(0, 0, 1), v_velocity, time, dont_ignore_monsters, pBot.pEdict);
+}
+
+
+// Jump when bot is going to land near the planned place, the rest is corrected in the air.
+static qboolean BotRunjumpTakeOff(bot_t &pBot, const Vector &v_dir)
+{
+   edict_t *pEdict = pBot.pEdict;
+   float speed, time;
+
+   if (!pBot.b_on_ground || pBot.b_ducking || !BotRunjumpIsFree(pBot, pEdict->v.origin, speed, time))
+      return FALSE;
+
+   const Vector v_miss = (pEdict->v.origin + pEdict->v.velocity * time - pBot.jump_link.v_land).Make2D();
+   const float ahead = DotProduct(v_miss, v_dir);
+
+   if (ahead < -RUNJUMP_MAX_SHORT || ahead > RUNJUMP_MAX_LONG || (v_miss - v_dir * ahead).Length() > JUMP_MAX_MISS)
+      return FALSE;
+
+   pEdict->v.button |= IN_JUMP;
+   BotJumpTakeOff(pBot, time);
+
+   return TRUE;
+}
+
+
+// Run straight over the edge, or to the place of jump. Direction of movement matters, not the view.
+static void BotJumpStraightRun(bot_t &pBot, qboolean did_shoot)
 {
    edict_t *pEdict = pBot.pEdict;
    const jump_link_t &link = pBot.jump_link;
@@ -1661,8 +1707,11 @@ static void BotDropRun(bot_t &pBot, qboolean did_shoot)
    const float side = DotProduct(v_offset, v_right);
    const float side_speed = DotProduct(pEdict->v.velocity, v_right);
    const qboolean is_near_edge = along > -link.f_run;
+   const qboolean is_far_beside = is_near_edge && fabs(side) > JUMP_MIN_MARGIN;
+   const qboolean is_drop = link.type == JUMP_LINK_DROP;
+   float speed = pBot.f_max_speed, time;
 
-   if (pBot.jump_state == JUMP_RUN && !pBot.b_on_ground && (along > 0.0f || (is_near_edge && v_offset.z < -20.0f)))
+   if (is_drop && pBot.jump_state == JUMP_RUN && !pBot.b_on_ground && (along > 0.0f || (is_near_edge && v_offset.z < -20.0f)))
    {
       pBot.jump_state = JUMP_FLYING;
       pBot.f_jump_state_time = gpGlobals->time;
@@ -1685,7 +1734,7 @@ static void BotDropRun(bot_t &pBot, qboolean did_shoot)
    const float time_limit = (pBot.jump_state == JUMP_RUN && is_near_edge) ? 5.5f : 4.0f;
 
    if (pBot.f_jump_state_time + time_limit < gpGlobals->time || pEdict->v.origin.z < MIN(link.v_launch.z, waypoints[link.src].origin.z) - 60.0f ||
-       (pBot.jump_state == JUMP_RUN && (along > DROP_MAX_EDGE_DISTANCE || (is_near_edge && fabs(side) > JUMP_MIN_MARGIN))))
+       (is_drop && pBot.jump_state == JUMP_RUN && (along > DROP_MAX_EDGE_DISTANCE || is_far_beside)))
    {
       BotMissJump(pBot, "missed launch");
       return;
@@ -1701,8 +1750,25 @@ static void BotDropRun(bot_t &pBot, qboolean did_shoot)
        fabs(side_speed) <= 40.0f && pBot.b_on_ground && !pBot.b_ducking)
       pBot.jump_state = JUMP_RUN;
 
+   if (!is_drop && pBot.jump_state == JUMP_RUN)
+   {
+      // cannot jump when ducking, and with long jump module it would be a long jump
+      pBot.f_duck_time = pBot.f_random_jump_duck_time = 0;
+      pEdict->v.button &= ~IN_DUCK;
+
+      if (along >= 0.0f && BotRunjumpTakeOff(pBot, v_dir))
+         return;
+
+      // back for a new try
+      if (along >= 0.0f || is_far_beside || !BotRunjumpIsFree(pBot, link.v_launch, speed, time))
+         pBot.jump_state = JUMP_RUN_UP;
+   }
+
+   if (!is_near_edge)
+      speed = pBot.f_max_speed;
+
    if (pBot.jump_state == JUMP_RUN)
-      pBot.v_jump_move = (v_dir * pBot.f_max_speed - v_right * (side * 5.0f + side_speed)).Normalize() * pBot.f_max_speed;
+      pBot.v_jump_move = (v_dir * speed - v_right * (side * 5.0f + side_speed)).Normalize() * speed;
    else
       BotMoveToJumpPlace(pBot, link.v_launch - v_dir * link.f_run, v_dir);
 }
@@ -1832,6 +1898,8 @@ static void BotJumpCheckLanding(bot_t &pBot)
    BotCountJumpResult(pBot, TRUE);
    if (pBot.jump_link.type == JUMP_LINK_DROP)
       pBot.stats.drops++;
+   else if (pBot.jump_link.type == JUMP_LINK_RUNJUMP)
+      pBot.stats.runjumps++;
    else
       pBot.stats.jumps++;
    pBot.f_waypoint_time = gpGlobals->time;
@@ -1880,28 +1948,29 @@ static qboolean BotHoldChargedGauss(bot_t &pBot)
 // Returns TRUE when jump is in control of bot's movement.
 qboolean BotFollowJumpLink(bot_t &pBot, qboolean did_shoot)
 {
-   const qboolean is_drop = pBot.jump_link.type == JUMP_LINK_DROP;
+   const qboolean has_straight_run = JumpHasStraightRun(pBot.jump_link);
 
    if (pBot.jump_state == JUMP_FLYING)
    {
       // ducking in the air lifts feet, and makes the fall longer
-      if (is_drop)
+      if (has_straight_run)
       {
          pBot.f_duck_time = pBot.f_random_jump_duck_time = 0;
          pBot.pEdict->v.button &= ~IN_DUCK;
-         pBot.v_jump_move = BotMoveToPlace(pBot, waypoints[pBot.jump_link.dst].origin);
+         pBot.f_longjump_time = 0;
+         pBot.v_jump_move = BotMoveToPlace(pBot, pBot.jump_link.type == JUMP_LINK_DROP ? waypoints[pBot.jump_link.dst].origin : pBot.jump_link.v_land);
       }
 
       BotJumpCheckLanding(pBot);
    }
    else if (pBot.jump_state != JUMP_NONE)
    {
-      if ((did_shoot && pBot.jump_link.src >= 0 && !is_drop) || pBot.f_grenade_found_time + 1.0f > gpGlobals->time)
+      if ((did_shoot && pBot.jump_link.src >= 0 && !has_straight_run) || pBot.f_grenade_found_time + 1.0f > gpGlobals->time)
          BotAbortJump(pBot, "interrupted");
       else if (pBot.b_in_water || pBot.b_on_ladder)
          BotMissJump(pBot, "missed launch");
-      else if (is_drop)
-         BotDropRun(pBot, did_shoot);
+      else if (has_straight_run)
+         BotJumpStraightRun(pBot, did_shoot);
       else
          BotJumpRunUp(pBot);
    }

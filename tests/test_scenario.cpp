@@ -171,6 +171,7 @@ static void start_bot(const Vector &v_spawn, qboolean random_moves = FALSE)
       skill_settings[i].snipe_frequency = skill_settings[i].camp_frequency = 0;
       skill_settings[i].can_longjump = skill_settings[i].can_taujump = TRUE;
       skill_settings[i].route_longjump_frequency = skill_settings[i].route_taujump_frequency = 100;
+      skill_settings[i].route_jump_frequency = 100;
 
       if (random_moves)
          continue;
@@ -276,25 +277,25 @@ static qboolean dies_and_reaches_goal(void)
 
 #define GAP 350.0f
 
-static void setup_gap(int seed)
+static void setup_gap_width(int seed, float gap)
 {
    setup_world(seed);
    sim_longjump = TRUE;
 
    add_box(-700, -300, -64, 0, 1500, 0);
-   add_box(0, 1100, -64, GAP, 1500, 0);
-   add_box(GAP, -300, -64, GAP + 700, 1500, 0);
+   add_box(0, 1100, -64, gap, 1500, 0);
+   add_box(gap, -300, -64, gap + 700, 1500, 0);
    add_box(-2000, -2000, -1100, 4000, 3000, -1000);
 
    // walls beside the gap, open at the straight way and at the bridge
    add_box(-20, 150, 0, 0, 1110, 300);
-   add_box(GAP, 150, 0, GAP + 20, 1110, 300);
+   add_box(gap, 150, 0, gap + 20, 1110, 300);
 
    // to the launch place and from the landing place
    add_waypoint(0, -500, 0, 36);
    add_waypoint(1, -100, 0, 36);
-   add_waypoint(2, GAP + 100, 0, 36);
-   add_waypoint(3, GAP + 500, 0, 36);
+   add_waypoint(2, gap + 100, 0, 36);
+   add_waypoint(3, gap + 500, 0, 36);
    add_path(0, 1);
    add_path(2, 3);
 
@@ -304,16 +305,116 @@ static void setup_gap(int seed)
    add_waypoint(6, -450, 1000, 36);
    add_waypoint(7, -250, 1230, 36);
    add_waypoint(8, 0, 1300, 36);
-   add_waypoint(9, GAP, 1300, 36);
-   add_waypoint(10, GAP + 250, 1230, 36);
-   add_waypoint(11, GAP + 450, 1000, 36);
-   add_waypoint(12, GAP + 500, 700, 36);
-   add_waypoint(13, GAP + 500, 350, 36);
+   add_waypoint(9, gap, 1300, 36);
+   add_waypoint(10, gap + 250, 1230, 36);
+   add_waypoint(11, gap + 450, 1000, 36);
+   add_waypoint(12, gap + 500, 700, 36);
+   add_waypoint(13, gap + 500, 350, 36);
    add_path(0, 4);
    for (int i = 4; i < 13; i++)
       add_path(i, i + 1);
    add_path(13, 3);
    set_goal(3);
+}
+
+static void setup_gap(int seed)
+{
+   setup_gap_width(seed, GAP);
+}
+
+static qboolean is_over_gap(void) { return bot_edict->v.origin.x > 0; }
+static qboolean is_near_jump(void) { return bot.jump_state == JUMP_RUN && bot_edict->v.origin.x > bot.jump_link.v_launch.x - 40; }
+
+static qboolean is_getting_ready(void) { return bot.jump_state == JUMP_RUN_UP; }
+
+static void setup_narrow_gap(int seed)
+{
+   setup_gap_width(seed, 130);
+   sim_longjump = FALSE;
+}
+
+static int test_narrow_gap(void)
+{
+   static const int rates[] = { 60, 30, 20 };
+
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      for (int rate : rates)
+      {
+         TEST("narrow gap: bot jumps over it without long jump");
+         setup_narrow_gap(seed);
+         set_frame_rate(rate);
+         start_bot(Vector(-500, 0, 40));
+         ASSERT_TRUE(run_until(is_at_goal, 12));
+         ASSERT_INT(bot.stats.runjumps, 1);
+         ASSERT_INT(bot.stats.jumps + bot.stats.runjumps_failed, 0);
+         ASSERT_INT(sim_player(bot_edict).spawns, 1);
+         PASS();
+      }
+
+      TEST("narrow gap: too low frame rate, bot uses the bridge");
+      setup_narrow_gap(seed);
+      set_frame_rate(15);
+      start_bot(Vector(-500, 0, 40));
+      ASSERT_TRUE(run_until(is_at_goal, 60));
+      ASSERT_INT(bot.stats.runjumps + bot.stats.runjumps_failed, 0);
+      PASS();
+
+      TEST("narrow gap: frequency 0, bot uses the bridge");
+      setup_narrow_gap(seed);
+      start_bot(Vector(-500, 0, 40));
+      skill_settings[0].route_jump_frequency = 0;
+      ASSERT_TRUE(run_until(is_at_goal, 60));
+      ASSERT_INT(bot.stats.runjumps + bot.stats.runjumps_failed, 0);
+      PASS();
+
+      TEST("narrow gap: too wide for normal jump, bot uses the bridge");
+      setup_gap_width(seed, 200);
+      sim_longjump = FALSE;
+      start_bot(Vector(-500, 0, 40));
+      ASSERT_TRUE(run_until(is_at_goal, 60));
+      ASSERT_INT(bot.stats.runjumps + bot.stats.runjumps_failed, 0);
+      PASS();
+
+      for (int rate : rates)
+      {
+         TEST("narrow gap: only little wider than the bot");
+         setup_gap_width(seed, 34 + seed % 10);
+         sim_longjump = FALSE;
+         set_frame_rate(rate);
+         start_bot(Vector(-500, 0, 40));
+         ASSERT_TRUE(run_until(is_at_goal, 60));
+         ASSERT_INT(sim_player(bot_edict).spawns, 1);
+         PASS();
+      }
+
+      TEST("narrow gap: way is free just when time runs out");
+      for (int i = 0; i < 8; i++)
+      {
+         setup_narrow_gap(seed);
+         set_frame_rate(100);
+         start_bot(Vector(-500, 0, 40));
+         ASSERT_TRUE(run_until(is_getting_ready, 20));
+         add_box(50, -40, -20, 80, 40, 100);
+         run_for(3.4f + i * 0.1f);
+         num_boxes--;
+         ASSERT_TRUE(run_until(is_at_goal, 60));
+         ASSERT_INT(sim_player(bot_edict).spawns, 1);
+      }
+      PASS();
+
+      TEST("narrow gap: enemy is seen just before the jump");
+      setup_narrow_gap(seed);
+      start_bot(Vector(-500, 0, 40));
+      ASSERT_TRUE(run_until(is_near_jump, 20));
+      sim_move_enemy(Vector(130 + 500, 100 - seed * 20, 36));
+      ASSERT_TRUE(run_until(is_over_gap, 6));
+      ASSERT_TRUE(run_until(is_not_jumping, 4));
+      ASSERT_INT(bot.stats.runjumps, 1);
+      ASSERT_INT(sim_player(bot_edict).spawns, 1);
+      PASS();
+   }
+   return 0;
 }
 
 static int test_gap_basic(void)
@@ -1655,6 +1756,7 @@ static int test_random_moves(void)
       { "random moves: lift", setup_lift, Vector(700, 0, 37), 30, 0, 0 },
       { "random moves: ladder", setup_ladder, Vector(-600, 0, 37), 22, 0, 0 },
       { "random moves: ladder down", setup_ladder_down, Vector(200, 0, 197), 30, 0, 0 },
+      { "random moves: narrow gap", setup_narrow_gap, Vector(-500, 0, 40), 40, 0, 1 },
       { "random moves: drop", setup_drop_160, Vector(-500, 0, 197), 14, 0, 0 },
    };
    static const struct { int skill; float fps; } bots_like[] = { { 0, 30 }, { 2, 30 }, { 4, 30 }, { 0, 20 } };
@@ -1869,6 +1971,7 @@ int main(void)
 
    printf("=== scenario tests ===\n");
    fail |= test_gap_basic();
+   fail |= test_narrow_gap();
    fail |= test_fast_run_up();
    fail |= test_enemy_lost_in_air();
    fail |= test_mine_near_launch();

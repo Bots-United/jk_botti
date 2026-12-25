@@ -223,6 +223,7 @@ static void BotSpawnInit_SpecialAbilities( bot_t &pBot )
    pBot.jump_launch_waypoint = -1;
    pBot.b_gaussjump_for_goal = FALSE;
    pBot.b_drop_for_goal = FALSE;
+   pBot.b_runjump_for_goal = FALSE;
    pBot.f_jump_health = 0.0;
    pBot.f_gauss_charge_start = 0.0;
    pBot.gauss_charge_ammo = 0;
@@ -3001,7 +3002,7 @@ static void BotThinkFinalizeMovement(bot_t &pBot)
 
    // direction of movement does not depend on view when getting ready to jump
    if(pBot.jump_state == JUMP_RUN_UP || pBot.jump_state == JUMP_RUN ||
-      (pBot.jump_state == JUMP_FLYING && pBot.jump_link.type == JUMP_LINK_DROP))
+      (pBot.jump_state == JUMP_FLYING && JumpHasStraightRun(pBot.jump_link)))
    {
       Vector v_angle(0, pEdict->v.v_angle.y, 0);
 
