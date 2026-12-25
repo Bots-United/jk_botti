@@ -154,6 +154,25 @@ static int MapSolid(const edict_t &e)
 }
 
 
+// Engine turns key "angle" to angles: -1 is up, other negative ones are down. Game dll has own values for the same.
+static Vector MapMoveDirection(const keyvalues_t &keyvalues)
+{
+   const float angle = atof(MapKey(keyvalues, "angle"));
+   Vector v_angles(0, 0, 0);
+
+   sscanf(MapKey(keyvalues, "angles"), "%f %f %f", &v_angles.x, &v_angles.y, &v_angles.z);
+   if (*MapKey(keyvalues, "angle"))
+      v_angles = (angle >= 0.0f) ? Vector(v_angles.x, angle, v_angles.z) : Vector(((int)angle == -1) ? -90 : 90, 0, 0);
+
+   if (v_angles == Vector(0, -1, 0))
+      return Vector(0, 0, 1);
+   if (v_angles == Vector(0, -2, 0))
+      return Vector(0, 0, -1);
+
+   return UTIL_AnglesToForward(v_angles);
+}
+
+
 static Vector MapStartOrigin(const keyvalues_t &keyvalues, const edict_t &e)
 {
    const Vector size = e.v.maxs - e.v.mins;
@@ -168,15 +187,10 @@ static Vector MapStartOrigin(const keyvalues_t &keyvalues, const edict_t &e)
       origin.z -= (height != 0.0f) ? height : size.z - 8.0f;
    }
 
-   // door that starts open, angles -1 and -2 are up and down
+   // door that starts open
    if (strcmp(STRING(e.v.classname), "func_door") == 0 && (e.v.spawnflags & 1))
    {
-      float angle = atof(MapKey(keyvalues, "angle"));
-      Vector v_dir(cosf(deg2rad(angle)), sinf(deg2rad(angle)), 0);
-
-      if (angle == -1.0f || angle == -2.0f)
-         v_dir = Vector(0, 0, (angle == -1.0f) ? 1.0f : -1.0f);
-
+      const Vector v_dir = MapMoveDirection(keyvalues);
       float distance = fabsf(v_dir.x * (size.x - 2.0f)) + fabsf(v_dir.y * (size.y - 2.0f)) + fabsf(v_dir.z * (size.z - 2.0f));
       return origin + v_dir * (distance - atof(MapKey(keyvalues, "lip")));
    }
