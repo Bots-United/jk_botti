@@ -79,6 +79,16 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(sum(result.log.values()), 0)
         self.assertEqual(result.stats, {})
 
+    def test_weapon_names(self):
+        text = player(1, 1, 'killed "bot2<2><BOT><2>" with "gauss" (headshot)')
+        text += player(1, 1, 'killed "with "x"<2><BOT><2>" with "crowbar"')
+        text += player(1, 1, 'killed "bot2<2><BOT><2>"')
+        text += player(1, 1, 'committed suicide with "world" (fell with style)')
+        text += player(1, 1, 'committed suicide')
+        result = hlds_compare.parse_log(text.splitlines(True))
+        self.assertEqual(result.weapons, {'gauss': 1, 'crowbar': 1, 'unknown': 1})
+        self.assertEqual(result.suicides, {'world': 1, 'unknown': 1})
+
     def test_load_error(self):
         result = hlds_compare.parse_log(["FATAL ERROR (shutting down): Mod_LoadModel: a.mdl not found\n", 'FATAL ERROR 2\n'])
         self.assertFalse(result.started)

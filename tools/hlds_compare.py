@@ -75,6 +75,7 @@ METRICS = [
 
 LOG_LINE = re.compile(r'^L (\d\d/\d\d/\d{4} - \d\d:\d\d:\d\d): (.*)$')
 PLAYER_LINE = re.compile(r'^"(.*?)<(\d+)><[^<>]*><[^<>]*>" (.*)$')
+WEAPON = re.compile(r'.* with "([^"]*)"')
 LOAD_ERROR = re.compile(r'FATAL ERROR.*|map change failed.*|.*[Mm]od_LoadModel.*not found.*')
 
 
@@ -97,6 +98,11 @@ class Result:
         if self.bot_seconds <= 0 or (source == 'stats' and not self.has_stats):
             return None
         return getattr(self, source)[key] * 3600.0 / self.bot_seconds
+
+
+def weapon_of(action):
+    match = WEAPON.match(action)
+    return match.group(1) if match else 'unknown'
 
 
 def parse_log(lines):
@@ -148,10 +154,10 @@ def parse_log(lines):
                 result.bot_seconds += (now - joined.pop(player)).total_seconds()
         elif action.startswith('killed "'):
             result.log['kills'] += 1
-            result.weapons[action.rsplit(' with ', 1)[-1].strip('"')] += 1
+            result.weapons[weapon_of(action)] += 1
         elif action.startswith('committed suicide'):
             result.log['suicides'] += 1
-            result.suicides[action.rsplit(' with ', 1)[-1].split('"')[1] if ' with "' in action else 'unknown'] += 1
+            result.suicides[weapon_of(action)] += 1
 
     for start in joined.values():
         result.bot_seconds += (now - start).total_seconds()
