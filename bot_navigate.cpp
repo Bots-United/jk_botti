@@ -378,64 +378,142 @@ static void BotEvaluateGoal( bot_t &pBot )
 }
 
 
-//
-static int BotGetSoundWaypoint( bot_t &pBot, edict_t *pTrackSoundEdict, edict_t ** pNewTrackSoundEdict )
+static qboolean BotCanTrackSound(const bot_t &pBot)
+{
+   return !pBot.b_low_health && pBot.b_has_enough_ammo_for_good_weapon && !pBot.b_only_has_weak_weapons;
+}
+
+void BotSetTrackSoundGoal(bot_t &pBot, int waypoint, edict_t *pTrackSoundEdict)
+{
+   float track_time = RANDOM_FLOAT2(skill_settings[pBot.bot_skill].track_sound_time_min, skill_settings[pBot.bot_skill].track_sound_time_max);
+
+   pBot.wpt_goal_type = WPT_GOAL_TRACK_SOUND;
+   pBot.waypoint_goal = waypoint;
+   pBot.pTrackSoundEdict = pTrackSoundEdict;
+   pBot.f_track_sound_time = gpGlobals->time + track_time;
+}
+
+static qboolean BotIsOwnOrTeamSound(const bot_t &pBot, const CSound *pSound)
+{
+   if (pSound->m_iBotOwner == (&pBot - &bots[0]))
+      return TRUE;
+
+   edict_t *pOwner = !FNullEnt(pSound->m_pOwner) ? pSound->m_pOwner : pSound->m_pEdict;
+   if (FNullEnt(pOwner))
+      return FALSE;
+
+   if (pOwner == pBot.pEdict)
+      return TRUE;
+
+   if (is_team_play)
+   {
+      int idx = ENTINDEX(pOwner) - 1;
+      if (idx >= 0 && idx < gpGlobals->maxClients && AreTeamMates(pOwner, pBot.pEdict))
+         return TRUE;
+   }
+
+   return FALSE;
+}
+
+static int BotGetSoundWaypointDistance(const bot_t &pBot, const CSound *pSound, int &temp_index, float &distance)
+{
+   temp_index = WaypointFindNearest(pSound->m_vecOrigin, pBot.pEdict, REACHABLE_RANGE, TRUE);
+   if (temp_index <= -1 || temp_index >= num_waypoints)
+      return FALSE;
+
+   if (pBot.curr_waypoint_index == -1)
+      distance = (pBot.pEdict->v.origin - waypoints[temp_index].origin).Length();
+   else
+   {
+      distance = WaypointDistanceFromTo(pBot.curr_waypoint_index, temp_index);
+      if (distance >= WAYPOINT_MAX_DISTANCE)
+         return FALSE;
+   }
+
+   return TRUE;
+}
+
+static int BotGetTrackedSoundWaypoint(bot_t &pBot, edict_t *pTrackSoundEdict)
 {
    edict_t *pEdict = pBot.pEdict;
-
    int index = -1;
-   int iSound;
+   float mindistance = WAYPOINT_UNREACHABLE;
    CSound *pCurrentSound;
-   float mindistance;
-   edict_t *pMinDistanceEdict = NULL;
 
-   mindistance = WAYPOINT_UNREACHABLE;
-
-   // walk through active sound linked list
-   for(iSound = CSoundEnt::ActiveList(); iSound != SOUNDLIST_EMPTY; iSound = pCurrentSound->m_iNext)
+   for (int iSound = CSoundEnt::ActiveList(); iSound != SOUNDLIST_EMPTY; iSound = pCurrentSound->m_iNext)
    {
-      pCurrentSound = CSoundEnt::SoundPointerForIndex( iSound );
-
-      if(!pCurrentSound)
+      pCurrentSound = CSoundEnt::SoundPointerForIndex(iSound);
+      if (!pCurrentSound)
          break;
 
-      // ignore sounds created by bot itself
-      if(pCurrentSound->m_iBotOwner == (&pBot - &bots[0]))
+      if (pCurrentSound->m_iBotOwner == (&pBot - &bots[0]) || pCurrentSound->m_pEdict != pTrackSoundEdict)
          continue;
 
-      // we want specific waypoint?
-      if(!FNullEnt(pTrackSoundEdict) && pCurrentSound->m_pEdict != pTrackSoundEdict)
-         continue;
-
-      // is sound too far away? (bot cannot hear)
       float s_distance = (pCurrentSound->m_vecOrigin - pEdict->v.origin).Length();
-      if(s_distance > pCurrentSound->m_iVolume * skill_settings[pBot.bot_skill].hearing_sensitivity)
+      if (s_distance > BotSoundHearDistance(pCurrentSound, BotGetHearingSensitivity(pBot)))
          continue;
 
-      int temp_index = WaypointFindNearest(pCurrentSound->m_vecOrigin, pEdict, REACHABLE_RANGE, TRUE);
-
-      // get distance
-      if (temp_index > -1 && temp_index < num_waypoints)
+      int temp_index;
+      float distance;
+      if (BotGetSoundWaypointDistance(pBot, pCurrentSound, temp_index, distance) && distance < mindistance)
       {
-         float distance;
-
-         // use alternative way in case bot doesn't have current waypoint
-         if(pBot.curr_waypoint_index == -1)
-            distance = (pEdict->v.origin - waypoints[temp_index].origin).Length();
-         else
-            distance = WaypointDistanceFromTo(pBot.curr_waypoint_index, temp_index);
-
-         if (distance < mindistance)
-         {
-            mindistance = distance;
-            index = temp_index;
-            pMinDistanceEdict = FNullEnt(pCurrentSound->m_pEdict)?NULL:pCurrentSound->m_pEdict;
-         }
+         mindistance = distance;
+         index = temp_index;
       }
    }
 
-   if(pNewTrackSoundEdict)
-      *pNewTrackSoundEdict = pMinDistanceEdict;
+   return index;
+}
+
+static int BotFindBestSoundWaypoint(bot_t &pBot, edict_t **pNewTrackSoundEdict, qboolean combat_only)
+{
+   edict_t *pEdict = pBot.pEdict;
+   int index = -1;
+   float best_score = WAYPOINT_UNREACHABLE;
+   edict_t *pBestEdict = NULL;
+   qboolean skip_recent = pBot.last_sound_goal_waypoint != -1 && pBot.f_last_sound_goal_time + 6.0f > gpGlobals->time;
+   CSound *pCurrentSound;
+
+   for (int iSound = CSoundEnt::ActiveList(); iSound != SOUNDLIST_EMPTY; iSound = pCurrentSound->m_iNext)
+   {
+      pCurrentSound = CSoundEnt::SoundPointerForIndex(iSound);
+      if (!pCurrentSound)
+         break;
+
+      if (combat_only && !IsCombatSoundType(pCurrentSound->m_iType))
+         continue;
+
+      // cheap distance check before team/waypoint lookups
+      float s_distance = (pCurrentSound->m_vecOrigin - pEdict->v.origin).Length();
+      if (s_distance > BotSoundHearDistance(pCurrentSound, BotGetHearingSensitivity(pBot)))
+         continue;
+
+      if (BotIsOwnOrTeamSound(pBot, pCurrentSound))
+         continue;
+
+      int temp_index;
+      float distance;
+      if (!BotGetSoundWaypointDistance(pBot, pCurrentSound, temp_index, distance))
+         continue;
+
+      if (skip_recent && temp_index == pBot.last_sound_goal_waypoint &&
+          pCurrentSound->m_flStartTime <= pBot.f_last_sound_goal_time)
+         continue;
+
+      if (combat_only && temp_index == pBot.curr_waypoint_index)
+         continue;
+
+      float score = distance * BotSoundPriorityWeight(pCurrentSound->m_iType);
+      if (score < best_score)
+      {
+         best_score = score;
+         index = temp_index;
+         pBestEdict = FNullEnt(pCurrentSound->m_pEdict) ? NULL : pCurrentSound->m_pEdict;
+      }
+   }
+
+   if (pNewTrackSoundEdict)
+      *pNewTrackSoundEdict = pBestEdict;
 
    return index;
 }
@@ -448,20 +526,12 @@ qboolean BotUpdateTrackSoundGoal( bot_t &pBot )
       return FALSE;
 
    // check track-sound-time if we should stop tracking
-   // check if target has been erased
    // check our state -> do we want to keep tracking
    if((pBot.f_track_sound_time > 0.0f && pBot.f_track_sound_time < gpGlobals->time) ||
-        !pBot.b_has_enough_ammo_for_good_weapon || pBot.b_low_health
-        || pBot.b_only_has_weak_weapons)
+      !BotCanTrackSound(pBot) ||
+      (pBot.curr_waypoint_index != -1 && pBot.waypoint_goal != -1 &&
+       WaypointRouteFromTo(pBot.curr_waypoint_index, pBot.waypoint_goal) == WAYPOINT_UNREACHABLE))
    {
-      if(pBot.waypoint_goal != -1)
-      {
-         //if(!pBot.b_has_enough_ammo_for_good_weapon || pBot.b_low_health)
-         //   UTIL_ConsolePrintf("[%s] Dropped sound tracking goal because(%d -> %d): out of ammo/health", pBot.name, pBot.waypoint_goal, -1);
-         //if(pBot.f_track_sound_time <= 0.0f && pBot.f_track_sound_time < gpGlobals->time)
-         //   UTIL_ConsolePrintf("[%s] Dropped sound tracking goal because(%d -> %d): end of tracking time", pBot.name, pBot.waypoint_goal, -1);
-      }
-
       pBot.waypoint_goal = -1;
       pBot.wpt_goal_type = WPT_GOAL_NONE;
 
@@ -471,20 +541,46 @@ qboolean BotUpdateTrackSoundGoal( bot_t &pBot )
       return FALSE;
    }
 
+   // do not retarget or break an active jump launch approach
+   if (FNullEnt(pBot.pTrackSoundEdict) || BotIsGoingToJumpLaunch(pBot))
+      return TRUE;
+
    // get waypoint close to sound of track-sound-edict
-   edict_t* pNew = NULL;
-   int waypoint = BotGetSoundWaypoint( pBot, pBot.pTrackSoundEdict, &pNew );
+   int waypoint = BotGetTrackedSoundWaypoint(pBot, pBot.pTrackSoundEdict);
 
-   if(FNullEnt(pBot.pTrackSoundEdict) && !FNullEnt(pNew))
-      pBot.pTrackSoundEdict = pNew;
-
-   // update waypoint_goal
-   //if(pBot.waypoint_goal != waypoint)
-   //   UTIL_ConsolePrintf("[%s] Updated sound tracking goal waypoint: %d -> %d", pBot.name, pBot.waypoint_goal, waypoint);
-
-   pBot.waypoint_goal = waypoint;
+   // keep heading to the last heard waypoint when the sound expires
+   if (waypoint != -1)
+      pBot.waypoint_goal = waypoint;
 
    return TRUE;
+}
+
+
+static void BotCheckInterruptGoalForSound(bot_t &pBot)
+{
+   if (pBot.pBotEnemy != NULL || pBot.wpt_goal_type != WPT_GOAL_LOCATION || pBot.waypoint_goal == -1 || pBot.curr_waypoint_index == -1)
+      return;
+
+   if (!BotCanTrackSound(pBot))
+      return;
+
+   if (pBot.b_in_water || pBot.b_on_ladder || pBot.jump_state != JUMP_NONE || BotIsGoingToJumpLaunch(pBot) ||
+       BotIsUsingLift(pBot) || BotIsUsingTeleport(pBot))
+      return;
+
+   if (pBot.f_sound_goal_check_time > gpGlobals->time)
+      return;
+
+   pBot.f_sound_goal_check_time = gpGlobals->time + 0.5f;
+
+   edict_t *pTrackSoundEdict = NULL;
+   int waypoint = BotFindBestSoundWaypoint(pBot, &pTrackSoundEdict, TRUE);
+   if (waypoint == -1 || waypoint == pBot.curr_waypoint_index)
+      return;
+
+   BotSetTrackSoundGoal(pBot, waypoint, pTrackSoundEdict);
+
+   BotTrace(pBot, "goal set: track_sound wpt=%d", waypoint);
 }
 
 
@@ -512,20 +608,15 @@ static qboolean BotFindWaypointGoalCriticalHealth(bot_t &pBot)
 
 static qboolean BotFindWaypointGoalTrackSound(bot_t &pBot, edict_t *&pTrackSoundEdict, int &index, float &mindistance, int &goal_type)
 {
-   int temp_index = BotGetSoundWaypoint(pBot, NULL, &pTrackSoundEdict);
+   int temp_index = BotFindBestSoundWaypoint(pBot, &pTrackSoundEdict, FALSE);
 
    if(temp_index == -1)
       return FALSE;
 
    if(RANDOM_FLOAT2(0.0, 1.0) < 0.5f)
    {
-      float track_time = RANDOM_FLOAT2(skill_settings[pBot.bot_skill].track_sound_time_min, skill_settings[pBot.bot_skill].track_sound_time_max);
-
       // don't try get other objects
-      pBot.wpt_goal_type = WPT_GOAL_TRACK_SOUND;
-      pBot.waypoint_goal = temp_index;
-      pBot.pTrackSoundEdict = pTrackSoundEdict;
-      pBot.f_track_sound_time = gpGlobals->time + track_time;
+      BotSetTrackSoundGoal(pBot, temp_index, pTrackSoundEdict);
       index = temp_index;
 
       return TRUE;
@@ -739,8 +830,7 @@ static void BotFindWaypointGoal( bot_t &pBot )
          return;
 
       // find these if have good weapon and no low health
-      if(!pBot.b_low_health && pBot.b_has_enough_ammo_for_good_weapon
-         && !pBot.b_only_has_weak_weapons)
+      if(BotCanTrackSound(pBot))
       {
          // find nearest interesting sound that isn't visible
          if (BotFindWaypointGoalTrackSound(pBot, pTrackSoundEdict, index, mindistance, goal_type))
@@ -753,22 +843,18 @@ static void BotFindWaypointGoal( bot_t &pBot )
 
       if(index != -1)
       {
-         pBot.wpt_goal_type = goal_type;
-         pBot.waypoint_goal = index;
-
          BotTrace(pBot, "goal set: %s wpt=%d", BotTraceGoalTypeName(goal_type), index);
 
          if(goal_type != WPT_GOAL_TRACK_SOUND)
          {
+            pBot.wpt_goal_type = goal_type;
+            pBot.waypoint_goal = index;
             pBot.pTrackSoundEdict = NULL;
             pBot.f_track_sound_time = -1;
          }
          else
          {
-            float track_time = RANDOM_FLOAT2(skill_settings[pBot.bot_skill].track_sound_time_min, skill_settings[pBot.bot_skill].track_sound_time_max);
-
-            pBot.pTrackSoundEdict = pTrackSoundEdict;
-            pBot.f_track_sound_time = gpGlobals->time + track_time;
+            BotSetTrackSoundGoal(pBot, index, pTrackSoundEdict);
          }
 
          return;
@@ -1413,6 +1499,11 @@ static void BotHeadTowardWaypointHandleGoalReached(bot_t &pBot)
 
    if (pBot.wpt_goal_type == WPT_GOAL_SNIPE || pBot.wpt_goal_type == WPT_GOAL_CAMP)
       BotStartCamping(pBot);
+   else if (pBot.wpt_goal_type == WPT_GOAL_TRACK_SOUND)
+   {
+      pBot.last_sound_goal_waypoint = pBot.waypoint_goal;
+      pBot.f_last_sound_goal_time = gpGlobals->time;
+   }
 
    pBot.waypoint_goal = -1;  // forget this goal waypoint
    pBot.wpt_goal_type = WPT_GOAL_NONE;
@@ -1793,6 +1884,10 @@ qboolean BotHeadTowardWaypoint( bot_t &pBot )
    if(pBot.wpt_goal_type == WPT_GOAL_TRACK_SOUND)
    {
       BotUpdateTrackSoundGoal(pBot);
+   }
+   else
+   {
+      BotCheckInterruptGoalForSound(pBot);
    }
 
    // check if we need to find a waypoint...

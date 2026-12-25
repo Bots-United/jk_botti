@@ -2627,6 +2627,8 @@ static int test_pm_playsound_volume_formula(void)
    snd = CSoundEnt::GetEdictChannelSound(pPlayer, 2);
    ASSERT_PTR_NOT_NULL(snd);
    ASSERT_INT(snd->m_iVolume, 1000);
+   ASSERT_INT(snd->m_iType, SOUND_TYPE_FOOTSTEP);
+   ASSERT_FLOAT_NEAR(snd->m_flAttenuation, 1.0f, 0.001f);
 
    pSoundEnt = NULL;
    PASS();

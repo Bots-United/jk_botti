@@ -14,6 +14,11 @@
 #define SOUNDLISTTYPE_FREE 1  // identifiers passed to functions that can operate on either list, to indicate which list to operate on.
 #define SOUNDLISTTYPE_ACTIVE  2
 
+#define SOUND_TYPE_WORLD     0
+#define SOUND_TYPE_FOOTSTEP  1
+#define SOUND_TYPE_GUNFIRE   2
+#define SOUND_TYPE_EXPLOSION 3
+
 //=========================================================
 // CSound - an instance of a sound in the world.
 //=========================================================
@@ -25,10 +30,14 @@ public:
 
    Vector     m_vecOrigin;    // sound's location in space
    int     m_iVolume;      // how loud the sound is
+   int     m_iType;        // SOUND_TYPE_*
+   float   m_flAttenuation;
    edict_t * m_pEdict;
+   edict_t * m_pOwner;     // owner player edict (kept separate so tracking does not follow the player)
    int       m_iChannel;
    int       m_iBotOwner;
 
+   float   m_flStartTime;  // when the sound started
    float   m_flExpireTime; // when the sound should be purged from the list
    int     m_iNext;     // index of next sound in this list ( Active or Free )
    int     m_iNextAudible; // temporary link that monsters use to build a list of audible sounds
@@ -46,7 +55,7 @@ public:
    void     Think( void );
    void     Initialize ( void );
 
-   static void InsertSound ( edict_t * pEdict, int channel, const Vector &vecOrigin, int iVolume, float flDuration, int iBotOwner );
+   static void InsertSound ( edict_t * pEdict, int channel, const Vector &vecOrigin, int iVolume, float flDuration, int iBotOwner, int iType = SOUND_TYPE_WORLD, float flAttenuation = ATTN_NORM, edict_t *pOwner = NULL );
    static void FreeSound ( int iSound, int iPrevious );
    static int  ActiveList( void );// return the head of the active list
    static int  FreeList( void );// return the head of the free list
@@ -72,6 +81,53 @@ private:
 
 extern CSoundEnt *pSoundEnt;
 
-extern void SaveSound(edict_t * pEdict, const Vector & origin, int volume, int channel, float flDuration);
+extern void SaveSound(edict_t * pEdict, const Vector & origin, int volume, int channel, float flDuration, int type = SOUND_TYPE_WORLD, float attenuation = ATTN_NORM, edict_t *pOwner = NULL);
+
+inline qboolean IsCombatSoundType(int type)
+{
+   return type >= SOUND_TYPE_GUNFIRE;
+}
+
+inline float BotSoundPriorityWeight(int type)
+{
+   switch (type)
+   {
+      case SOUND_TYPE_EXPLOSION:
+      case SOUND_TYPE_GUNFIRE:   return 0.5f;
+      case SOUND_TYPE_FOOTSTEP:  return 0.75f;
+      default:                   return 1.0f;
+   }
+}
+
+inline float BotSoundHearDistance(const CSound *pSound, float sensitivity)
+{
+   if (pSound->m_iVolume <= 0 || sensitivity <= 0.0f)
+      return 0.0f;
+
+   float type_scale = 1.0f;
+   switch (pSound->m_iType)
+   {
+      case SOUND_TYPE_EXPLOSION: type_scale = 2.5f; break;
+      case SOUND_TYPE_GUNFIRE:   type_scale = 2.0f; break;
+      default:                   type_scale = 1.0f; break;
+   }
+
+   float attn_scale = 1.0f;
+   if (pSound->m_flAttenuation > 0.0f)
+   {
+      attn_scale = ATTN_NORM / pSound->m_flAttenuation;
+      if (attn_scale > 2.0f)
+         attn_scale = 2.0f;
+      else if (attn_scale < 0.25f)
+         attn_scale = 0.25f;
+   }
+   else if (pSound->m_flAttenuation == 0.0f)
+   {
+      // ATTN_NONE is louder than any positive attenuation; cap at 2x.
+      attn_scale = 2.0f;
+   }
+
+   return pSound->m_iVolume * type_scale * attn_scale * sensitivity;
+}
 
 #endif

@@ -417,19 +417,189 @@ static int test_get_edict_channel_exact_match(void)
    return 0;
 }
 
-static int test_get_edict_channel_zero_wildcard(void)
+static int test_get_edict_channel_zero_no_wildcard(void)
 {
-   TEST("GetEdictChannelSound: channel 0 query matches any channel for edict");
+   TEST("GetEdictChannelSound: channel 0 does not match other channels");
    mock_reset();
 
    edict_t *e = mock_alloc_edict();
    CSound *p1 = CSoundEnt::GetEdictChannelSound(e, 9);
    ASSERT_PTR_NOT_NULL(p1);
+   p1->m_iVolume = 900;
 
-   // Channel 0 should match any existing channel for this edict
+   // CHAN_AUTO (0) must allocate its own entry instead of overwriting CHAN_WEAPON/etc.
    CSound *p2 = CSoundEnt::GetEdictChannelSound(e, 0);
-   ASSERT_PTR_EQ(p2, p1);
+   ASSERT_PTR_NOT_NULL(p2);
+   ASSERT_TRUE(p2 != p1);
+   ASSERT_INT(p1->m_iVolume, 900);
+   ASSERT_INT(pSoundEnt->ISoundsInList(SOUNDLISTTYPE_ACTIVE), 2);
+   PASS();
+   return 0;
+}
+
+static int test_save_sound_null_edict(void)
+{
+   TEST("SaveSound: NULL edict keeps owner separate from m_pEdict");
+   mock_reset();
+
+   SaveSound(NULL, Vector(10, 20, 30), 1000, CHAN_AUTO, 5.0f, SOUND_TYPE_EXPLOSION, ATTN_NORM);
    ASSERT_INT(pSoundEnt->ISoundsInList(SOUNDLISTTYPE_ACTIVE), 1);
+   CSound *pSound = CSoundEnt::SoundPointerForIndex(CSoundEnt::ActiveList());
+   ASSERT_PTR_NOT_NULL(pSound);
+   ASSERT_PTR_NULL(pSound->m_pEdict);
+   ASSERT_PTR_NULL(pSound->m_pOwner);
+   ASSERT_INT(pSound->m_iBotOwner, -1);
+   ASSERT_INT(pSound->m_iType, SOUND_TYPE_EXPLOSION);
+   ASSERT_FLOAT_NEAR(pSound->m_flAttenuation, ATTN_NORM, 0.001f);
+
+   // Owned NULL-edict explosion records bot owner without placing it on the player's edict slot
+   mock_reset();
+   edict_t *bot_edict = mock_alloc_edict();
+   setup_bot(2, bot_edict, Vector(500, 500, 500));
+   SaveSound(NULL, Vector(10, 20, 30), 1000, CHAN_AUTO, 5.0f, SOUND_TYPE_EXPLOSION, ATTN_NORM, bot_edict);
+   pSound = CSoundEnt::SoundPointerForIndex(CSoundEnt::ActiveList());
+   ASSERT_PTR_NOT_NULL(pSound);
+   ASSERT_PTR_NULL(pSound->m_pEdict);
+   ASSERT_PTR_EQ(pSound->m_pOwner, bot_edict);
+   ASSERT_INT(pSound->m_iBotOwner, 2);
+
+   // Player sound stores player as both m_pEdict and m_pOwner
+   mock_reset();
+   edict_t *plr = mock_alloc_edict();
+   SaveSound(plr, Vector(1, 2, 3), 1000, CHAN_WEAPON, 5.0f, SOUND_TYPE_GUNFIRE, ATTN_NORM);
+   pSound = CSoundEnt::SoundPointerForIndex(CSoundEnt::ActiveList());
+   ASSERT_PTR_EQ(pSound->m_pEdict, plr);
+   ASSERT_PTR_EQ(pSound->m_pOwner, plr);
+
+   // Entity sound stores explicit owner (or v.owner) in m_pOwner
+   mock_reset();
+   edict_t *plr2 = mock_alloc_edict();
+   edict_t *ent = NULL;
+   for (int i = 0; i < 33; i++)
+      ent = mock_alloc_edict();
+   ent->v.origin = Vector(200, 0, 0);
+   ent->v.owner = plr2;
+   SaveSound(ent, ent->v.origin, 1000, CHAN_VOICE, 5.0f, SOUND_TYPE_WORLD, ATTN_NORM);
+   pSound = CSoundEnt::SoundPointerForIndex(CSoundEnt::ActiveList());
+   ASSERT_PTR_EQ(pSound->m_pOwner, plr2);
+
+   // IAllocSound clears stale fields on a reused slot while preserving m_iNext
+   mock_reset();
+   int idx1 = pSoundEnt->IAllocSound();
+   int idx2 = pSoundEnt->IAllocSound();
+   CSound *dirty = CSoundEnt::SoundPointerForIndex(idx2);
+   dirty->m_pEdict = plr;
+   dirty->m_pOwner = plr;
+   dirty->m_iType = SOUND_TYPE_EXPLOSION;
+   dirty->m_iVolume = 999;
+   dirty->m_flStartTime = 42.0f;
+   CSoundEnt::FreeSound(idx2, SOUNDLIST_EMPTY);
+   int idx3 = pSoundEnt->IAllocSound();
+   ASSERT_INT(idx3, idx2);
+   CSound *reused = CSoundEnt::SoundPointerForIndex(idx3);
+   ASSERT_PTR_NULL(reused->m_pEdict);
+   ASSERT_PTR_NULL(reused->m_pOwner);
+   ASSERT_INT(reused->m_iType, SOUND_TYPE_WORLD);
+   ASSERT_INT(reused->m_iVolume, 0);
+   ASSERT_FLOAT(reused->m_flStartTime, 0.0f);
+   ASSERT_INT(reused->m_iNext, idx1);
+   PASS();
+   return 0;
+}
+
+static int test_insert_no_combat_downgrade_and_explosion_merge(void)
+{
+   TEST("InsertSound: non-combat updates origin without downgrading combat");
+   mock_reset();
+
+   float start_time = gpGlobals->time;
+   float expire_time = start_time + 5.0f;
+   edict_t *e = mock_alloc_edict();
+   CSoundEnt::InsertSound(e, CHAN_WEAPON, Vector(10, 0, 0), 1000, 5.0f, -1, SOUND_TYPE_GUNFIRE, ATTN_NORM);
+   gpGlobals->time += 2.0f;
+   // Quiet/world sound on same channel updates origin but must not downgrade active gunfire
+   CSoundEnt::InsertSound(e, CHAN_WEAPON, Vector(20, 0, 0), 500, 5.0f, -1, SOUND_TYPE_WORLD, ATTN_IDLE);
+   CSound *pSound = CSoundEnt::GetEdictChannelSound(e, CHAN_WEAPON);
+   ASSERT_PTR_NOT_NULL(pSound);
+   ASSERT_INT(pSound->m_iType, SOUND_TYPE_GUNFIRE);
+   ASSERT_INT(pSound->m_iVolume, 1000);
+   ASSERT_FLOAT_NEAR(pSound->m_vecOrigin.x, 20.0f, 0.01f);
+   ASSERT_FLOAT_NEAR(pSound->m_flStartTime, start_time, 0.001f);
+   ASSERT_FLOAT_NEAR(pSound->m_flExpireTime, expire_time, 0.001f);
+
+   // After expiry, non-combat sound may replace it
+   gpGlobals->time += 4.0f;
+   CSoundEnt::InsertSound(e, CHAN_WEAPON, Vector(30, 0, 0), 500, 5.0f, -1, SOUND_TYPE_WORLD, ATTN_NORM);
+   ASSERT_INT(pSound->m_iType, SOUND_TYPE_WORLD);
+   ASSERT_INT(pSound->m_iVolume, 500);
+   ASSERT_FLOAT_NEAR(pSound->m_flStartTime, gpGlobals->time, 0.001f);
+   PASS();
+
+   TEST("InsertSound: nearby explosions remain separate entries");
+   mock_reset();
+   edict_t *owner1 = mock_alloc_edict();
+   edict_t *owner2 = mock_alloc_edict();
+   CSoundEnt::InsertSound(NULL, CHAN_AUTO, Vector(100, 200, 300), 1000, 5.0f, -1, SOUND_TYPE_EXPLOSION, ATTN_NORM, owner1);
+   CSoundEnt::InsertSound(NULL, CHAN_AUTO, Vector(140, 200, 300), 1000, 5.0f, 1, SOUND_TYPE_EXPLOSION, ATTN_NORM, owner2);
+   ASSERT_INT(pSoundEnt->ISoundsInList(SOUNDLISTTYPE_ACTIVE), 2);
+   CSound *first = CSoundEnt::SoundPointerForIndex(CSoundEnt::ActiveList());
+   CSound *second = CSoundEnt::SoundPointerForIndex(first->m_iNext);
+   ASSERT_PTR_EQ(first->m_pOwner, owner2);
+   ASSERT_INT(first->m_iBotOwner, 1);
+   ASSERT_PTR_EQ(second->m_pOwner, owner1);
+   ASSERT_INT(second->m_iBotOwner, -1);
+   PASS();
+   return 0;
+}
+
+static int test_sound_hear_distance(void)
+{
+   TEST("BotSoundHearDistance: type, attenuation clamps, and priority weight");
+   mock_reset();
+
+   CSound s;
+   s.Clear();
+   s.m_iVolume = 1000;
+   s.m_flAttenuation = ATTN_NORM;
+
+   s.m_iType = SOUND_TYPE_WORLD;
+   ASSERT_FLOAT_NEAR(BotSoundHearDistance(&s, 1.0f), 1000.0f, 0.1f);
+
+   s.m_iType = SOUND_TYPE_FOOTSTEP;
+   ASSERT_FLOAT_NEAR(BotSoundHearDistance(&s, 1.0f), 1000.0f, 0.1f);
+
+   s.m_iType = SOUND_TYPE_GUNFIRE;
+   ASSERT_FLOAT_NEAR(BotSoundHearDistance(&s, 1.0f), 2000.0f, 0.1f);
+
+   s.m_iType = SOUND_TYPE_EXPLOSION;
+   ASSERT_FLOAT_NEAR(BotSoundHearDistance(&s, 1.0f), 2500.0f, 0.1f);
+
+   // Lower clamp (0.25x) and upper clamp (2.0x)
+   s.m_iType = SOUND_TYPE_WORLD;
+   s.m_flAttenuation = 10.0f;
+   ASSERT_FLOAT_NEAR(BotSoundHearDistance(&s, 1.0f), 250.0f, 0.1f);
+   s.m_flAttenuation = 0.01f;
+   ASSERT_FLOAT_NEAR(BotSoundHearDistance(&s, 1.0f), 2000.0f, 0.1f);
+
+   // ATTN_NONE (0.0) is monotonic (>= any positive attenuation) for all types
+   s.m_flAttenuation = ATTN_NONE;
+   ASSERT_FLOAT_NEAR(BotSoundHearDistance(&s, 1.0f), 2000.0f, 0.1f);
+   s.m_iType = SOUND_TYPE_GUNFIRE;
+   ASSERT_FLOAT_NEAR(BotSoundHearDistance(&s, 1.0f), 4000.0f, 0.1f);
+
+   // Negative attenuation falls back to 1.0x; zero volume/sensitivity -> 0
+   s.m_iType = SOUND_TYPE_WORLD;
+   s.m_flAttenuation = -1.0f;
+   ASSERT_FLOAT_NEAR(BotSoundHearDistance(&s, 1.0f), 1000.0f, 0.1f);
+   s.m_iVolume = 0;
+   ASSERT_FLOAT_NEAR(BotSoundHearDistance(&s, 1.0f), 0.0f, 0.01f);
+   s.m_iVolume = 1000;
+   ASSERT_FLOAT_NEAR(BotSoundHearDistance(&s, 0.0f), 0.0f, 0.01f);
+
+   ASSERT_FLOAT_NEAR(BotSoundPriorityWeight(SOUND_TYPE_EXPLOSION), 0.5f, 0.001f);
+   ASSERT_FLOAT_NEAR(BotSoundPriorityWeight(SOUND_TYPE_GUNFIRE), 0.5f, 0.001f);
+   ASSERT_FLOAT_NEAR(BotSoundPriorityWeight(SOUND_TYPE_FOOTSTEP), 0.75f, 0.001f);
+   ASSERT_FLOAT_NEAR(BotSoundPriorityWeight(SOUND_TYPE_WORLD), 1.0f, 0.001f);
    PASS();
    return 0;
 }
@@ -1100,8 +1270,9 @@ int main(void)
    failures += test_get_edict_channel_new_nonzero();
    failures += test_get_edict_channel_zero_no_match();
    failures += test_get_edict_channel_exact_match();
-   failures += test_get_edict_channel_zero_wildcard();
+   failures += test_get_edict_channel_zero_no_wildcard();
    failures += test_get_edict_channel_different_channels();
+   failures += test_insert_no_combat_downgrade_and_explosion_merge();
 
    printf("=== CSoundEnt::ISoundsInList tests ===\n");
    failures += test_sounds_in_list_after_init();
@@ -1131,6 +1302,8 @@ int main(void)
    failures += test_save_sound_bot_at_exactly_64();
    failures += test_save_sound_bot_at_63_9();
    failures += test_save_sound_owner_match_priority();
+   failures += test_save_sound_null_edict();
+   failures += test_sound_hear_distance();
 
    printf("=== CSoundEnt::Spawn tests ===\n");
    failures += test_spawn();

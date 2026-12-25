@@ -25,17 +25,25 @@ static CSoundEnt sSoundEnt;
 CSoundEnt *pSoundEnt = &sSoundEnt;
 
 //
-void SaveSound(edict_t * pEdict, const Vector & origin, int volume, int channel, float flDuration)
+void SaveSound(edict_t * pEdict, const Vector & origin, int volume, int channel, float flDuration, int type, float attenuation, edict_t *pOwner)
 {
+   if (pEdict == NULL)
+   {
+      int bot_index = !FNullEnt(pOwner) ? UTIL_GetBotIndex(pOwner) : -1;
+      CSoundEnt::InsertSound(NULL, channel, origin, volume, flDuration, bot_index, type, attenuation, pOwner);
+      return;
+   }
+
    // save player sounds to player list
    int idx = ENTINDEX(pEdict) - 1;
    if(idx >= 0 && idx < gpGlobals->maxClients)
    {
-      CSoundEnt::InsertSound(pEdict, channel, origin, volume, flDuration, UTIL_GetBotIndex(pEdict));
+      CSoundEnt::InsertSound(pEdict, channel, origin, volume, flDuration, UTIL_GetBotIndex(pEdict), type, attenuation, pEdict);
 
       return;
    }
 
+   edict_t *pEntityOwner = !FNullEnt(pOwner) ? pOwner : pEdict->v.owner;
    float min_distance = 64.0f;
    int bot_index = -1;
 
@@ -45,7 +53,7 @@ void SaveSound(edict_t * pEdict, const Vector & origin, int volume, int channel,
       if(bots[i].is_used)
       {
          // is owner of object?
-         if(pEdict->v.owner == bots[i].pEdict)
+         if(pEntityOwner == bots[i].pEdict)
          {
             bot_index = i;
             min_distance = 0.0f;
@@ -73,7 +81,7 @@ void SaveSound(edict_t * pEdict, const Vector & origin, int volume, int channel,
       //UTIL_ConsolePrintf("[%s] InsertSound(): min_distance: %.1f, bot_index: %d", bots[bot_index].name, min_distance, bot_index);
    }
 
-   CSoundEnt::InsertSound(pEdict, channel, origin, volume, flDuration, bot_index);
+   CSoundEnt::InsertSound(pEdict, channel, origin, volume, flDuration, bot_index, type, attenuation, pEntityOwner);
 }
 
 //=========================================================
@@ -83,10 +91,14 @@ void CSound :: Clear ( void )
 {
    m_vecOrigin = Vector(0, 0, 0);
    m_iVolume = 0;
+   m_iType = SOUND_TYPE_WORLD;
+   m_flAttenuation = ATTN_NORM;
+   m_flStartTime = 0;
    m_flExpireTime = 0;
    m_iNext = SOUNDLIST_EMPTY;
    m_iNextAudible = 0;
    m_pEdict = NULL;
+   m_pOwner = NULL;
    m_iBotOwner = -1;
    m_iChannel = 0;
 }
@@ -174,8 +186,12 @@ void CSoundEnt :: Think ( void )
          if(pCurrentSound->m_iVolume <= 0)
             continue;
 
-         int idx = ENTINDEX(m_SoundPool[ iSound ].m_pEdict) - 1;
-         qboolean is_player = (idx >= 0 && idx < gpGlobals->maxClients);
+         qboolean is_player = FALSE;
+         if (!FNullEnt(pCurrentSound->m_pEdict))
+         {
+            int idx = ENTINDEX(pCurrentSound->m_pEdict) - 1;
+            is_player = (idx >= 0 && idx < gpGlobals->maxClients);
+         }
 
          UTIL_ParticleEffect ( pCurrentSound->m_vecOrigin, Vector(0, 0, 0), (is_player) ? 150 : 250, 25 );
       }
@@ -236,6 +252,7 @@ int CSoundEnt :: IAllocSound( void )
 
    m_iFreeSound = m_SoundPool[ m_iFreeSound ].m_iNext;// move the index down into the free list.
 
+   m_SoundPool[ iNewSound ].Clear();
    m_SoundPool[ iNewSound ].m_iNext = m_iActiveSound;// point the new sound at the top of the active list.
 
    m_iActiveSound = iNewSound;// now make the new sound the top of the active list. You're done.
@@ -247,7 +264,7 @@ int CSoundEnt :: IAllocSound( void )
 // InsertSound - Allocates a free sound and fills it with
 // sound info.
 //=========================================================
-void CSoundEnt :: InsertSound ( edict_t* pEdict, int channel, const Vector &vecOrigin, int iVolume, float flDuration, int iBotOwner )
+void CSoundEnt :: InsertSound ( edict_t* pEdict, int channel, const Vector &vecOrigin, int iVolume, float flDuration, int iBotOwner, int iType, float flAttenuation, edict_t *pOwner )
 {
    int iThisSound;
 
@@ -257,11 +274,19 @@ void CSoundEnt :: InsertSound ( edict_t* pEdict, int channel, const Vector &vecO
       return;
    }
 
-   CSound *pSound;
+   CSound *pSound = NULL;
 
    if(pEdict)
    {
       pSound = GetEdictChannelSound( pEdict, channel );
+
+      // Do not let a quiet/non-combat sound downgrade an active combat sound on the same channel.
+      if (pSound && pSound->m_flExpireTime > gpGlobals->time &&
+          IsCombatSoundType(pSound->m_iType) && !IsCombatSoundType(iType))
+      {
+         pSound->m_vecOrigin = vecOrigin;
+         return;
+      }
    }
    else
    {
@@ -281,8 +306,12 @@ void CSoundEnt :: InsertSound ( edict_t* pEdict, int channel, const Vector &vecO
    {
       pSound->m_vecOrigin = vecOrigin;
       pSound->m_iVolume = iVolume;
+      pSound->m_iType = iType;
+      pSound->m_flAttenuation = flAttenuation;
+      pSound->m_flStartTime = gpGlobals->time;
       pSound->m_flExpireTime = gpGlobals->time + flDuration;
       pSound->m_pEdict = pEdict;
+      pSound->m_pOwner = pOwner;
       pSound->m_iChannel = channel;
       pSound->m_iBotOwner = iBotOwner;
    }
@@ -301,7 +330,7 @@ CSound *CSoundEnt::GetEdictChannelSound( edict_t * pEdict, int iChannel )
 
    for(iSound = pSoundEnt->ActiveList(); iSound != SOUNDLIST_EMPTY; iSound = pSoundEnt->m_SoundPool[ iSound ].m_iNext)
       if(pEdict == pSoundEnt->m_SoundPool[ iSound ].m_pEdict)
-         if(iChannel == 0 || iChannel == pSoundEnt->m_SoundPool[ iSound ].m_iChannel)
+         if(iChannel == pSoundEnt->m_SoundPool[ iSound ].m_iChannel)
             break;
 
    if(iSound == SOUNDLIST_EMPTY)
@@ -319,8 +348,8 @@ CSound *CSoundEnt::GetEdictChannelSound( edict_t * pEdict, int iChannel )
 
       if(pSound)
       {
-         pSoundEnt->m_SoundPool[ iSound ].m_pEdict = pEdict;
-         pSoundEnt->m_SoundPool[ iSound ].m_iChannel = iChannel;
+         pSound->m_pEdict = pEdict;
+         pSound->m_iChannel = iChannel;
       }
    }
 

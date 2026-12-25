@@ -566,7 +566,7 @@ static qboolean FCanShootInHead(edict_t * pEdict, edict_t * pTarget, const Vecto
 }
 
 
-static qboolean AreTeamMates(edict_t * pOther, edict_t * pEdict)
+qboolean AreTeamMates(edict_t * pOther, edict_t * pEdict)
 {
    // is team play enabled?
    if (is_team_play)
@@ -665,7 +665,7 @@ void BotUpdateHearingSensitivity(bot_t &pBot)
 
 
 //
-static float BotGetHearingSensitivity(bot_t &pBot)
+float BotGetHearingSensitivity(const bot_t &pBot)
 {
    if(pBot.f_current_hearing_sensitivity < skill_settings[pBot.bot_skill].hearing_sensitivity)
       return skill_settings[pBot.bot_skill].hearing_sensitivity;
@@ -697,7 +697,7 @@ static edict_t *BotFindVisibleSoundEnemy( bot_t &pBot )
       if(pCurrentSound->m_iBotOwner == (&pBot - &bots[0]))
          continue;
 
-      // is sound too far away? (bot cannot hear)
+      // is sound too far away? (bot cannot hear; keep 1x range for 360-degree visual snapping)
       float s_distance = (pCurrentSound->m_vecOrigin - pEdict->v.origin).Length();
       if(s_distance > pCurrentSound->m_iVolume * BotGetHearingSensitivity(pBot))
          continue;
@@ -735,13 +735,7 @@ void BotRemoveEnemy( bot_t &pBot, qboolean b_keep_tracking, const char *reason )
    // track enemy?
    if(pBot.pBotEnemy != NULL && b_keep_tracking)
    {
-      float track_time = RANDOM_FLOAT2(skill_settings[pBot.bot_skill].track_sound_time_min, skill_settings[pBot.bot_skill].track_sound_time_max);
-
-      pBot.wpt_goal_type = WPT_GOAL_TRACK_SOUND;
-      pBot.waypoint_goal = -1;
-
-      pBot.pTrackSoundEdict = pBot.pBotEnemy;
-      pBot.f_track_sound_time = gpGlobals->time + track_time; //TODO: bot skill 20.0f .. ~5.0f
+      BotSetTrackSoundGoal(pBot, -1, pBot.pBotEnemy);
 
       if(BotUpdateTrackSoundGoal(pBot) && pBot.waypoint_goal == -1)
       {

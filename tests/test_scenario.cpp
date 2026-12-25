@@ -1963,6 +1963,147 @@ static int test_item_at_corner(void)
    return 0;
 }
 
+static int test_hearing_scenarios(void)
+{
+   // 1. Gunshot during long-jump launch approach must not interrupt into the pit
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      TEST("hearing: gunshot during jump launch approach does not fall");
+      setup_gap(seed);
+      pSoundEnt->m_nextthink = 0;
+      start_bot(Vector(-500, 0, 40));
+      ASSERT_TRUE(run_until(is_alive, 10));
+      bot_edict->v.health = 100;
+      waypoints[3].flags = 0;
+      bot.waypoint_goal = 3;
+      bot.wpt_goal_type = WPT_GOAL_LOCATION;
+      bot.f_waypoint_goal_time = gpGlobals->time + 100;
+      ASSERT_TRUE(run_until([]() -> qboolean { return BotIsGoingToJumpLaunch(bot); }, 10));
+      run_for(0.02f * (seed % 10));
+      CSoundEnt::InsertSound(enemy_edict, CHAN_WEAPON, waypoints[0].origin, 1000, 5.0f, -1, SOUND_TYPE_GUNFIRE, ATTN_NORM);
+      for (int k = 0; k < 60; k++)
+         sim_frame();
+      ASSERT_INT(sim_player(bot_edict).spawns, 1);
+      ASSERT_TRUE(bot_edict->v.origin.z > -100 && bot_edict->v.deadflag == DEAD_NO);
+      PASS();
+   }
+
+   // 2. Unreachable combat sound never hijacks navigation
+   for (int seed = 0; seed < 4; seed++)
+   {
+      TEST("hearing: unreachable gunfire ignored");
+      setup_world(seed);
+      pSoundEnt->m_nextthink = 0;
+      add_box(-300, -900, -64, 4000, 900, 0);
+      for (int i = 0; i < 8; i++)
+      {
+         add_waypoint(i, i * 250, 0, 36);
+         if (i > 0)
+            add_path(i - 1, i);
+      }
+      add_box(1000, 500, 150, 1400, 890, 200);
+      add_waypoint(8, 1200, 700, 236);
+      start_bot(Vector(0, 0, 37));
+      ASSERT_TRUE(run_until(is_alive, 10));
+      bot_edict->v.health = 100;
+      bot_edict->v.armorvalue = 100;
+      ASSERT_TRUE(run_until([]() -> qboolean { return bot.wpt_goal_type == WPT_GOAL_LOCATION && bot.waypoint_goal != -1; }, 10));
+      CSoundEnt::InsertSound(enemy_edict, CHAN_WEAPON, Vector(1200, 700, 236), 1000, 5.0f, -1, SOUND_TYPE_GUNFIRE, ATTN_NORM);
+      for (float end = gpGlobals->time + 3.0f; gpGlobals->time < end; )
+      {
+         sim_frame();
+         ASSERT_FALSE(bot.waypoint_goal == 8 && bot.wpt_goal_type == WPT_GOAL_TRACK_SOUND);
+      }
+      PASS();
+   }
+
+   // 3. Expired explosion followed by a door sound keeps the explosion goal
+   for (int seed = 0; seed < 4; seed++)
+   {
+      TEST("hearing: expired explosion does not switch to door");
+      setup_world(seed);
+      pSoundEnt->m_nextthink = 0;
+      add_box(-300, -900, -64, 4000, 900, 0);
+      for (int i = 0; i < 12; i++)
+      {
+         add_waypoint(i, i * 250, 0, 36);
+         if (i > 0)
+            add_path(i - 1, i);
+      }
+      start_bot(Vector(0, 0, 37));
+      ASSERT_TRUE(run_until(is_alive, 10));
+      bot_edict->v.health = 100;
+      bot_edict->v.armorvalue = 100;
+      bot.bot_skill = 0;
+      ASSERT_TRUE(run_until([]() -> qboolean { return bot.wpt_goal_type == WPT_GOAL_LOCATION && bot.waypoint_goal != -1; }, 10));
+      CSoundEnt::InsertSound(NULL, CHAN_AUTO, Vector(2500, 0, 36), 1000, 5.0f, -1, SOUND_TYPE_EXPLOSION, ATTN_NORM);
+      run_for(0.6f);
+      ASSERT_INT(bot.wpt_goal_type, WPT_GOAL_TRACK_SOUND);
+      ASSERT_PTR_NULL(bot.pTrackSoundEdict);
+      edict_t *door = mock_alloc_edict();
+      mock_set_classname(door, "func_door");
+      run_for(4.0f);
+      int explosion_goal = bot.waypoint_goal;
+      CSoundEnt::InsertSound(door, CHAN_BODY, Vector(1000, 0, 36), 1000, 5.0f, -1, SOUND_TYPE_WORLD, ATTN_NORM);
+      run_for(1.0f);
+      ASSERT_INT(bot.wpt_goal_type, WPT_GOAL_TRACK_SOUND);
+      ASSERT_INT(bot.waypoint_goal, explosion_goal);
+      ASSERT_PTR_NULL(bot.pTrackSoundEdict);
+      PASS();
+   }
+
+   // 4. Bot ignores its own explosion
+   for (int seed = 0; seed < 4; seed++)
+   {
+      TEST("hearing: bot ignores its own explosion");
+      setup_world(seed);
+      pSoundEnt->m_nextthink = 0;
+      add_box(-300, -900, -64, 4000, 900, 0);
+      for (int i = 0; i < 8; i++)
+      {
+         add_waypoint(i, i * 250, 0, 36);
+         if (i > 0)
+            add_path(i - 1, i);
+      }
+      start_bot(Vector(0, 0, 37));
+      ASSERT_TRUE(run_until(is_alive, 10));
+      bot_edict->v.health = 100;
+      bot_edict->v.armorvalue = 100;
+      ASSERT_TRUE(run_until([]() -> qboolean { return bot.wpt_goal_type == WPT_GOAL_LOCATION && bot.waypoint_goal != -1; }, 10));
+      SaveSound(NULL, Vector(1000, 0, 36), 1000, CHAN_AUTO, 5.0f, SOUND_TYPE_EXPLOSION, ATTN_NORM, bot_edict);
+      run_for(1.0f);
+      ASSERT_TRUE(bot.wpt_goal_type != WPT_GOAL_TRACK_SOUND);
+      PASS();
+   }
+
+   // 5. Moving tracked sound during jump launch approach must not change goal
+   for (int seed = 0; seed < 8; seed++)
+   {
+      TEST("hearing: moving tracked sound during jump launch keeps goal");
+      setup_gap(seed);
+      pSoundEnt->m_nextthink = 0;
+      start_bot(Vector(-500, 0, 40));
+      ASSERT_TRUE(run_until(is_alive, 10));
+      bot_edict->v.health = 100;
+      waypoints[3].flags = 0;
+      BotSetTrackSoundGoal(bot, 3, enemy_edict);
+      bot.f_waypoint_goal_time = gpGlobals->time + 100;
+      ASSERT_TRUE(run_until([]() -> qboolean { return BotIsGoingToJumpLaunch(bot); }, 10));
+      CSoundEnt::InsertSound(enemy_edict, CHAN_WEAPON, waypoints[0].origin, 1000, 5.0f, -1, SOUND_TYPE_GUNFIRE, ATTN_NORM);
+      for (int k = 0; k < 60; k++)
+      {
+         sim_frame();
+         if (BotIsGoingToJumpLaunch(bot))
+            ASSERT_INT(bot.waypoint_goal, 3);
+      }
+      ASSERT_INT(sim_player(bot_edict).spawns, 1);
+      ASSERT_TRUE(bot_edict->v.origin.z > -100 && bot_edict->v.deadflag == DEAD_NO);
+      PASS();
+   }
+
+   return 0;
+}
+
 // ============================================================
 
 int main(void)
@@ -1996,6 +2137,7 @@ int main(void)
    fail |= test_unreachable_item();
    fail |= test_moved_in_fight();
    fail |= test_no_shooting();
+   fail |= test_hearing_scenarios();
    fail |= test_random_moves();
 
    printf("\n%d/%d tests passed\n", tests_passed, tests_run);

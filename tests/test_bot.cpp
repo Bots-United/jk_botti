@@ -686,6 +686,8 @@ static int test_BotSpawnInit_resets_fields(void)
    bot.stats.jumps = 7;
    bot.pLiftControl = e;
    bot.f_tripmine_deploy_end = 999;
+   bot.last_sound_goal_waypoint = 12;
+   bot.f_last_sound_goal_time = 55.0f;
 
    BotSpawnInit(bot);
 
@@ -697,6 +699,8 @@ static int test_BotSpawnInit_resets_fields(void)
    ASSERT_INT(bot.stats.jumps, 7);
    ASSERT_PTR_NULL(bot.pLiftControl);
    ASSERT_FLOAT(bot.f_tripmine_deploy_end, 0.0f);
+   ASSERT_INT(bot.last_sound_goal_waypoint, -1);
+   ASSERT_FLOAT(bot.f_last_sound_goal_time, 0.0f);
    ASSERT_FLOAT(bot.f_ladder_wait_start, -1.0f);
    ASSERT_FLOAT(bot.f_ladder_wait_time, -1.0f);         // no waiting right after map start
    ASSERT_FLOAT(bot.f_frame_accumulator, 1.0f / 30.0f);
