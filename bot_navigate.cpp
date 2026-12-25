@@ -367,6 +367,17 @@ static qboolean BotFindWaypoint( bot_t &pBot )
 }
 
 
+// Goal type is cleared too, otherwise bot that tracks a sound would get the same goal again.
+static void BotClearGoal( bot_t &pBot )
+{
+   pBot.waypoint_goal = -1;
+   pBot.wpt_goal_type = WPT_GOAL_NONE;
+
+   pBot.pTrackSoundEdict = NULL;
+   pBot.f_track_sound_time = -1;
+}
+
+
 static void BotEvaluateGoal( bot_t &pBot )
 {
    edict_t *pEdict = pBot.pEdict;
@@ -379,7 +390,7 @@ static void BotEvaluateGoal( bot_t &pBot )
       //   UTIL_ConsolePrintf("[%s] Dying, forget goal: %d -> %d", pBot.name, pBot.waypoint_goal, -1);
 
       pBot.f_waypoint_goal_time = 0;
-      pBot.waypoint_goal = -1;
+      BotClearGoal(pBot);
    }
 }
 
@@ -538,11 +549,7 @@ qboolean BotUpdateTrackSoundGoal( bot_t &pBot )
       (pBot.curr_waypoint_index != -1 && pBot.waypoint_goal != -1 &&
        WaypointRouteFromTo(pBot.curr_waypoint_index, pBot.waypoint_goal) == WAYPOINT_UNREACHABLE))
    {
-      pBot.waypoint_goal = -1;
-      pBot.wpt_goal_type = WPT_GOAL_NONE;
-
-      pBot.pTrackSoundEdict = NULL;
-      pBot.f_track_sound_time = -1;
+      BotClearGoal(pBot);
 
       return FALSE;
    }
@@ -827,7 +834,7 @@ static void BotFindWaypointGoal( bot_t &pBot )
    if (pBot.pBotEnemy == NULL)
    {
       int goal_type = 0;
-      float mindistance = WAYPOINT_UNREACHABLE;
+      float mindistance = WAYPOINT_MAX_DISTANCE;  // is also the distance when there is no route
       edict_t* pTrackSoundEdict = NULL;
 
       // only if not engaging
@@ -1068,7 +1075,7 @@ static qboolean BotHeadTowardWaypointFindInitial(bot_t &pBot)
       return FALSE;
    }
 
-   pBot.curr_waypoint_index = i;
+   BotSetWaypoint(pBot, i);
 
    pBot.f_waypoint_time = gpGlobals->time;
 
@@ -1084,8 +1091,12 @@ static void BotHeadTowardWaypointTryLongjump(bot_t &pBot)
    if (BotIsGoingToJumpLaunch(pBot) || !BotWantsRouteLongjump(pBot))
       return;
 
+   float gravity = CVAR_GET_FLOAT("sv_gravity");
+   if (gravity <= 0.0f)
+      return;
+
    Vector vecToWpt = waypoints[pBot.curr_waypoint_index].origin - pEdict->v.origin;
-   float max_lj_distance = LONGJUMP_DISTANCE * (800 / CVAR_GET_FLOAT("sv_gravity"));
+   float max_lj_distance = LONGJUMP_DISTANCE * (800 / gravity);
 
    // longjump toward the waypoint
    // we have to be out of water, on the ground, able to longjump, far enough away to longjump, and
@@ -1342,7 +1353,7 @@ static qboolean BotHeadTowardWaypointCheckVisibility(bot_t &pBot)
       return FALSE;
    }
 
-   pBot.curr_waypoint_index = i;
+   BotSetWaypoint(pBot, i);
 
    pBot.f_waypoint_time = gpGlobals->time;
 
@@ -1557,7 +1568,7 @@ static qboolean BotHeadTowardWaypointCheckUnderwaterExit(bot_t &pBot)
    if (i == -1)
       return FALSE;
 
-   pBot.curr_waypoint_index = i;
+   BotSetWaypoint(pBot, i);
 
    pBot.f_waypoint_time = gpGlobals->time;
 
@@ -1598,7 +1609,7 @@ static qboolean BotHeadTowardWaypointFindNextRoute(bot_t &pBot, qboolean waypoin
          if (BotIsLeavingWater(pBot))
             BotDelayLeavingWater(pBot, BOT_MAX_WATER_TIME);
 
-         pBot.waypoint_goal = -1;
+         BotClearGoal(pBot);
          i = WAYPOINT_UNREACHABLE;
       }
 
@@ -1687,7 +1698,7 @@ static void BotHeadTowardWaypoint_CheckTimeout( bot_t &pBot )
          BotDelayLeavingWater(pBot, BOT_MAX_WATER_TIME);
 
       pBot.curr_waypoint_index = -1;  // forget about this waypoint
-      pBot.waypoint_goal = -1;  // also forget about a goal
+      BotClearGoal(pBot);  // also forget about a goal
    }
 
    // no goal, no goal time
@@ -2627,7 +2638,7 @@ void BotOnLadder( bot_t &pBot, float moved_distance )
       pBot.f_find_item = gpGlobals->time + 2.0f;
       pBot.pBotPickupItem = NULL;
       pBot.curr_waypoint_index = -1;
-      pBot.waypoint_goal = -1;
+      BotClearGoal(pBot);
       BotJumpOffLadder(pBot);
       return;
    }
@@ -2779,7 +2790,7 @@ static void BotUseLiftPressButton(bot_t &pBot)
       Vector v_target = pBot.v_use_target - GetGunPosition( pEdict );
       Vector target_angle = UTIL_VecToAngles(v_target);
 
-      pEdict->v.idealpitch = UTIL_WrapAngle(target_angle.x);
+      pEdict->v.idealpitch = UTIL_WrapAngle(-target_angle.x);
       pEdict->v.ideal_yaw = UTIL_WrapAngle(target_angle.y);
 
       pBot.b_not_maxspeed = TRUE;
@@ -3701,7 +3712,7 @@ static void BotLookForDropTurnAway_TurningLoop( bot_t &pBot, float scale )
                          pEdict->v.pContainingEntity, &tr );
 
          // if trace hit something then drop is NOT TOO FAR...
-         if (tr.flFraction < 0.999999f)
+         if (tr.flFraction < 0.999999f && POINT_CONTENTS( tr.vecEndPos ) != CONTENTS_LAVA)
             done = TRUE;
       }
 

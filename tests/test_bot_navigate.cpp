@@ -2540,6 +2540,32 @@ static int test_find_waypoint_goal_needs_health(void)
    return 0;
 }
 
+static int test_find_waypoint_goal_no_route(void)
+{
+   TEST("BotFindWaypointGoal: items without route -> LOCATION");
+   mock_reset();
+   reset_navigate_mocks();
+
+   edict_t *pEdict = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, pEdict);
+   pEdict->v.health = 50;
+   bot.curr_waypoint_index = 0;
+   bot.b_has_enough_ammo_for_good_weapon = TRUE;
+   skill_settings[bot.bot_skill].can_longjump = TRUE;
+   mock_WaypointFindNearestGoal_result = 4;
+   mock_WaypointFindRandomGoal_result = 3;
+   mock_WaypointDistanceFromTo_result = WAYPOINT_MAX_DISTANCE;
+   num_waypoints = 5;
+
+   BotFindWaypointGoal(bot);
+
+   ASSERT_INT(bot.wpt_goal_type, WPT_GOAL_LOCATION);
+   ASSERT_INT(bot.waypoint_goal, 3);
+   PASS();
+   return 0;
+}
+
 // ============================================================
 // 20. BotHeadTowardWaypoint tests
 // ============================================================
@@ -3717,6 +3743,18 @@ static int test_head_toward_longjump_to_waypoint(void)
       ASSERT_INT(pEdict->v.button, (i == 0) ? IN_DUCK : 0);
    }
    PASS();
+
+   TEST("BotHeadTowardWaypoint: no longjump without gravity");
+   bot.b_longjump = TRUE;
+   for (float gravity = 0; gravity >= -800; gravity -= 400)
+   {
+      mock_cvar_sv_gravity_val = gravity;
+      lj_trace_call = 0;
+      BotHeadTowardWaypointTryLongjump(bot);
+      ASSERT_INT(bot.b_longjump_do_jump, FALSE);
+      ASSERT_INT(pEdict->v.button, 0);
+   }
+   PASS();
    return 0;
 }
 
@@ -4162,6 +4200,36 @@ static int test_use_lift_finds_lift_start(void)
    return 0;
 }
 
+static int test_use_lift_looks_at_button(void)
+{
+   static const struct { const char *name; float height; } cases[] = {
+      { "BotUseLift: button above eyes -> looks up", 20 },
+      { "BotUseLift: button below eyes -> looks down", -20 },
+   };
+
+   for (const auto &c : cases)
+   {
+      TEST(c.name);
+      mock_reset();
+      reset_navigate_mocks();
+
+      edict_t *pEdict = mock_alloc_edict();
+      bot_t bot;
+      setup_bot_for_test(bot, pEdict);
+      bot.f_use_button_time = gpGlobals->time;
+      bot.b_use_button = TRUE;
+      bot.v_use_target = GetGunPosition(pEdict) + Vector(40, 0, c.height);
+      mock_trace_hull_fn = trace_all_clear;
+
+      BotUseLift(bot, 0.0f);
+
+      Vector v_view = UTIL_AnglesToForward(Vector(pEdict->v.idealpitch, pEdict->v.ideal_yaw, 0));
+      ASSERT_TRUE(DotProduct(v_view, Vector(40, 0, c.height).Normalize()) > 0.999f);
+      PASS();
+   }
+   return 0;
+}
+
 static int test_use_lift_stops_right_clear(void)
 {
    TEST("BotUseLift: lift stops, right clear -> turn right");
@@ -4338,6 +4406,39 @@ static int test_look_for_drop_lava(void)
 
    // Should have turned (ideal_yaw changed)
    ASSERT_TRUE(fabs(pEdict->v.ideal_yaw) > 1.0f);
+   PASS();
+   return 0;
+}
+
+static int test_look_for_drop_lava_in_other_directions(void)
+{
+   TEST("BotLookForDrop: does not turn to direction with same lava");
+   mock_reset();
+   reset_navigate_mocks();
+
+   edict_t *pEdict = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, pEdict);
+
+   // deep lava, with floor on the side where bot is
+   mock_trace_hull_fn = [](const float *v1, const float *v2,
+                           int fNoMonsters, int hullNumber,
+                           edict_t *pentToSkip, TraceResult *ptr) {
+      trace_all_clear(v1, v2, fNoMonsters, hullNumber, pentToSkip, ptr);
+      if (v2[2] < -100)
+      {
+         ptr->flFraction = 0.5f;
+         ptr->pHit = &mock_edicts[0];
+         ptr->vecEndPos[2] = -100;
+      }
+   };
+   mock_point_contents_fn = [](const float *origin) -> int {
+      return origin[0] > 1 ? CONTENTS_LAVA : CONTENTS_EMPTY;
+   };
+
+   BotLookForDrop(bot);
+
+   ASSERT_FLOAT_NEAR(fabs(pEdict->v.ideal_yaw), 90.0f, 0.01f);
    PASS();
    return 0;
 }
@@ -5170,6 +5271,53 @@ static int test_set_waypoint(void)
 }
 
 // BotHeadTowardWaypoint: LIFT_END waypoint → min_distance=20 (line 874)
+static int test_new_waypoint_state(void)
+{
+   enum { INITIAL, HIDDEN, UNDERWATER };
+   static const struct { const char *name; int how, old_wpt; qboolean is_new; } cases[] = {
+      { "first waypoint: path from old waypoint is not followed", INITIAL, -1, TRUE },
+      { "hidden waypoint: path to it is not used for new one", HIDDEN, 0, TRUE },
+      { "hidden waypoint: found again, path to it is kept", HIDDEN, 1, FALSE },
+      { "way to surface: path to old waypoint is not used", UNDERWATER, 0, TRUE },
+   };
+
+   for (const auto &c : cases)
+   {
+      TEST(c.name);
+      mock_reset();
+      reset_navigate_mocks();
+
+      edict_t *pEdict = mock_alloc_edict();
+      bot_t bot;
+      setup_bot_for_test(bot, pEdict);
+      setup_waypoint(0, Vector(500, 0, 0), W_FL_LADDER);
+      setup_waypoint(1, Vector(0, 300, 50), W_FL_LADDER);
+      bot.curr_waypoint_index = c.old_wpt;
+      bot.f_waypoint_time = gpGlobals->time - 3;
+      bot.v_prev_waypoint_origin = Vector(-1000, 0, 0);
+      bot.prev_distance_waypoint = 0;
+      bot.waypoint_top_of_ladder = TRUE;
+      bot.b_in_water = (c.how == UNDERWATER);
+      mock_WaypointFindNearest_result = mock_WaypointFindReachable_result = 1;
+      mock_trace_hull_fn = (c.how == HIDDEN) ? trace_all_hit : trace_all_clear;
+
+      if (c.how == INITIAL)
+         ASSERT_TRUE(BotHeadTowardWaypointFindInitial(bot));
+      else if (c.how == HIDDEN)
+         ASSERT_TRUE(BotHeadTowardWaypointCheckVisibility(bot));
+      else
+         ASSERT_TRUE(BotHeadTowardWaypointCheckUnderwaterExit(bot));
+
+      ASSERT_INT(bot.curr_waypoint_index, 1);
+      ASSERT_FLOAT(bot.f_waypoint_time, gpGlobals->time);
+      ASSERT_INT(bot.v_prev_waypoint_origin.is_zero_vector(), c.is_new);
+      ASSERT_INT(bot.waypoint_top_of_ladder, !c.is_new);
+      ASSERT_INT(bot.prev_distance_waypoint, c.is_new ? -1 : 0);
+      PASS();
+   }
+   return 0;
+}
+
 static int test_head_toward_lift_end_min_distance(void)
 {
    TEST("BotHeadTowardWaypoint: LIFT_END wp -> min_distance=20");
@@ -6078,6 +6226,82 @@ static int test_update_track_sound_keeps_last_wpt_and_drops_unreachable(void)
    ASSERT_INT(bot.waypoint_goal, -1);
    ASSERT_INT(bot.wpt_goal_type, WPT_GOAL_NONE);
    PASS();
+   return 0;
+}
+
+static int test_forgotten_sound_goal_stays_forgotten(void)
+{
+   enum { DYING, AVOIDED_LIFT, TIMEOUT, STUCK_ON_LADDER };
+   static const char *names[] = {
+      "forget sound goal: dying", "forget sound goal: lift on the route is avoided",
+      "forget sound goal: navigation timeout", "forget sound goal: stuck on ladder" };
+
+   for (int i = 0; i < 4; i++)
+   {
+      TEST(names[i]);
+      mock_reset();
+      reset_navigate_mocks();
+
+      edict_t *pEdict = mock_alloc_edict();
+      edict_t *pShooter = mock_alloc_edict();
+      bot_t bot;
+      setup_bot_for_test(bot, pEdict);
+      setup_waypoint(0, Vector(0, 0, 0));
+      setup_waypoint(1, Vector(300, 0, 0));
+      setup_waypoint(2, Vector(600, 0, 0));
+      bot.curr_waypoint_index = 0;
+      bot.f_waypoint_time = gpGlobals->time;
+      bot.b_has_enough_ammo_for_good_weapon = TRUE;
+      skill_settings[bot.bot_skill].hearing_sensitivity = 1.0f;
+
+      // enemy is still heard
+      mock_sounds[0].m_vecOrigin = Vector(600, 0, 0);
+      mock_sounds[0].m_iVolume = 1000;
+      mock_sounds[0].m_iType = SOUND_TYPE_GUNFIRE;
+      mock_sounds[0].m_flAttenuation = ATTN_NORM;
+      mock_sounds[0].m_iBotOwner = -1;
+      mock_sounds[0].m_pEdict = pShooter;
+      mock_sounds[0].m_iNext = SOUNDLIST_EMPTY;
+      mock_active_sound_list = 0;
+      mock_WaypointFindNearest_result = 2;
+      mock_WaypointDistanceFromTo_result = 600.0f;
+      mock_WaypointRouteFromTo_result = 1;
+
+      BotSetTrackSoundGoal(bot, 2, pShooter);
+      bot.f_track_sound_time = gpGlobals->time + 10;
+      ASSERT_TRUE(BotUpdateTrackSoundGoal(bot));
+      ASSERT_INT(bot.waypoint_goal, 2);
+
+      if (i == DYING)
+      {
+         pEdict->v.health = 20;
+         BotEvaluateGoal(bot);
+      }
+      else if (i == AVOIDED_LIFT)
+      {
+         mock_avoided_lift = 1;
+         BotHeadTowardWaypointFindNextRoute(bot, TRUE);
+         mock_avoided_lift = -1;
+      }
+      else if (i == TIMEOUT)
+      {
+         bot.f_waypoint_time = gpGlobals->time - 6;
+         BotHeadTowardWaypoint_CheckTimeout(bot);
+      }
+      else
+      {
+         bot.f_end_use_ladder_time = gpGlobals->time;
+         bot.f_ladder_progress_time = gpGlobals->time - 5;
+         BotOnLadder(bot, 10.0f);
+      }
+      ASSERT_INT(bot.waypoint_goal, -1);
+
+      ASSERT_FALSE(BotUpdateTrackSoundGoal(bot));
+      ASSERT_INT(bot.waypoint_goal, -1);
+      ASSERT_INT(bot.wpt_goal_type, WPT_GOAL_NONE);
+      ASSERT_PTR_NULL(bot.pTrackSoundEdict);
+      PASS();
+   }
    return 0;
 }
 
@@ -8076,6 +8300,7 @@ int main(void)
    failures += test_find_waypoint_goal_fallback_random();
    failures += test_find_waypoint_goal_camp();
    failures += test_find_waypoint_goal_needs_health();
+   failures += test_find_waypoint_goal_no_route();
 
    printf("=== BotHeadTowardWaypoint tests ===\n");
    failures += test_head_toward_no_waypoint_find_reachable();
@@ -8143,11 +8368,13 @@ int main(void)
 
    printf("=== Additional BotUseLift tests ===\n");
    failures += test_use_lift_finds_lift_start();
+   failures += test_use_lift_looks_at_button();
    failures += test_use_lift_stops_right_clear();
    failures += test_use_lift_stops_left_clear();
 
    printf("=== Additional BotLookForDrop tests ===\n");
    failures += test_look_for_drop_lava();
+   failures += test_look_for_drop_lava_in_other_directions();
    failures += test_look_for_drop_with_enemy();
    failures += test_look_for_drop_ducking();
    failures += test_look_for_drop_turn_at_wall();
@@ -8178,6 +8405,7 @@ int main(void)
    failures += test_find_waypoint_goal_longjump_random_fallback();
    failures += test_head_toward_visibility_after_ladder();
    failures += test_set_waypoint();
+   failures += test_new_waypoint_state();
    failures += test_head_toward_lift_end_min_distance();
    failures += test_head_toward_lift_run_past();
    failures += test_avoided_lift();
@@ -8210,6 +8438,7 @@ int main(void)
    failures += test_find_best_sound_boosted_sensitivity();
    failures += test_find_best_sound_owner_and_recent_wpt();
    failures += test_update_track_sound_keeps_last_wpt_and_drops_unreachable();
+   failures += test_forgotten_sound_goal_stays_forgotten();
    failures += test_check_interrupt_goal_for_sound_guards_and_priority();
    failures += test_head_toward_records_last_sound_goal();
 

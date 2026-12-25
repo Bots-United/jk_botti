@@ -1990,7 +1990,7 @@ static void BotWanderHandleStation(bot_t &pBot, qboolean &b_use_station, float f
       Vector v_target = pBot.v_use_target - GetGunPosition( pEdict );
       Vector target_angle = UTIL_VecToAngles(v_target);
 
-      pEdict->v.idealpitch = UTIL_WrapAngle(target_angle.x);
+      pEdict->v.idealpitch = UTIL_WrapAngle(-target_angle.x);
       pEdict->v.ideal_yaw = UTIL_WrapAngle(target_angle.y);
 
       pBot.f_move_speed = pBot.f_max_speed;
