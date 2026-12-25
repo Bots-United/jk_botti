@@ -58,7 +58,6 @@ static std::vector<keyvalues_t> map_keyvalues;
 static std::vector<edict_t> map_edicts;
 static std::vector<int> map_model_of;          // brush model of entity, -1 = none
 static std::string waypoint_path;
-static float map_maxspeed;
 static long long num_traces;
 
 
@@ -544,12 +543,6 @@ static edict_t *MapEntOfOffset(int offset)
 }
 
 
-static float MapCvar(const char *name)
-{
-   return strcmp(name, "sv_gravity") == 0 ? mock_cvar_sv_gravity_val : strcmp(name, "sv_maxspeed") == 0 ? map_maxspeed : 0.0f;
-}
-
-
 static void MapPrint(const char *text)
 {
    fputs(text, stdout);
@@ -566,7 +559,6 @@ static void MapInitEngine(const char *bsp_path)
    g_engfuncs.pfnFindEntityByString = MapFindEntityByString;
    g_engfuncs.pfnEntOffsetOfPEntity = MapEntOffset;
    g_engfuncs.pfnPEntityOfEntOffset = MapEntOfOffset;
-   g_engfuncs.pfnCVarGetFloat = MapCvar;
    g_engfuncs.pfnServerPrint = MapPrint;
 
    std::string name = bsp_path;
@@ -578,7 +570,7 @@ static void MapInitEngine(const char *bsp_path)
 
 static void PrintLinks(void)
 {
-   static const char *names[JUMP_LINK_TYPES] = { "jump", "gaussjump" };
+   static const char *names[JUMP_LINK_TYPES] = { "jump", "gaussjump", "drop" };
 
    for (int type = 0; type < JUMP_LINK_TYPES; type++)
    {
@@ -599,10 +591,9 @@ static void PrintLinks(void)
 
 int main(int argc, char **argv)
 {
-   float gravity = 800.0f;
+   float gravity = 800.0f, maxspeed = 320.0f;
    int arg = 1;
 
-   map_maxspeed = 320.0f;
    setvbuf(stdout, NULL, _IOLBF, 0);
 
    for (; arg + 1 < argc && argv[arg][0] == '-'; arg += 2)
@@ -610,7 +601,7 @@ int main(int argc, char **argv)
       if (strcmp(argv[arg], "--gravity") == 0)
          gravity = atof(argv[arg + 1]);
       else if (strcmp(argv[arg], "--maxspeed") == 0)
-         map_maxspeed = atof(argv[arg + 1]);
+         maxspeed = atof(argv[arg + 1]);
       else
          break;
    }
@@ -629,6 +620,7 @@ int main(int argc, char **argv)
 
    MapInitEngine(argv[arg]);
    mock_cvar_sv_gravity_val = gravity;
+   mock_cvar_sv_maxspeed_val = maxspeed;
    waypoint_path = argv[arg + 1];
 
    if (!WaypointLoad(NULL) || num_waypoints == 0)

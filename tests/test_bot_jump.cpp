@@ -426,6 +426,317 @@ static int test_links_hazards(void)
    return 0;
 }
 
+// ============================================================
+// Ledge: upper floor on the left with waypoints 3 and 0, lower floor on the right with 1 and 2.
+// ============================================================
+
+enum { BOX_UPPER, BOX_LOWER, BOX_OTHER };
+
+static bot_t &setup_ledge(float height)
+{
+   bot_t &bot = setup_platforms(300, 0);
+
+   num_boxes = 0;
+   add_box(-700, -300, -64, 0, 300, height);
+   add_box(0, -300, -64, 900, 300, 0);
+
+   waypoints[0].origin = Vector(-150, 0, height + 36);
+   waypoints[1].origin = Vector(200, 0, 36);
+   waypoints[2].origin = Vector(600, 0, 36);
+   waypoints[3].origin = Vector(-500, 0, height + 36);
+   bot.pEdict->v.origin = waypoints[0].origin;
+   bot.b_longjump = FALSE;
+
+   return bot;
+}
+
+static qboolean has_drop(void)
+{
+   find_links();
+   return has_link(0, 1, JUMP_LINK_DROP);
+}
+
+static edict_t *add_brush_entity(const char *name, const Vector &mins, const Vector &maxs)
+{
+   edict_t *e = mock_alloc_edict();
+
+   mock_set_classname(e, name);
+   e->v.solid = strncmp(name, "trigger", 7) == 0 ? SOLID_TRIGGER : strcmp(name, "func_ladder") == 0 ? SOLID_NOT : SOLID_BSP;
+   e->v.absmin = mins;
+   e->v.absmax = maxs;
+
+   if (e->v.solid == SOLID_BSP)
+   {
+      box_edicts[num_boxes] = e;
+      add_box(mins.x, mins.y, mins.z, maxs.x, maxs.y, maxs.z);
+   }
+
+   return e;
+}
+
+static int test_drop_links(void)
+{
+   TEST("JumpLinksThink: drop link down a ledge, not up");
+   setup_ledge(160);
+   ASSERT_TRUE(has_drop());
+   ASSERT_FALSE(has_link(1, 0, JUMP_LINK_DROP));
+   ASSERT_INT(jump_tables[JUMP_LINK_LONGJUMP].count, 0);
+
+   const jump_link_t &link = *find_link(0, 1, JUMP_LINK_DROP);
+   ASSERT_FLOAT(link.f_run, 48);
+   ASSERT_TRUE(link.v_launch.x > -40 && link.v_launch.x < 0);
+   ASSERT_FLOAT_NEAR(link.v_launch.z, 196, 0.5f);
+   ASSERT_FLOAT_NEAR(link.v_land.z, 36, 0.5f);
+   ASSERT_FLOAT_NEAR(link.v_land.x, 16 + 320 * sqrtf(2 * 160 / 800.0f), 20);
+   PASS();
+
+   TEST("JumpLinksThink: no drop when it saves little or has no way back");
+   setup_ledge(160);
+   dist[0][1] = 350 + 50 + 160;
+   dist[0][2] = 900;
+   ASSERT_FALSE(has_drop());
+   setup_ledge(160);
+   dist[1][0] = WAYPOINT_UNREACHABLE;
+   ASSERT_FALSE(has_drop());
+   PASS();
+
+   TEST("JumpFindDrop: waypoints closer than 200 units");
+   setup_ledge(100);
+   waypoints[0].origin.x = -60;
+   waypoints[1].origin.x = 50;
+   ASSERT_TRUE(has_drop());
+   setup_ledge(100);
+   waypoints[0].origin.x = -10;
+   waypoints[1].origin.x = 20;
+   ASSERT_FALSE(has_drop());
+   PASS();
+
+   TEST("JumpFindDrop: needs room to stop before the edge");
+   setup_ledge(160);
+   waypoints[0].origin.x = -10;
+   ASSERT_FALSE(has_drop());
+   setup_ledge(160);
+   waypoints[0].origin.x = -40;
+   ASSERT_TRUE(has_drop());
+   ASSERT_TRUE(find_link(0, 1, JUMP_LINK_DROP)->f_run < 48);
+   PASS();
+
+   return 0;
+}
+
+static int test_drop_height(void)
+{
+   TEST("JumpFindDrop: no link when the fall would hurt");
+   static const struct { float height, gravity; qboolean expect; } falls[] = {
+      { 190, 800, TRUE }, { 200, 800, FALSE }, { 300, 800, FALSE }, { 380, 400, TRUE }, { 400, 400, FALSE } };
+
+   for (unsigned int i = 0; i < ARRAYSIZE(falls); i++)
+   {
+      setup_ledge(falls[i].height);
+      mock_cvar_sv_gravity_val = falls[i].gravity;
+      ASSERT_INT(has_drop(), falls[i].expect);
+   }
+   PASS();
+
+   TEST("JumpFindDrop: step down before the edge counts as height");
+   setup_ledge(190);
+   boxes[BOX_UPPER].maxs[0] = -20;
+   add_box(-20, -300, -64, 0, 300, 174);
+   ASSERT_TRUE(has_drop());
+   setup_ledge(200);
+   boxes[BOX_UPPER].maxs[0] = -20;
+   add_box(-20, -300, -64, 0, 300, 184);
+   ASSERT_FALSE(has_drop());
+   PASS();
+
+   TEST("JumpLinksThink: searches again when sv_maxspeed changes");
+   setup_ledge(160);
+   boxes[BOX_LOWER].maxs[0] = 220;  // fast bot falls over the lower floor
+   waypoints[1].origin.x = 150;
+   mock_cvar_sv_maxspeed_val = 640;
+   ASSERT_FALSE(has_drop());
+   mock_cvar_sv_maxspeed_val = 320;
+   ASSERT_TRUE(has_drop());
+   PASS();
+
+   return 0;
+}
+
+static int test_drop_way_to_edge(void)
+{
+   TEST("JumpFindDrop: railing before the edge");
+   setup_ledge(160);
+   add_box(-8, -300, 160, 0, 300, 190);
+   ASSERT_FALSE(has_drop());
+   setup_ledge(160);  // only beside the line
+   add_box(-8, 18, 160, 0, 300, 190);
+   ASSERT_FALSE(has_drop());
+   setup_ledge(160);  // farther away
+   add_box(-8, 40, 160, 0, 300, 190);
+   ASSERT_TRUE(has_drop());
+   setup_ledge(160);  // on the lower floor
+   add_box(4, -300, 0, 12, 300, 190);
+   ASSERT_FALSE(has_drop());
+   PASS();
+
+   TEST("JumpFindDrop: stairs down to the edge");
+   setup_ledge(160);
+   for (int i = 1; i <= 5; i++)
+      add_box(-700, -300, 160, -50 - i * 30, 300, 160 + i * 16);
+   waypoints[0].origin = Vector(-250, 0, 160 + 80 + 36);
+   ASSERT_TRUE(has_drop());
+   ASSERT_FLOAT_NEAR(find_link(0, 1, JUMP_LINK_DROP)->v_launch.z, 196, 0.5f);
+   PASS();
+
+   TEST("JumpFindDrop: edge not square to the line");
+   setup_ledge(160);
+   boxes[BOX_UPPER].maxs[0] = -64;
+   for (int i = 0; i < 16; i++)
+      add_box(-64, -64 + i * 8, -64, -64 + i * 8, -56 + i * 8, 160);
+   ASSERT_TRUE(has_drop());
+   PASS();
+
+   TEST("JumpFindDrop: hazard between walking place and edge");
+   static const char *names[] = { "trigger_hurt", "func_ladder", "func_breakable" };
+   for (unsigned int i = 0; i < ARRAYSIZE(names); i++)
+   {
+      setup_ledge(160);
+      ASSERT_TRUE(has_drop());
+      JumpLinksReset();
+      add_brush_entity(names[i], Vector(10, -300, 100), Vector(18, 300, 160));
+      ASSERT_FALSE(has_drop());
+   }
+   PASS();
+
+   TEST("JumpFindDrop: hole beside the way to the edge");
+   setup_ledge(160);
+   boxes[BOX_UPPER].maxs[1] = -14;  // only the edge of player is on it
+   ASSERT_FALSE(has_drop());
+   setup_ledge(160);
+   boxes[BOX_UPPER].maxs[1] = 24;
+   ASSERT_TRUE(has_drop());
+   PASS();
+
+   TEST("JumpFindDrop: narrow hole on the way");
+   for (int i = 0; i < 48; i++)
+   {
+      const float width = (i & 1) ? 40 : 34, start = (i & 2 ? 100 : -140) + i / 4 * 2;
+
+      setup_ledge(160);
+      num_boxes = 0;
+      if (i & 2)
+      {
+         add_box(-700, -300, -64, 0, 300, 160);
+         add_box(0, -300, -64, start, 300, 0);
+         add_box(start + width, -300, -64, 900, 300, 0);
+         waypoints[1].origin = Vector(300, 0, 36);
+      }
+      else
+      {
+         add_box(-700, -300, -64, start, 300, 160);
+         add_box(start + width, -300, -64, 0, 300, 160);
+         add_box(0, -300, -64, 900, 300, 0);
+         waypoints[0].origin.x = -250;
+      }
+      add_box(-2000, -2000, -1000, 4000, 2000, -900);
+      ASSERT_FALSE(has_drop());
+   }
+   PASS();
+
+   TEST("JumpFindDrop: floor under the wall is not followed for ever");
+   setup_ledge(160);
+   boxes[BOX_UPPER].maxs[0] = 900;
+   ASSERT_FALSE(has_drop());
+   PASS();
+
+   return 0;
+}
+
+static int test_drop_landing(void)
+{
+   TEST("JumpFindDrop: slow fall has to land safely too");
+   setup_ledge(160);  // hole at the wall
+   boxes[BOX_LOWER].mins[0] = 100;
+   ASSERT_FALSE(has_drop());
+   setup_ledge(160);  // shelf at the wall
+   add_box(0, -300, 0, 40, 300, 60);
+   ASSERT_FALSE(has_drop());
+   setup_ledge(160);  // table that middle speeds hit
+   add_box(80, -300, 0, 100, 300, 70);
+   ASSERT_FALSE(has_drop());
+   setup_ledge(160);  // table beside the line
+   add_box(0, 20, 0, 200, 300, 70);
+   ASSERT_FALSE(has_drop());
+   PASS();
+
+   TEST("JumpFindDrop: floor from landing place to waypoint");
+   setup_ledge(160);  // pit after landing
+   boxes[BOX_LOWER].maxs[0] = 260;
+   add_box(400, -300, -64, 900, 300, 0);
+   waypoints[1].origin.x = 500;
+   ASSERT_FALSE(has_drop());
+   setup_ledge(160);
+   waypoints[1].origin.x = 500;
+   ASSERT_TRUE(has_drop());
+   setup_ledge(160);  // waypoint on higher floor
+   add_box(300, -300, 0, 900, 300, 60);
+   waypoints[1].origin = Vector(500, 0, 96);
+   ASSERT_FALSE(has_drop());
+   setup_ledge(160);  // waypoint nearer than the slowest fall
+   waypoints[0].origin.x = -60;
+   waypoints[1].origin.x = 17;
+   ASSERT_TRUE(has_drop());
+   setup_ledge(160);  // wall right after the waypoint
+   add_box(100, -300, 0, 110, 300, 40);
+   waypoints[1].origin.x = 60;
+   ASSERT_FALSE(has_drop());
+   PASS();
+
+   TEST("JumpFindDrop: bot has to get through also beside the line");
+   setup_ledge(160);  // narrow doorway before the waypoint
+   waypoints[1].origin.x = 400;
+   add_box(300, 17, 0, 310, 300, 200);
+   add_box(300, -300, 0, 310, -17, 200);
+   ASSERT_FALSE(has_drop());
+   setup_ledge(160);
+   waypoints[1].origin.x = 400;
+   add_box(300, 40, 0, 310, 300, 200);
+   add_box(300, -300, 0, 310, -40, 200);
+   ASSERT_TRUE(has_drop());
+   PASS();
+
+   TEST("JumpFindDrop: no drop to water, trigger_hurt or lift");
+   setup_ledge(160);
+   mock_point_contents_fn = water_on_right;
+   waypoints[1].origin.x = 100;
+   ASSERT_FALSE(has_drop());
+   setup_ledge(160);
+   add_brush_entity("trigger_hurt", Vector(200, -300, 0), Vector(230, 300, 20));
+   ASSERT_FALSE(has_drop());
+   setup_ledge(160);
+   boxes[BOX_LOWER].mins[0] = 100;
+   add_brush_entity("func_plat", Vector(0, -300, -64), Vector(100, 300, 0));
+   ASSERT_FALSE(has_drop());
+   PASS();
+
+   TEST("JumpFindDrop: no drop through a ladder");
+   setup_ledge(160);
+   mock_alloc_ladder(Vector(0, -16, 0), Vector(4, 16, 160));
+   ASSERT_FALSE(has_drop());
+   setup_ledge(160);
+   mock_alloc_ladder(Vector(0, 64, 0), Vector(4, 96, 160));
+   ASSERT_TRUE(has_drop());
+   PASS();
+
+   TEST("JumpFindDrop: low ceiling over the edge");
+   setup_ledge(160);
+   add_box(-700, -300, 160 + 72 + 20, 900, 300, 300);
+   ASSERT_TRUE(has_drop());
+   PASS();
+
+   return 0;
+}
+
 static int console_lines = 0;
 static void count_console_lines(const char *) { console_lines++; }
 
@@ -1533,24 +1844,24 @@ static int test_find_landing(void)
    bot_t &bot = setup_combat(1200, 100);
    Vector v_start(0, 0, 37), v_land;
 
-   ASSERT_TRUE(JumpFindLanding(v_start, Vector(500, 0, 268), bot.pEdict, v_land));
+   ASSERT_TRUE(JumpFindLanding(v_start, Vector(500, 0, 268), dont_ignore_monsters, bot.pEdict, v_land));
    ASSERT_FLOAT_NEAR(v_land.x, 335, 5);
 
    // slides down along the wall
    add_box(200, -300, 0, 220, 300, 300);
-   ASSERT_TRUE(JumpFindLanding(v_start, Vector(500, 0, 268), bot.pEdict, v_land));
+   ASSERT_TRUE(JumpFindLanding(v_start, Vector(500, 0, 268), dont_ignore_monsters, bot.pEdict, v_land));
    ASSERT_FLOAT_NEAR(v_land.x, 184, 1);
    ASSERT_FLOAT_NEAR(v_land.z, 36, 1);
 
    // start inside a wall
-   ASSERT_FALSE(JumpFindLanding(Vector(210, 0, 37), Vector(500, 0, 268), bot.pEdict, v_land));
+   ASSERT_FALSE(JumpFindLanding(Vector(210, 0, 37), Vector(500, 0, 268), dont_ignore_monsters, bot.pEdict, v_land));
 
    // too high fall
-   ASSERT_FALSE(JumpFindLanding(v_start, Vector(0, 0, 700), bot.pEdict, v_land));
+   ASSERT_FALSE(JumpFindLanding(v_start, Vector(0, 0, 700), dont_ignore_monsters, bot.pEdict, v_land));
 
    mock_point_contents_fn = water_on_right;
    boxes[1].mins[0] = 1000;
-   ASSERT_FALSE(JumpFindLanding(v_start, Vector(500, 0, 268), bot.pEdict, v_land));
+   ASSERT_FALSE(JumpFindLanding(v_start, Vector(500, 0, 268), dont_ignore_monsters, bot.pEdict, v_land));
 
    PASS();
    return 0;
@@ -1634,7 +1945,7 @@ static int test_longjump_clear_side(void)
       ASSERT_TRUE(BotCombatJump(bot));
 
       Vector v_land;
-      ASSERT_TRUE(JumpFindLanding(bot.pEdict->v.origin + Vector(0, 0, 1), bot.v_combat_jump_dir * LONGJUMP_SPEED + Vector(0, 0, LONGJUMP_UP_SPEED), bot.pEdict, v_land));
+      ASSERT_TRUE(JumpFindLanding(bot.pEdict->v.origin + Vector(0, 0, 1), bot.v_combat_jump_dir * LONGJUMP_SPEED + Vector(0, 0, LONGJUMP_UP_SPEED), dont_ignore_monsters, bot.pEdict, v_land));
       ASSERT_FALSE(JumpIsNear(&mine->v.origin, 1, v_land, 200.0f));
    }
 
@@ -1854,6 +2165,10 @@ int main(void)
    fail |= test_links_waypoint_types();
    fail |= test_links_hazards();
    fail |= test_links_ladders();
+   fail |= test_drop_links();
+   fail |= test_drop_height();
+   fail |= test_drop_way_to_edge();
+   fail |= test_drop_landing();
    fail |= test_links_moving_floor();
    fail |= test_links_wait_for_matrix();
    fail |= test_links_slow_steps();

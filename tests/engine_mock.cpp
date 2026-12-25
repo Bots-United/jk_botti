@@ -38,6 +38,7 @@
 float mock_cvar_bm_gluon_mod_val = 0.0f;
 float mock_cvar_displaysoundlist_val = 0.0f;
 float mock_cvar_sv_gravity_val = 800.0f;
+float mock_cvar_sv_maxspeed_val = 320.0f;
 
 // ============================================================
 // Mock edict pool
@@ -442,6 +443,8 @@ static float mock_pfnCVarGetFloat(const char *szVarName)
       return mock_cvar_displaysoundlist_val;
    if (strcmp(szVarName, "sv_gravity") == 0)
       return mock_cvar_sv_gravity_val;
+   if (strcmp(szVarName, "sv_maxspeed") == 0)
+      return mock_cvar_sv_maxspeed_val;
    return 0.0f;
 }
 
@@ -651,6 +654,7 @@ void mock_reset(void)
    mock_cvar_bm_gluon_mod_val = 0.0f;
    mock_cvar_displaysoundlist_val = 0.0f;
    mock_cvar_sv_gravity_val = 800.0f;
+   mock_cvar_sv_maxspeed_val = 320.0f;
 
    // Clear extern globals
    memset(bots, 0, sizeof(bots));

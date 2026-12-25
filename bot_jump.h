@@ -26,7 +26,7 @@ void JumpLinksReset(void);
 qboolean JumpLinksThink(double end_time);
 
 float JumpFlightTime(float up_speed, float height);
-qboolean JumpFindLanding(const Vector &v_start, const Vector &v_velocity, edict_t *pSkip, Vector &v_land);
+qboolean JumpFindLanding(const Vector &v_start, const Vector &v_velocity, IGNORE_MONSTERS igmon, edict_t *pSkip, Vector &v_land, qboolean must_stay = FALSE);
 qboolean JumpFlightIsClear(const Vector &v_start, const Vector &v_velocity, float time, IGNORE_MONSTERS igmon, edict_t *pSkip);
 
 qboolean BotWantsRouteLongjump(bot_t &pBot);
