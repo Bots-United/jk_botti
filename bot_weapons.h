@@ -51,6 +51,8 @@
 #define W_IFL_AMMO_762        (1<<29)
 #define W_IFL_AMMO_SPORE      (1<<30)
 
+#define W_IFL_SATCHEL         ((int)(1u<<31))
+
 // weapon types
 #define WEAPON_FIRE         (1<<0)
 #define WEAPON_MELEE        (1<<1)

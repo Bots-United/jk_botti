@@ -239,6 +239,14 @@ static int test_GetWeaponItemFlag_GetAmmoItemFlag(void)
    ASSERT_INT(GetWeaponItemFlag("weapon_crowbar"), W_IFL_CROWBAR);
    PASS();
 
+   TEST("GetWeaponItemFlag: weapons do not share flags");
+   for (int i = 0; weapon_select[i].iId; i++)
+      for (int j = 0; j < i; j++)
+         ASSERT_INT(weapon_select[i].waypoint_flag & weapon_select[j].waypoint_flag, 0);
+   ASSERT_INT(GetWeaponItemFlag("weapon_handgrenade"), 1 << 1); // saved in waypoint files
+   ASSERT_TRUE(GetWeaponItemFlag("weapon_satchel") != 0);
+   PASS();
+
    TEST("GetWeaponItemFlag: unknown weapon -> 0");
    ASSERT_INT(GetWeaponItemFlag("weapon_bfg"), 0);
    PASS();
