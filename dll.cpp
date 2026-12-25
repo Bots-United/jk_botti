@@ -222,6 +222,7 @@ static void SpawnInitWorld(void)
    memset(players, 0, sizeof(players));
 
    // do level initialization stuff here...
+   UTIL_FreeFuncBreakables();  // ServerDeactivate is not called if loading of previous map failed
    LiftsReset();
    TeleportsReset();
    WaypointInit();
@@ -362,10 +363,8 @@ static FORCE_STACK_ALIGN void DispatchKeyValue_Post( edict_t *pentKeyvalue, KeyV
 
    if(pkvd && pkvd->szKeyName && pkvd->szValue)
    {
-      if(FIsClassname(pentKeyvalue, "func_breakable") && !(pentKeyvalue->v.spawnflags & SF_BREAK_TRIGGER_ONLY))
-          UTIL_UpdateFuncBreakable(pentKeyvalue, pkvd->szKeyName, pkvd->szValue);
-
-      else if(FIsClassname(pentKeyvalue, "func_pushable") && pentKeyvalue->v.spawnflags & SF_PUSH_BREAKABLE && !(pentKeyvalue->v.spawnflags & SF_BREAK_TRIGGER_ONLY))
+      // spawnflags may come after the other keys, they are checked when breakable is looked up
+      if(FIsClassname(pentKeyvalue, "func_breakable") || FIsClassname(pentKeyvalue, "func_pushable"))
          UTIL_UpdateFuncBreakable(pentKeyvalue, pkvd->szKeyName, pkvd->szValue);
 
       else if(FIsClassname(pentKeyvalue, "func_plat"))
@@ -487,7 +486,12 @@ static FORCE_STACK_ALIGN void ClientDisconnect( edict_t *pEntity )
       int idx = ENTINDEX(pEntity) - 1;
 
       if (idx < gpGlobals->maxClients && idx >= 0)
-         players[idx].pEdict = NULL;
+      {
+         // next player in this slot must not get data of this one
+         memset(&players[idx], 0, sizeof(players[idx]));
+         players[idx].last_waypoint = -1;
+         players[idx].f_ladder_check_time = -1.0;
+      }
 
       for (i=0; i < 32; i++)
       {

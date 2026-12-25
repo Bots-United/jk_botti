@@ -767,6 +767,28 @@ static int test_spawn_worldspawn(void)
    return 0;
 }
 
+static int test_spawn_worldspawn_frees_breakables(void)
+{
+   TEST("Spawn worldspawn: frees breakables of failed map load");
+
+   reset_test_state();
+
+   edict_t *pBreak = mock_alloc_edict();
+   mock_set_classname(pBreak, "func_breakable");
+   pBreak->v.health = 100;
+   mock_add_breakable(pBreak, 1);
+   ASSERT_PTR_NOT_NULL(UTIL_LookupBreakable(pBreak));
+
+   edict_t *pWorld = mock_alloc_edict();
+   mock_set_classname(pWorld, "worldspawn");
+   api_table.pfnSpawn(pWorld);
+
+   ASSERT_PTR_NULL(UTIL_LookupBreakable(pBreak));
+
+   PASS();
+   return 0;
+}
+
 static int test_spawn_worldspawn_precaches(void)
 {
    TEST("Spawn worldspawn: precaches sounds and models");
@@ -1203,6 +1225,52 @@ static int test_dispatch_keyvalue_func_pushable(void)
    return 0;
 }
 
+static int test_dispatch_keyvalue_breakable_key_order(void)
+{
+   TEST("DispatchKeyValue_Post: spawnflags after or before material");
+
+   static const struct { const char *classname; int spawnflags; qboolean is_breakable; } cases[] = {
+      { "func_breakable", 0, TRUE },
+      { "func_breakable", SF_BREAK_TRIGGER_ONLY, FALSE },
+      { "func_pushable", 0, FALSE },
+      { "func_pushable", SF_PUSH_BREAKABLE, TRUE },
+      { "func_pushable", SF_PUSH_BREAKABLE | SF_BREAK_TRIGGER_ONLY, FALSE },
+   };
+
+   for (unsigned int i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+   {
+      for (int flags_pos = 0; flags_pos < 2; flags_pos++)
+      {
+         reset_test_state();
+
+         edict_t *pBreak = mock_alloc_edict();
+         mock_set_classname(pBreak, cases[i].classname);
+         pBreak->v.health = 100;
+
+         for (int k = 0; k < 2; k++)
+         {
+            KeyValueData kvd;
+            kvd.szClassName = (char*)cases[i].classname;
+            kvd.szKeyName = (char*)(k == flags_pos ? "spawnflags" : "material");
+            kvd.szValue = (char*)"0";
+            kvd.fHandled = 0;
+
+            // game dll has already stored the flags in post hook
+            if (k == flags_pos)
+               pBreak->v.spawnflags = cases[i].spawnflags;
+
+            api_post_table.pfnKeyValue(pBreak, &kvd);
+         }
+
+         ASSERT_INT(UTIL_LookupBreakable(pBreak) != NULL, cases[i].is_breakable);
+         ASSERT_INT(UTIL_FindBreakable(NULL) != NULL, cases[i].is_breakable);
+      }
+   }
+
+   PASS();
+   return 0;
+}
+
 static int test_dispatch_keyvalue_func_plat_height(void)
 {
    TEST("DispatchKeyValue_Post func_plat: height key");
@@ -1576,6 +1644,50 @@ static int test_client_disconnect_removes_player(void)
 
    api_table.pfnClientDisconnect(pClient);
    ASSERT_PTR_NULL(players[2].pEdict);
+
+   PASS();
+   return 0;
+}
+
+static int test_client_disconnect_resets_player_data(void)
+{
+   TEST("ClientDisconnect: next player in slot starts clean");
+
+   reset_test_state();
+
+   edict_t *pClient = &mock_edicts[3];
+   memset(pClient, 0, sizeof(*pClient));
+   pClient->v.pContainingEntity = pClient;
+
+   player_t &player = players[2];
+   player.pEdict = pClient;
+   player.last_waypoint = 7;
+   player.was_on_ladder = TRUE;
+   player.f_ladder_check_time = gpGlobals->time;
+   player.v_ladder_check_origin = Vector(1, 2, 3);
+   player.last_time_not_facing_wall = gpGlobals->time;
+   player.last_time_dead = gpGlobals->time;
+   player.posdata_mem[0].inuse = TRUE;
+   player.position_latest = &player.posdata_mem[0];
+   player.position_oldest = &player.posdata_mem[0];
+   players[1].last_waypoint = 5;
+   players[3].last_waypoint = 6;
+
+   api_table.pfnClientDisconnect(pClient);
+
+   ASSERT_INT(player.last_waypoint, -1);
+   ASSERT_INT(player.was_on_ladder, FALSE);
+   ASSERT_FLOAT(player.f_ladder_check_time, -1.0f);
+   ASSERT_TRUE(player.v_ladder_check_origin.is_zero_vector());
+   ASSERT_FLOAT(player.last_time_not_facing_wall, 0.0f);
+   ASSERT_FLOAT(player.last_time_dead, 0.0f);
+   ASSERT_INT(player.posdata_mem[0].inuse, FALSE);
+   ASSERT_PTR_NULL(player.position_latest);
+   ASSERT_PTR_NULL(player.position_oldest);
+
+   // other slots are kept
+   ASSERT_INT(players[1].last_waypoint, 5);
+   ASSERT_INT(players[3].last_waypoint, 6);
 
    PASS();
    return 0;
@@ -3038,6 +3150,7 @@ int main(void)
 
    printf("=== Spawn tests ===\n");
    fail |= test_spawn_worldspawn();
+   fail |= test_spawn_worldspawn_frees_breakables();
    fail |= test_spawn_worldspawn_precaches();
    fail |= test_spawn_worldspawn_resets_team_data();
    fail |= test_spawn_worldspawn_sets_bot_check_time();
@@ -3061,6 +3174,7 @@ int main(void)
    fail |= test_dispatch_keyvalue_func_breakable();
    fail |= test_dispatch_keyvalue_func_breakable_trigger_only();
    fail |= test_dispatch_keyvalue_func_pushable();
+   fail |= test_dispatch_keyvalue_breakable_key_order();
    fail |= test_dispatch_keyvalue_func_plat_height();
    fail |= test_dispatch_keyvalue_func_door_lip();
    fail |= test_dispatch_keyvalue_multi_manager();
@@ -3086,6 +3200,7 @@ int main(void)
 
    printf("=== ClientDisconnect tests ===\n");
    fail |= test_client_disconnect_removes_player();
+   fail |= test_client_disconnect_resets_player_data();
    fail |= test_client_disconnect_removes_bot();
    fail |= test_client_disconnect_ignores_unused_slot();
    fail |= test_client_disconnect_no_matching_bot();

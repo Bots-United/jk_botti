@@ -415,6 +415,7 @@ C_DLLEXPORT FORCE_STACK_ALIGN int Meta_Detach(PLUG_LOADTIME now,
 {
    if (!g_init_ok)
       return 1;
+   /* Variant stays loaded: engine uses its precache name strings until map change. */
    return p_Meta_Detach(now, reason);
 }
 

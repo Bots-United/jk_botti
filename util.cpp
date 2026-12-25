@@ -658,13 +658,15 @@ static breakable_list_t * UTIL_FindBreakable_Internal(breakable_list_t * pbreaka
       return(pbreakable->next);
 }
 
-// Not unbreakable glass, not broken or deleted, and edict is not reused for something else
+// Not unbreakable by material or spawnflags, not broken or deleted, and edict is not reused for something else
 static qboolean IsIntactBreakable(const breakable_list_t *pbreakable)
 {
    return(pbreakable->material_breakable &&
           !FNullEnt(pbreakable->pEdict) && !pbreakable->pEdict->free &&
           pbreakable->pEdict->v.health > 0 &&
-          (FIsClassname(pbreakable->pEdict, "func_breakable") || FIsClassname(pbreakable->pEdict, "func_pushable")));
+          !(pbreakable->pEdict->v.spawnflags & SF_BREAK_TRIGGER_ONLY) &&
+          (FIsClassname(pbreakable->pEdict, "func_breakable") ||
+           (FIsClassname(pbreakable->pEdict, "func_pushable") && (pbreakable->pEdict->v.spawnflags & SF_PUSH_BREAKABLE))));
 }
 
 //
