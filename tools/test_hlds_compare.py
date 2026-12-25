@@ -477,6 +477,13 @@ class FastClockTests:
         self.assertLess(real_time, 5)
         self.assertFalse(os.path.exists(self.done))
 
+    def test_not_used_with_bad_limit(self):
+        for seconds in ('-1', '0', 'x', ''):
+            (clock, _, _), real_time = self.run_program(0, FAST_CLOCK_SECONDS=seconds)
+            self.assertRegex(clock, r'^\d\.\d \d\.\d 1 \d\.\d 0$')
+            self.assertGreater(real_time, 0.7)
+            self.assertFalse(os.path.exists(self.done))
+
     def test_normal_speed_after_limit(self):
         (clock, calls, worker), real_time = self.run_program(3600, FAST_CLOCK_SECONDS='3600')
         self.assertRegex(clock, r'^3600\.\d 3600\.\d 1 3600\.\d 0$')
