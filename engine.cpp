@@ -43,43 +43,71 @@ typedef struct event_info_s {
    const char * eventname;
    float volume;
    float recoil[2];
+   int sound_type;
 } event_info_t;
 
 
 event_info_t g_event_info[] = {
 //from valve
-   {-1, "events/glock1.sc",      0.96,  {-2.0, -2.0}},
-   {-1, "events/glock2.sc",      0.96,  {-2.0, -2.0}},
-   {-1, "events/shotgun1.sc",    0.975, {-5.0, -5.0}},
-   {-1, "events/shotgun2.sc",    0.99,  {-10.0, -10.0}},
-   {-1, "events/mp5.sc",      1.0,   {-2.0, 2.0}},
-   {-1, "events/mp52.sc",     1.0,   {-10.0, -10.0}},
-   {-1, "events/python.sc",      0.85,  {-10.0, -10.0}},
-   {-1, "events/gauss.sc",    1.0,   {-2.0, -2.0}},
-   {-1, "events/gaussspin.sc",      1.0,   {0, 0}},
-   {-1, "events/train.sc",    0.6,   {0, 0}},
-   {-1, "events/crowbar.sc",     1.0,   {0, 0}},
-   {-1, "events/crossbow1.sc",      1.0,   {-2.0, -2.0}},
-   {-1, "events/crossbow2.sc",      1.0,   {0, 0}},
-   {-1, "events/rpg.sc",      0.9,   {-5.0, -5.0}},
-   {-1, "events/egon_fire.sc",      0.94,  {0, 0}},
-   {-1, "events/egon_stop.sc",      0.98,  {0, 0}},
-   {-1, "events/firehornet.sc",     1.0,   {0.0, 2.0}},
-   {-1, "events/tripfire.sc",    0.0,   {0, 0}},
-   {-1, "events/snarkfire.sc",      0.0,   {0, 0}},
+   {-1, "events/glock1.sc",      0.96,  {-2.0, -2.0},   SOUND_TYPE_GUNFIRE},
+   {-1, "events/glock2.sc",      0.96,  {-2.0, -2.0},   SOUND_TYPE_GUNFIRE},
+   {-1, "events/shotgun1.sc",    0.975, {-5.0, -5.0},   SOUND_TYPE_GUNFIRE},
+   {-1, "events/shotgun2.sc",    0.99,  {-10.0, -10.0}, SOUND_TYPE_GUNFIRE},
+   {-1, "events/mp5.sc",         1.0,   {-2.0, 2.0},    SOUND_TYPE_GUNFIRE},
+   {-1, "events/mp52.sc",        1.0,   {-10.0, -10.0}, SOUND_TYPE_GUNFIRE},
+   {-1, "events/python.sc",      0.85,  {-10.0, -10.0}, SOUND_TYPE_GUNFIRE},
+   {-1, "events/gauss.sc",       1.0,   {-2.0, -2.0},   SOUND_TYPE_GUNFIRE},
+   {-1, "events/gaussspin.sc",   1.0,   {0, 0},         SOUND_TYPE_WORLD},
+   {-1, "events/train.sc",       0.6,   {0, 0},         SOUND_TYPE_WORLD},
+   {-1, "events/crowbar.sc",     1.0,   {0, 0},         SOUND_TYPE_WORLD},
+   {-1, "events/crossbow1.sc",   1.0,   {-2.0, -2.0},   SOUND_TYPE_GUNFIRE},
+   {-1, "events/crossbow2.sc",   1.0,   {0, 0},         SOUND_TYPE_GUNFIRE},
+   {-1, "events/rpg.sc",         0.9,   {-5.0, -5.0},   SOUND_TYPE_GUNFIRE},
+   {-1, "events/egon_fire.sc",   0.94,  {0, 0},         SOUND_TYPE_GUNFIRE},
+   {-1, "events/egon_stop.sc",   0.98,  {0, 0},         SOUND_TYPE_WORLD},
+   {-1, "events/firehornet.sc",  1.0,   {0.0, 2.0},     SOUND_TYPE_GUNFIRE},
+   {-1, "events/tripfire.sc",    0.0,   {0, 0},         SOUND_TYPE_WORLD},
+   {-1, "events/snarkfire.sc",   0.0,   {0, 0},         SOUND_TYPE_WORLD},
 //from gearbox
-   {-1, "events/egon_effect.sc", 0.0,   {0, 0}},
-   {-1, "events/eagle.sc",    0.90,  {-20.0, -20.0}},
-   {-1, "events/pipewrench.sc",     0.8,   {0, 0}},
-   {-1, "events/m249.sc",     0.96,  {-7.0, 7.0}},
-   {-1, "events/shock.sc",    0.96,  {0.0, 2.0}},
-   {-1, "events/sniper.sc",      1.00,  {-10.0, -10.0}},
-   {-1, "events/knife.sc",    0.6,   {0, 0}},
-   {-1, "events/penguinfire.sc", 0.85,  {0, 0}},
-   {-1, "events/spore.sc",    0.96,  {-10.0, -10.0}},
+   {-1, "events/egon_effect.sc", 0.0,   {0, 0},         SOUND_TYPE_WORLD},
+   {-1, "events/eagle.sc",       0.90,  {-20.0, -20.0}, SOUND_TYPE_GUNFIRE},
+   {-1, "events/pipewrench.sc",  0.8,   {0, 0},         SOUND_TYPE_WORLD},
+   {-1, "events/m249.sc",        0.96,  {-7.0, 7.0},    SOUND_TYPE_GUNFIRE},
+   {-1, "events/shock.sc",       0.96,  {0.0, 2.0},     SOUND_TYPE_GUNFIRE},
+   {-1, "events/sniper.sc",      1.00,  {-10.0, -10.0}, SOUND_TYPE_GUNFIRE},
+   {-1, "events/knife.sc",       0.6,   {0, 0},         SOUND_TYPE_WORLD},
+   {-1, "events/penguinfire.sc", 0.85,  {0, 0},         SOUND_TYPE_WORLD},
+   {-1, "events/spore.sc",       0.96,  {-10.0, -10.0}, SOUND_TYPE_GUNFIRE},
 
-   {-1, "", 0, {0, 0}} //NULL
+   {-1, "", 0, {0, 0}, SOUND_TYPE_WORLD} //NULL
 };
+
+static int g_te_explosion_step = -1;
+static Vector g_te_explosion_origin;
+static int g_te_explosion_scale = 0;
+static qboolean g_te_explosion_nosound = FALSE;
+
+static edict_t *FindExplosionOwner(const Vector &v_origin)
+{
+   static const char *names[] = { "grenade", "rpg_rocket", "monster_satchel", "monster_tripmine", "bolt" };
+   edict_t *pClosest = NULL;
+   float best = 1.0f;
+
+   for (unsigned int i = 0; i < ARRAYSIZE(names); i++)
+   {
+      edict_t *pent = NULL;
+      while (!FNullEnt(pent = UTIL_FindEntityByClassname(pent, names[i])))
+      {
+         float d = (pent->v.origin - v_origin).Length();
+         if (d < best)
+         {
+            best = d;
+            pClosest = pent;
+         }
+      }
+   }
+   return pClosest ? pClosest->v.owner : NULL;
+}
 
 
 //
@@ -134,7 +162,7 @@ static FORCE_STACK_ALIGN void pfnPlaybackEvent( int flags, const edict_t *pInvok
    {
       int ivolume = (int)(1000*pei->volume + 0.5f);
 
-      SaveSound((edict_t*)pInvoker, pInvoker->v.origin, ivolume, CHAN_WEAPON, 5.0f);
+      SaveSound((edict_t*)pInvoker, pInvoker->v.origin, ivolume, CHAN_WEAPON, 5.0f, pei->sound_type, ATTN_NORM);
    }
 
    // event causes client recoil?
@@ -160,22 +188,27 @@ static FORCE_STACK_ALIGN void pfnEmitSound(edict_t *entity, int channel, const c
 {
    if (gpGlobals->deathmatch && !FNullEnt(entity))
    {
+      // CGrenade::Explode() clears owner before playing debris; TE_EXPLOSION records the blast.
+      if (sample != NULL && strncmp(sample, "weapons/debris", 14) == 0)
+         RETURN_META (MRES_IGNORED);
+
       int ivolume = (int)(1000*volume + 0.5f);
       const char *classname = (const char *)STRING(entity->v.classname);
       float duration = 5.0f;
+      int sound_type = SOUND_TYPE_WORLD;
 
-      if (strncmp("item_health", classname, 11) == 0)
+      if (sample != NULL && (strstr(sample, "explode") != NULL || strstr(sample, "explosion") != NULL))
+         sound_type = SOUND_TYPE_EXPLOSION;
+      else if (strncmp("item_health", classname, 11) == 0 ||
+               strncmp("item_battery", classname, 12) == 0 ||
+               GetAmmoItemFlag(classname) != 0 ||
+               (GetWeaponItemFlag(classname) != 0 && (entity->v.owner == NULL)) ||
+               strcmp("item_longjump", classname) == 0)
+      {
          duration = 8.0f;
-      else if (strncmp("item_battery", classname, 12) == 0)
-         duration = 8.0f;
-      else if (GetAmmoItemFlag(classname) != 0)
-         duration = 8.0f;
-      else if (GetWeaponItemFlag(classname) != 0 && (entity->v.owner == NULL))
-         duration = 8.0f;
-      else if (strcmp("item_longjump", classname) == 0)
-         duration = 8.0f;
+      }
 
-      SaveSound(entity, entity->v.origin, ivolume, channel, duration);
+      SaveSound(entity, entity->v.origin, ivolume, channel, duration, sound_type, attenuation);
    }
 
    RETURN_META (MRES_IGNORED);
@@ -210,8 +243,15 @@ static int FAST_GET_USER_MSG_ID(plid_t plindex, int & value, const char * name, 
 
 static FORCE_STACK_ALIGN void pfnMessageBegin(int msg_dest, int msg_type, const float *pOrigin, edict_t *ed)
 {
+   g_te_explosion_step = -1;
+   g_te_explosion_scale = 0;
+   g_te_explosion_nosound = FALSE;
+
    if (gpGlobals->deathmatch)
    {
+      if (ed == NULL && msg_type == SVC_TEMPENTITY)
+         g_te_explosion_step = 0;
+
       int index = -1;
 
       static int WeaponList = 0;
@@ -306,6 +346,10 @@ static FORCE_STACK_ALIGN void pfnMessageEnd(void)
 {
    if (gpGlobals->deathmatch)
    {
+      // Ignore small TE_EXPLOSION blasts (scale < 20, e.g. crossbow bolt impact).
+      if (g_te_explosion_step == 8 && !g_te_explosion_nosound && g_te_explosion_scale >= 20)
+         SaveSound(NULL, g_te_explosion_origin, 1000, CHAN_AUTO, 5.0f, SOUND_TYPE_EXPLOSION, ATTN_NORM, FindExplosionOwner(g_te_explosion_origin));
+
       if (botMsgEndFunction)
          (*botMsgEndFunction)(NULL, botMsgIndex);  // NULL indicated msg end
 
@@ -313,6 +357,10 @@ static FORCE_STACK_ALIGN void pfnMessageEnd(void)
       botMsgFunction = NULL;
       botMsgEndFunction = NULL;
    }
+
+   g_te_explosion_step = -1;
+   g_te_explosion_scale = 0;
+   g_te_explosion_nosound = FALSE;
 
    RETURN_META (MRES_IGNORED);
 }
@@ -322,6 +370,23 @@ static FORCE_STACK_ALIGN void pfnWriteByte(int iValue)
 {
    if (gpGlobals->deathmatch)
    {
+      if (g_te_explosion_step == 0)
+         g_te_explosion_step = (iValue == TE_EXPLOSION) ? 1 : -1;
+      else if (g_te_explosion_step == 5)
+      {
+         g_te_explosion_scale = iValue;
+         g_te_explosion_step = 6;
+      }
+      else if (g_te_explosion_step == 6)
+         g_te_explosion_step = 7;
+      else if (g_te_explosion_step == 7)
+      {
+         g_te_explosion_nosound = (iValue & TE_EXPLFLAG_NOSOUND) != 0;
+         g_te_explosion_step = 8;
+      }
+      else if (g_te_explosion_step > 0)
+         g_te_explosion_step = -1;
+
       // if this message is for a bot, call the client message function...
       if (botMsgFunction)
          (*botMsgFunction)((void *)&iValue, botMsgIndex);
@@ -335,6 +400,8 @@ static FORCE_STACK_ALIGN void pfnWriteChar(int iValue)
 {
    if (gpGlobals->deathmatch)
    {
+      g_te_explosion_step = -1;
+
       // if this message is for a bot, call the client message function...
       if (botMsgFunction)
          (*botMsgFunction)((void *)&iValue, botMsgIndex);
@@ -348,6 +415,11 @@ static FORCE_STACK_ALIGN void pfnWriteShort(int iValue)
 {
    if (gpGlobals->deathmatch)
    {
+      if (g_te_explosion_step == 4)
+         g_te_explosion_step = 5;
+      else if (g_te_explosion_step >= 0)
+         g_te_explosion_step = -1;
+
       // if this message is for a bot, call the client message function...
       if (botMsgFunction)
          (*botMsgFunction)((void *)&iValue, botMsgIndex);
@@ -361,6 +433,8 @@ static FORCE_STACK_ALIGN void pfnWriteLong(int iValue)
 {
    if (gpGlobals->deathmatch)
    {
+      g_te_explosion_step = -1;
+
       // if this message is for a bot, call the client message function...
       if (botMsgFunction)
          (*botMsgFunction)((void *)&iValue, botMsgIndex);
@@ -374,6 +448,8 @@ static FORCE_STACK_ALIGN void pfnWriteAngle(float flValue)
 {
    if (gpGlobals->deathmatch)
    {
+      g_te_explosion_step = -1;
+
       // if this message is for a bot, call the client message function...
       if (botMsgFunction)
          (*botMsgFunction)((void *)&flValue, botMsgIndex);
@@ -387,6 +463,14 @@ static FORCE_STACK_ALIGN void pfnWriteCoord(float flValue)
 {
    if (gpGlobals->deathmatch)
    {
+      if (g_te_explosion_step >= 1 && g_te_explosion_step <= 3)
+      {
+         g_te_explosion_origin[g_te_explosion_step - 1] = flValue;
+         g_te_explosion_step++;
+      }
+      else if (g_te_explosion_step >= 0)
+         g_te_explosion_step = -1;
+
       // if this message is for a bot, call the client message function...
       if (botMsgFunction)
          (*botMsgFunction)((void *)&flValue, botMsgIndex);
@@ -400,6 +484,8 @@ static FORCE_STACK_ALIGN void pfnWriteString(const char *sz)
 {
    if (gpGlobals->deathmatch)
    {
+      g_te_explosion_step = -1;
+
       // if this message is for a bot, call the client message function...
       if (botMsgFunction)
          (*botMsgFunction)((void *)sz, botMsgIndex);
@@ -413,6 +499,8 @@ static FORCE_STACK_ALIGN void pfnWriteEntity(int iValue)
 {
    if (gpGlobals->deathmatch)
    {
+      g_te_explosion_step = -1;
+
       // if this message is for a bot, call the client message function...
       if (botMsgFunction)
          (*botMsgFunction)((void *)&iValue, botMsgIndex);

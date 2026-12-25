@@ -490,6 +490,14 @@ __attribute__((weak)) int WaypointFindPath(int &path_index, int waypoint_index)
 { (void)path_index; (void)waypoint_index; return -1; }
 
 // bot_navigate.cpp (weak: overridden by test_bot_navigate.cpp which links bot_navigate.o)
+__attribute__((weak)) void BotSetTrackSoundGoal(bot_t &pBot, int waypoint, edict_t *pTrackSoundEdict)
+{
+   float track_time = RANDOM_FLOAT2(skill_settings[pBot.bot_skill].track_sound_time_min, skill_settings[pBot.bot_skill].track_sound_time_max);
+   pBot.wpt_goal_type = WPT_GOAL_TRACK_SOUND;
+   pBot.waypoint_goal = waypoint;
+   pBot.pTrackSoundEdict = pTrackSoundEdict;
+   pBot.f_track_sound_time = gpGlobals->time + track_time;
+}
 __attribute__((weak)) qboolean BotUpdateTrackSoundGoal(bot_t &pBot) { (void)pBot; return FALSE; }
 __attribute__((weak)) float BotChangeYaw(bot_t &pBot, float speed) { (void)pBot; (void)speed; return 0; }
 __attribute__((weak)) float BotChangePitch(bot_t &pBot, float speed) { (void)pBot; (void)speed; return 0; }
@@ -525,6 +533,14 @@ __attribute__((weak)) void BotRemoveEnemy(bot_t &pBot, qboolean b_keep_tracking,
 { (void)pBot; (void)b_keep_tracking; (void)reason; }
 
 // bot_combat.cpp
+__attribute__((weak)) qboolean AreTeamMates(edict_t *pOther, edict_t *pEdict)
+{ (void)pOther; (void)pEdict; return FALSE; }
+__attribute__((weak)) float BotGetHearingSensitivity(const bot_t &pBot)
+{
+   if (pBot.f_current_hearing_sensitivity < skill_settings[pBot.bot_skill].hearing_sensitivity)
+      return skill_settings[pBot.bot_skill].hearing_sensitivity;
+   return pBot.f_current_hearing_sensitivity;
+}
 __attribute__((weak)) qboolean BotIsNearTeamTripmine(bot_t &pBot, const Vector &v_place, float margin, float min_age)
 { (void)pBot; (void)v_place; (void)margin; (void)min_age; return FALSE; }
 
@@ -575,14 +591,14 @@ __attribute__((weak)) int CSoundEnt::ActiveList(void) { return SOUNDLIST_EMPTY; 
 __attribute__((weak)) int CSoundEnt::FreeList(void) { return SOUNDLIST_EMPTY; }
 __attribute__((weak)) CSound *CSoundEnt::SoundPointerForIndex(int iIndex) { (void)iIndex; return NULL; }
 __attribute__((weak)) void CSoundEnt::InsertSound(edict_t *pEdict, int channel, const Vector &vecOrigin,
-   int iVolume, float flDuration, int iBotOwner)
-{ (void)pEdict; (void)channel; (void)vecOrigin; (void)iVolume; (void)flDuration; (void)iBotOwner; }
+   int iVolume, float flDuration, int iBotOwner, int iType, float flAttenuation, edict_t *pOwner)
+{ (void)pEdict; (void)channel; (void)vecOrigin; (void)iVolume; (void)flDuration; (void)iBotOwner; (void)iType; (void)flAttenuation; (void)pOwner; }
 __attribute__((weak)) void CSoundEnt::FreeSound(int iSound, int iPrevious) { (void)iSound; (void)iPrevious; }
 __attribute__((weak)) CSound *CSoundEnt::GetEdictChannelSound(edict_t *pEdict, int iChannel)
 { (void)pEdict; (void)iChannel; return NULL; }
 __attribute__((weak)) int CSoundEnt::ClientSoundIndex(edict_t *pClient) { (void)pClient; return -1; }
-__attribute__((weak)) void SaveSound(edict_t *pEdict, const Vector &origin, int volume, int channel, float flDuration)
-{ (void)pEdict; (void)origin; (void)volume; (void)channel; (void)flDuration; }
+__attribute__((weak)) void SaveSound(edict_t *pEdict, const Vector &origin, int volume, int channel, float flDuration, int type, float attenuation, edict_t *pOwner)
+{ (void)pEdict; (void)origin; (void)volume; (void)channel; (void)flDuration; (void)type; (void)attenuation; (void)pOwner; }
 
 // commands.cpp
 __attribute__((weak)) void FakeClientCommand(edict_t *pBot, const char *arg1, const char *arg2, const char *arg3)

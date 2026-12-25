@@ -611,6 +611,8 @@ List of available settings:
 
  - hearing_sensitivity
       How far away bot will hear. 0.0 hear nothing, 1.5 used for skill 1.
+      Actual range also depends on sound type (gunfire and explosions carry
+      farther than footsteps and world sounds) and attenuation.
       Value: 0.0-1.5
  
  - track_sound_time_min

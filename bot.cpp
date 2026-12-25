@@ -138,6 +138,9 @@ static void BotSpawnInit_TimersAndPhysics( bot_t &pBot )
 
    pBot.pTrackSoundEdict = NULL;
    pBot.f_track_sound_time = 0.0;
+   pBot.f_sound_goal_check_time = 0.0;
+   pBot.last_sound_goal_waypoint = -1;
+   pBot.f_last_sound_goal_time = 0.0;
 
    memset(pBot.exclude_points, -1, sizeof(pBot.exclude_points));
 

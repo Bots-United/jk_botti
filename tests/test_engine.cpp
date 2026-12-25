@@ -155,6 +155,16 @@ extern char g_arg1[1024];
 extern char g_arg2[1024];
 extern char g_arg3[1024];
 
+typedef struct event_info_s {
+   int eventindex;
+   const char * eventname;
+   float volume;
+   float recoil[2];
+   int sound_type;
+} event_info_t;
+
+extern event_info_t g_event_info[];
+
 // ============================================================
 // Helper functions
 // ============================================================
@@ -406,9 +416,11 @@ static int test_PlaybackEvent_volume_calls_SaveSound(void)
    ASSERT_TRUE(count_active_sounds() > 0);
    CSound *s = get_first_active_sound();
    ASSERT_PTR_NOT_NULL(s);
-   // mp5 volume=1.0 -> ivolume=1000
+   // mp5 volume=1.0 -> ivolume=1000, gunfire
    ASSERT_INT(s->m_iVolume, 1000);
    ASSERT_INT(s->m_iChannel, CHAN_WEAPON);
+   ASSERT_INT(s->m_iType, SOUND_TYPE_GUNFIRE);
+   ASSERT_FLOAT_NEAR(s->m_flAttenuation, ATTN_NORM, 0.001f);
 
    PASS();
    return 0;
@@ -710,6 +722,251 @@ static int test_EmitSound_other_entity(void)
    ASSERT_PTR_NOT_NULL(s);
    ASSERT_INT(s->m_iVolume, 700); // (int)(1000*0.7f + 0.5f)
    ASSERT_FLOAT(s->m_flExpireTime, gpGlobals->time + 5.0f);
+
+   PASS();
+   return 0;
+}
+
+static int test_EmitSound_explosion(void)
+{
+   TEST("pfnEmitSound: explosion samples, attenuation, debris/mortar/snark");
+
+   static const char *samples[] = {
+      "weapons/explode3.wav", "misc/explosion.wav"
+   };
+   for (size_t i = 0; i < sizeof(samples) / sizeof(samples[0]); i++)
+   {
+      test_reset();
+      gpGlobals->deathmatch = 1;
+
+      edict_t *ent = mock_alloc_edict();
+      mock_set_classname(ent, "grenade");
+
+      g_eng_hooks.pfnEmitSound(ent, CHAN_VOICE, samples[i], 1.0f, ATTN_IDLE, 0, 100);
+
+      ASSERT_TRUE(count_active_sounds() > 0);
+      CSound *s = get_first_active_sound();
+      ASSERT_PTR_NOT_NULL(s);
+      ASSERT_INT(s->m_iVolume, 1000);
+      ASSERT_INT(s->m_iType, SOUND_TYPE_EXPLOSION);
+      ASSERT_FLOAT_NEAR(s->m_flAttenuation, ATTN_IDLE, 0.001f);
+   }
+
+   // mortar warning and snark blast stay WORLD
+   static const char *world_samples[] = {
+      "weapons/mortar.wav", "squeek/sqk_blast1.wav"
+   };
+   for (size_t i = 0; i < sizeof(world_samples) / sizeof(world_samples[0]); i++)
+   {
+      test_reset();
+      gpGlobals->deathmatch = 1;
+      edict_t *ent = mock_alloc_edict();
+      mock_set_classname(ent, "func_mortar_field");
+      g_eng_hooks.pfnEmitSound(ent, CHAN_VOICE, world_samples[i], 1.0f, ATTN_NONE, 0, 100);
+      CSound *s = get_first_active_sound();
+      ASSERT_PTR_NOT_NULL(s);
+      ASSERT_INT(s->m_iType, SOUND_TYPE_WORLD);
+      ASSERT_FLOAT_NEAR(s->m_flAttenuation, ATTN_NONE, 0.001f);
+   }
+
+   // weapons/debris* samples are ignored
+   test_reset();
+   gpGlobals->deathmatch = 1;
+   edict_t *debris = mock_alloc_edict();
+   mock_set_classname(debris, "grenade");
+   g_eng_hooks.pfnEmitSound(debris, CHAN_VOICE, "weapons/debris1.wav", 0.55f, ATTN_NORM, 0, 100);
+   ASSERT_INT(count_active_sounds(), 0);
+
+   // Item entity keeps 8s duration with SOUND_TYPE_WORLD
+   test_reset();
+   gpGlobals->deathmatch = 1;
+   edict_t *item = mock_alloc_edict();
+   mock_set_classname(item, "item_healthkit");
+   g_eng_hooks.pfnEmitSound(item, CHAN_ITEM, "items/smallmedkit1.wav", 1.0f, ATTN_NORM, 0, 100);
+   CSound *s = get_first_active_sound();
+   ASSERT_PTR_NOT_NULL(s);
+   ASSERT_INT(s->m_iType, SOUND_TYPE_WORLD);
+   ASSERT_FLOAT(s->m_flExpireTime, gpGlobals->time + 8.0f);
+
+   PASS();
+   return 0;
+}
+
+static void send_te_explosion(int dest, edict_t *ed, int te_type, Vector org, int scale, int flags)
+{
+   g_eng_hooks.pfnMessageBegin(dest, SVC_TEMPENTITY, NULL, ed);
+   g_eng_hooks.pfnWriteByte(te_type);
+   g_eng_hooks.pfnWriteCoord(org.x);
+   g_eng_hooks.pfnWriteCoord(org.y);
+   g_eng_hooks.pfnWriteCoord(org.z);
+   g_eng_hooks.pfnWriteShort(1);
+   g_eng_hooks.pfnWriteByte(scale);
+   g_eng_hooks.pfnWriteByte(15);
+   g_eng_hooks.pfnWriteByte(flags);
+   g_eng_hooks.pfnMessageEnd();
+}
+
+static int test_TE_Explosion_saves_sound(void)
+{
+   TEST("TE_EXPLOSION: scale, NOSOUND, non-explosion TE, MSG_ONE, owner");
+
+   test_reset();
+   gpGlobals->deathmatch = 1;
+   send_te_explosion(MSG_BROADCAST, NULL, TE_EXPLOSION, Vector(100, 200, 300), 30, TE_EXPLFLAG_NONE);
+   ASSERT_INT(count_active_sounds(), 1);
+   CSound *s = get_first_active_sound();
+   ASSERT_PTR_NOT_NULL(s);
+   ASSERT_INT(s->m_iType, SOUND_TYPE_EXPLOSION);
+   ASSERT_INT(s->m_iVolume, 1000);
+   ASSERT_FLOAT_NEAR(s->m_vecOrigin.x, 100.0f, 0.01f);
+   ASSERT_FLOAT_NEAR(s->m_vecOrigin.y, 200.0f, 0.01f);
+   ASSERT_FLOAT_NEAR(s->m_vecOrigin.z, 300.0f, 0.01f);
+
+   // Small TE_EXPLOSION (e.g. crossbow bolt, scale < 20) is ignored
+   test_reset();
+   gpGlobals->deathmatch = 1;
+   send_te_explosion(MSG_BROADCAST, NULL, TE_EXPLOSION, Vector(50, 60, 70), 10, TE_EXPLFLAG_NONE);
+   ASSERT_INT(count_active_sounds(), 0);
+
+   // TE_EXPLFLAG_NOSOUND must not save a sound
+   test_reset();
+   gpGlobals->deathmatch = 1;
+   send_te_explosion(MSG_BROADCAST, NULL, TE_EXPLOSION, Vector(10, 20, 30), 30, TE_EXPLFLAG_NOSOUND);
+   ASSERT_INT(count_active_sounds(), 0);
+
+   // TE_SMOKE has the same leading fields and must not save an explosion
+   test_reset();
+   gpGlobals->deathmatch = 1;
+   send_te_explosion(MSG_BROADCAST, NULL, TE_SMOKE, Vector(10, 20, 30), 30, TE_EXPLFLAG_NONE);
+   ASSERT_INT(count_active_sounds(), 0);
+
+   // MSG_ONE to a specific client must not save an explosion
+   test_reset();
+   gpGlobals->deathmatch = 1;
+   edict_t *plr = setup_player();
+   send_te_explosion(MSG_ONE, plr, TE_EXPLOSION, Vector(10, 20, 30), 30, TE_EXPLFLAG_NONE);
+   ASSERT_INT(count_active_sounds(), 0);
+
+   // Unexpected trailing write invalidates the message
+   test_reset();
+   gpGlobals->deathmatch = 1;
+   g_eng_hooks.pfnMessageBegin(MSG_BROADCAST, SVC_TEMPENTITY, NULL, NULL);
+   g_eng_hooks.pfnWriteByte(TE_EXPLOSION);
+   g_eng_hooks.pfnWriteCoord(10.0f);
+   g_eng_hooks.pfnWriteCoord(20.0f);
+   g_eng_hooks.pfnWriteCoord(30.0f);
+   g_eng_hooks.pfnWriteShort(1);
+   g_eng_hooks.pfnWriteByte(30);
+   g_eng_hooks.pfnWriteByte(15);
+   g_eng_hooks.pfnWriteByte(TE_EXPLFLAG_NONE);
+   g_eng_hooks.pfnWriteByte(0);
+   g_eng_hooks.pfnMessageEnd();
+   ASSERT_INT(count_active_sounds(), 0);
+
+   // Projectile owner attribution across supported classnames
+   static const char *proj_names[] = { "grenade", "rpg_rocket", "monster_satchel", "monster_tripmine", "bolt" };
+   for (size_t i = 0; i < sizeof(proj_names) / sizeof(proj_names[0]); i++)
+   {
+      test_reset();
+      gpGlobals->deathmatch = 1;
+      edict_t *bot_edict = setup_bot(1);
+      edict_t *proj = mock_alloc_edict();
+      mock_set_classname(proj, proj_names[i]);
+      proj->v.origin = Vector(100, 200, 300);
+      proj->v.owner = bot_edict;
+      send_te_explosion(MSG_BROADCAST, NULL, TE_EXPLOSION, Vector(100, 200, 300), 30, TE_EXPLFLAG_NONE);
+      s = get_first_active_sound();
+      ASSERT_PTR_NOT_NULL(s);
+      ASSERT_PTR_NULL(s->m_pEdict);
+      ASSERT_PTR_EQ(s->m_pOwner, bot_edict);
+      ASSERT_INT(s->m_iBotOwner, 1);
+   }
+
+   // Entity beyond 1 u radius is not blamed
+   test_reset();
+   gpGlobals->deathmatch = 1;
+   edict_t *bot_edict = setup_bot(2);
+   edict_t *far_mine = mock_alloc_edict();
+   mock_set_classname(far_mine, "monster_tripmine");
+   far_mine->v.origin = Vector(140, 200, 300);
+   far_mine->v.owner = bot_edict;
+   send_te_explosion(MSG_BROADCAST, NULL, TE_EXPLOSION, Vector(100, 200, 300), 30, TE_EXPLFLAG_NONE);
+   s = get_first_active_sound();
+   ASSERT_PTR_NOT_NULL(s);
+   ASSERT_PTR_NULL(s->m_pOwner);
+   ASSERT_INT(s->m_iBotOwner, -1);
+
+   // Nearest entity with NULL owner stops search rather than blaming a farther one
+   test_reset();
+   gpGlobals->deathmatch = 1;
+   bot_edict = setup_bot(3);
+   edict_t *ownerless = mock_alloc_edict();
+   mock_set_classname(ownerless, "grenade");
+   ownerless->v.origin = Vector(100, 200, 300);
+   ownerless->v.owner = NULL;
+   edict_t *nearby = mock_alloc_edict();
+   mock_set_classname(nearby, "rpg_rocket");
+   nearby->v.origin = Vector(100.5f, 200, 300);
+   nearby->v.owner = bot_edict;
+   send_te_explosion(MSG_BROADCAST, NULL, TE_EXPLOSION, Vector(100, 200, 300), 30, TE_EXPLFLAG_NONE);
+   s = get_first_active_sound();
+   ASSERT_PTR_NOT_NULL(s);
+   ASSERT_PTR_NULL(s->m_pOwner);
+   ASSERT_INT(s->m_iBotOwner, -1);
+
+   PASS();
+   return 0;
+}
+
+static int test_event_sound_types(void)
+{
+   TEST("g_event_info: all event sound types classified");
+
+   static const struct { const char *name; int type; } expected[] = {
+      { "events/glock1.sc", SOUND_TYPE_GUNFIRE },
+      { "events/glock2.sc", SOUND_TYPE_GUNFIRE },
+      { "events/shotgun1.sc", SOUND_TYPE_GUNFIRE },
+      { "events/shotgun2.sc", SOUND_TYPE_GUNFIRE },
+      { "events/mp5.sc", SOUND_TYPE_GUNFIRE },
+      { "events/mp52.sc", SOUND_TYPE_GUNFIRE },
+      { "events/python.sc", SOUND_TYPE_GUNFIRE },
+      { "events/gauss.sc", SOUND_TYPE_GUNFIRE },
+      { "events/gaussspin.sc", SOUND_TYPE_WORLD },
+      { "events/train.sc", SOUND_TYPE_WORLD },
+      { "events/crowbar.sc", SOUND_TYPE_WORLD },
+      { "events/crossbow1.sc", SOUND_TYPE_GUNFIRE },
+      { "events/crossbow2.sc", SOUND_TYPE_GUNFIRE },
+      { "events/rpg.sc", SOUND_TYPE_GUNFIRE },
+      { "events/egon_fire.sc", SOUND_TYPE_GUNFIRE },
+      { "events/egon_stop.sc", SOUND_TYPE_WORLD },
+      { "events/firehornet.sc", SOUND_TYPE_GUNFIRE },
+      { "events/tripfire.sc", SOUND_TYPE_WORLD },
+      { "events/snarkfire.sc", SOUND_TYPE_WORLD },
+      { "events/egon_effect.sc", SOUND_TYPE_WORLD },
+      { "events/eagle.sc", SOUND_TYPE_GUNFIRE },
+      { "events/pipewrench.sc", SOUND_TYPE_WORLD },
+      { "events/m249.sc", SOUND_TYPE_GUNFIRE },
+      { "events/shock.sc", SOUND_TYPE_GUNFIRE },
+      { "events/sniper.sc", SOUND_TYPE_GUNFIRE },
+      { "events/knife.sc", SOUND_TYPE_WORLD },
+      { "events/penguinfire.sc", SOUND_TYPE_WORLD },
+      { "events/spore.sc", SOUND_TYPE_GUNFIRE },
+   };
+
+   for (size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); i++)
+   {
+      int found = 0;
+      for (event_info_t *pei = g_event_info; pei->eventname && pei->eventname[0]; pei++)
+      {
+         if (strcmp(pei->eventname, expected[i].name) == 0)
+         {
+            ASSERT_INT(pei->sound_type, expected[i].type);
+            found = 1;
+            break;
+         }
+      }
+      ASSERT_TRUE(found);
+   }
 
    PASS();
    return 0;
@@ -1684,6 +1941,9 @@ int main(void)
    fail |= test_EmitSound_item_longjump();
    fail |= test_EmitSound_weapon_item();
    fail |= test_EmitSound_other_entity();
+   fail |= test_EmitSound_explosion();
+   fail |= test_TE_Explosion_saves_sound();
+   fail |= test_event_sound_types();
    fail |= test_EmitSound_deathmatch_0();
    fail |= test_EmitSound_null_entity();
 

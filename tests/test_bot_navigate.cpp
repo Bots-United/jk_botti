@@ -52,6 +52,7 @@ float mock_RANDOM_FLOAT2(float low, float high)
 
 // Controllable return values for waypoint functions
 static int mock_WaypointFindNearest_result = -1;
+static int (*mock_WaypointFindNearest_fn)(const Vector &v_origin) = NULL;
 static int mock_WaypointFindReachable_result = -1;
 static int mock_WaypointRouteFromTo_result = WAYPOINT_UNREACHABLE;
 static const int *mock_WaypointRouteFromTo_next = NULL;  // next waypoint from each waypoint
@@ -68,6 +69,8 @@ static edict_t *mock_breakable = NULL;
 qboolean BotCanShootBreakable(edict_t *pEntity) { return pEntity != NULL && pEntity == mock_breakable; }
 qboolean BotShootsBreakable(bot_t &, edict_t *pEntity) { return pEntity != NULL && pEntity == mock_breakable; }
 qboolean BotIsIgnoringItem(const bot_t &pBot, const edict_t *pItem) { (void)pBot; (void)pItem; return mock_BotIsIgnoringItem_result; }
+static qboolean mock_are_teammates = FALSE;
+qboolean AreTeamMates(edict_t *pOther, edict_t *pEdict) { (void)pOther; (void)pEdict; return is_team_play && mock_are_teammates; }
 static int mock_WaypointFindNearestGoal_result = -1;
 static int mock_WaypointFindRandomGoal_result = -1;
 static int mock_WaypointFindNearestLand_result = -1;
@@ -76,7 +79,9 @@ static int mock_WaypointFindNearestLand_result = -1;
 int WaypointFindNearest(const Vector &v_origin, const Vector &v_offset,
                         edict_t *pEntity, float range, qboolean b_traceline)
 {
-   (void)v_origin; (void)v_offset; (void)pEntity; (void)range; (void)b_traceline;
+   (void)v_offset; (void)pEntity; (void)range; (void)b_traceline;
+   if (mock_WaypointFindNearest_fn != NULL)
+      return mock_WaypointFindNearest_fn(v_origin);
    return mock_WaypointFindNearest_result;
 }
 
@@ -139,6 +144,8 @@ void BotRemoveEnemy(bot_t &pBot, qboolean b_keep_tracking, const char *reason)
       pBot.curr_waypoint_index = mock_waypoint_after_fight;
 }
 
+static qboolean mock_using_lift = FALSE;
+qboolean BotIsUsingLift(const bot_t &) { return mock_using_lift; }
 static qboolean mock_on_lift_at_waypoint = FALSE;
 qboolean BotIsOnLiftAtWaypoint(const bot_t &) { return mock_on_lift_at_waypoint; }
 static int mock_avoided_teleport = -1;
@@ -207,14 +214,14 @@ CSound *CSoundEnt::SoundPointerForIndex(int iIndex)
 }
 
 void CSoundEnt::InsertSound(edict_t *pEdict, int channel, const Vector &vecOrigin,
-   int iVolume, float flDuration, int iBotOwner)
-{ (void)pEdict; (void)channel; (void)vecOrigin; (void)iVolume; (void)flDuration; (void)iBotOwner; }
+   int iVolume, float flDuration, int iBotOwner, int iType, float flAttenuation, edict_t *pOwner)
+{ (void)pEdict; (void)channel; (void)vecOrigin; (void)iVolume; (void)flDuration; (void)iBotOwner; (void)iType; (void)flAttenuation; (void)pOwner; }
 void CSoundEnt::FreeSound(int iSound, int iPrevious) { (void)iSound; (void)iPrevious; }
 CSound *CSoundEnt::GetEdictChannelSound(edict_t *pEdict, int iChannel)
 { (void)pEdict; (void)iChannel; return NULL; }
 int CSoundEnt::ClientSoundIndex(edict_t *pClient) { (void)pClient; return -1; }
-void SaveSound(edict_t *pEdict, const Vector &origin, int volume, int channel, float flDuration)
-{ (void)pEdict; (void)origin; (void)volume; (void)channel; (void)flDuration; }
+void SaveSound(edict_t *pEdict, const Vector &origin, int volume, int channel, float flDuration, int type, float attenuation, edict_t *pOwner)
+{ (void)pEdict; (void)origin; (void)volume; (void)channel; (void)flDuration; (void)type; (void)attenuation; (void)pOwner; }
 
 // ============================================================
 // Test helpers
@@ -266,6 +273,7 @@ static void reset_navigate_mocks(void)
 {
    memset(weapon_defs, 0, sizeof(weapon_defs));
    mock_WaypointFindNearest_result = -1;
+   mock_WaypointFindNearest_fn = NULL;
    mock_WaypointFindReachable_result = -1;
    mock_WaypointRouteFromTo_result = WAYPOINT_UNREACHABLE;
    mock_WaypointRouteFromTo_next = NULL;
@@ -1851,7 +1859,7 @@ static int test_get_sound_waypoint_no_sounds(void)
    mock_active_sound_list = SOUNDLIST_EMPTY;
 
    edict_t *pNew = NULL;
-   int result = BotGetSoundWaypoint(bot, NULL, &pNew);
+   int result = BotFindBestSoundWaypoint(bot, &pNew, FALSE);
    ASSERT_INT(result, -1);
    ASSERT_PTR_NULL(pNew);
    PASS();
@@ -1860,7 +1868,7 @@ static int test_get_sound_waypoint_no_sounds(void)
 
 static int test_get_sound_waypoint_own_sound_skipped(void)
 {
-   TEST("BotGetSoundWaypoint: own sound skipped -> -1");
+   TEST("BotFindBestSoundWaypoint: own sound skipped -> -1");
    mock_reset();
    reset_navigate_mocks();
 
@@ -1883,7 +1891,7 @@ static int test_get_sound_waypoint_own_sound_skipped(void)
    skill_settings[bot.bot_skill].hearing_sensitivity = 1.0f;
 
    edict_t *pNew = NULL;
-   int result = BotGetSoundWaypoint(bot, NULL, &pNew);
+   int result = BotFindBestSoundWaypoint(bot, &pNew, FALSE);
    ASSERT_INT(result, -1); // skipped own sound
    PASS();
    return 0;
@@ -1891,7 +1899,7 @@ static int test_get_sound_waypoint_own_sound_skipped(void)
 
 static int test_get_sound_waypoint_out_of_range(void)
 {
-   TEST("BotGetSoundWaypoint: out of range -> -1");
+   TEST("BotFindBestSoundWaypoint: out of range -> -1");
    mock_reset();
    reset_navigate_mocks();
 
@@ -1911,7 +1919,7 @@ static int test_get_sound_waypoint_out_of_range(void)
    skill_settings[bot.bot_skill].hearing_sensitivity = 1.0f;
 
    edict_t *pNew = NULL;
-   int result = BotGetSoundWaypoint(bot, NULL, &pNew);
+   int result = BotFindBestSoundWaypoint(bot, &pNew, FALSE);
    ASSERT_INT(result, -1);
    PASS();
    return 0;
@@ -1919,7 +1927,7 @@ static int test_get_sound_waypoint_out_of_range(void)
 
 static int test_get_sound_waypoint_valid(void)
 {
-   TEST("BotGetSoundWaypoint: valid sound -> waypoint index");
+   TEST("BotFindBestSoundWaypoint: valid sound -> waypoint index");
    mock_reset();
    reset_navigate_mocks();
 
@@ -1945,7 +1953,7 @@ static int test_get_sound_waypoint_valid(void)
    mock_WaypointFindNearest_result = 5;
 
    edict_t *pNew = NULL;
-   int result = BotGetSoundWaypoint(bot, NULL, &pNew);
+   int result = BotFindBestSoundWaypoint(bot, &pNew, FALSE);
    ASSERT_INT(result, 5);
    ASSERT_PTR_EQ(pNew, pSoundSource);
    PASS();
@@ -3397,7 +3405,7 @@ static int test_get_sound_waypoint_own_sound_fixed(void)
    skill_settings[bots[0].bot_skill].hearing_sensitivity = 1.0f;
 
    edict_t *pNew = NULL;
-   int result = BotGetSoundWaypoint(bots[0], NULL, &pNew);
+   int result = BotFindBestSoundWaypoint(bots[0], &pNew, FALSE);
    ASSERT_INT(result, -1);
    PASS();
    return 0;
@@ -3405,7 +3413,7 @@ static int test_get_sound_waypoint_own_sound_fixed(void)
 
 static int test_get_sound_waypoint_track_specific_edict(void)
 {
-   TEST("BotGetSoundWaypoint: track edict mismatch -> skip");
+   TEST("BotGetTrackedSoundWaypoint: track edict mismatch -> skip");
    mock_reset();
    reset_navigate_mocks();
 
@@ -3426,8 +3434,7 @@ static int test_get_sound_waypoint_track_specific_edict(void)
 
    skill_settings[bot.bot_skill].hearing_sensitivity = 1.0f;
 
-   edict_t *pNew = NULL;
-   int result = BotGetSoundWaypoint(bot, pTrackTarget, &pNew);
+   int result = BotGetTrackedSoundWaypoint(bot, pTrackTarget);
    ASSERT_INT(result, -1); // skipped because m_pEdict != pTrackTarget
    PASS();
    return 0;
@@ -3435,7 +3442,7 @@ static int test_get_sound_waypoint_track_specific_edict(void)
 
 static int test_get_sound_waypoint_distance_with_curr_wp(void)
 {
-   TEST("BotGetSoundWaypoint: uses WaypointDistanceFromTo");
+   TEST("BotFindBestSoundWaypoint: uses WaypointDistanceFromTo");
    mock_reset();
    reset_navigate_mocks();
 
@@ -3461,7 +3468,7 @@ static int test_get_sound_waypoint_distance_with_curr_wp(void)
    mock_WaypointDistanceFromTo_result = 50.0f; // short distance via routing
 
    edict_t *pNew = NULL;
-   int result = BotGetSoundWaypoint(bot, NULL, &pNew);
+   int result = BotFindBestSoundWaypoint(bot, &pNew, FALSE);
    ASSERT_INT(result, 5);
    ASSERT_PTR_EQ(pNew, pSoundSource);
    PASS();
@@ -3950,6 +3957,7 @@ static int test_head_toward_track_sound_update(void)
    bot.f_track_sound_time = gpGlobals->time + 10.0f;
    bot.b_has_enough_ammo_for_good_weapon = TRUE;
    bot.b_low_health = FALSE;
+   mock_WaypointRouteFromTo_result = 5;
 
    mock_trace_hull_fn = trace_all_clear;
 
@@ -4587,17 +4595,17 @@ static int test_get_sound_waypoint_null_sound_ptr(void)
    mock_active_sound_list = 4;
 
    edict_t *pNew = NULL;
-   int result = BotGetSoundWaypoint(bots[0], NULL, &pNew);
+   int result = BotFindBestSoundWaypoint(bots[0], &pNew, FALSE);
 
    ASSERT_INT(result, -1);
    PASS();
    return 0;
 }
 
-// BotUpdateTrackSoundGoal: pTrackSoundEdict replaced by pNew (line 400)
-static int test_update_track_sound_goal_replace_edict(void)
+// BotUpdateTrackSoundGoal: unowned sound keeps last waypoint without retargeting
+static int test_update_track_sound_goal_unowned_no_retarget(void)
 {
-   TEST("BotUpdateTrackSoundGoal: null edict replaced by pNew");
+   TEST("BotUpdateTrackSoundGoal: unowned sound does not retarget");
    mock_reset();
    reset_navigate_mocks();
 
@@ -4609,32 +4617,34 @@ static int test_update_track_sound_goal_replace_edict(void)
    bots[0].pEdict = pEdict;
 
    bots[0].wpt_goal_type = WPT_GOAL_TRACK_SOUND;
-   bots[0].pTrackSoundEdict = NULL; // null - will be replaced
+   bots[0].pTrackSoundEdict = NULL;
+   bots[0].waypoint_goal = 5;
    bots[0].f_track_sound_time = gpGlobals->time + 10.0f;
    bots[0].b_has_enough_ammo_for_good_weapon = TRUE;
    bots[0].b_low_health = FALSE;
    skill_settings[bots[0].bot_skill].hearing_sensitivity = 1.0f;
 
-   // Set up a sound from pSoundSource
    pEdict->v.origin = Vector(0, 0, 0);
    mock_sounds[0].m_vecOrigin = Vector(100, 0, 0);
    mock_sounds[0].m_iVolume = 1000;
-   mock_sounds[0].m_iBotOwner = 99; // not this bot
+   mock_sounds[0].m_iType = SOUND_TYPE_WORLD;
+   mock_sounds[0].m_flAttenuation = ATTN_NORM;
+   mock_sounds[0].m_iBotOwner = 99;
    mock_sounds[0].m_pEdict = pSoundSource;
    mock_sounds[0].m_iNext = SOUNDLIST_EMPTY;
    mock_active_sound_list = 0;
 
-   // BotGetSoundWaypoint needs to find a nearby waypoint for the sound
    setup_waypoint(0, Vector(100, 0, 0));
    mock_WaypointFindNearest_result = 0;
    mock_WaypointDistanceFromTo_result = 100.0f;
+   mock_WaypointRouteFromTo_result = 5;
    bots[0].curr_waypoint_index = 1;
 
    qboolean result = BotUpdateTrackSoundGoal(bots[0]);
 
-   // Should have replaced pTrackSoundEdict with pSoundSource
    ASSERT_INT(result, TRUE);
-   ASSERT_TRUE(bots[0].pTrackSoundEdict == pSoundSource);
+   ASSERT_PTR_NULL(bots[0].pTrackSoundEdict);
+   ASSERT_INT(bots[0].waypoint_goal, 5);
    PASS();
    return 0;
 }
@@ -5143,7 +5153,8 @@ static int test_head_toward_lift_run_past(void)
 
       mock_on_lift_at_waypoint = on_lift;
       BotHeadTowardWaypoint(bot);
-      mock_on_lift_at_waypoint = FALSE;
+      mock_using_lift = FALSE;
+   mock_on_lift_at_waypoint = FALSE;
 
       ASSERT_FLOAT_NEAR(bot.prev_waypoint_distance, on_lift ? 0.0f : 60.0f, 0.01f);
    }
@@ -5820,6 +5831,317 @@ static int test_narrow_path_steering_no_prev(void)
 // ============================================================
 // BotFindWaypoint_UpdateBotState prev origin tracking
 // ============================================================
+
+static int sound_test_find_nearest(const Vector &v_origin)
+{
+   return (v_origin.x < 400.0f) ? 2 : 5;
+}
+
+static int test_find_best_sound_distance_weighted(void)
+{
+   TEST("BotFindBestSoundWaypoint: distance weighted by sound type");
+   mock_reset();
+   reset_navigate_mocks();
+
+   edict_t *pEdict = mock_alloc_edict();
+   edict_t *pDoor = mock_alloc_edict();
+   edict_t *pShooter = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, pEdict);
+   pEdict->v.origin = Vector(0, 0, 0);
+   skill_settings[bot.bot_skill].hearing_sensitivity = 1.0f;
+   setup_waypoint(2, Vector(300, 0, 0));
+   setup_waypoint(5, Vector(500, 0, 0));
+   mock_WaypointFindNearest_fn = sound_test_find_nearest;
+
+   // Door at 300 (score 300) vs gunfire at 500 (score 250) -> gunfire wins
+   memset(mock_sounds, 0, sizeof(mock_sounds));
+   mock_sounds[0].m_vecOrigin = Vector(300, 0, 0);
+   mock_sounds[0].m_iVolume = 1000;
+   mock_sounds[0].m_iType = SOUND_TYPE_WORLD;
+   mock_sounds[0].m_flAttenuation = ATTN_NORM;
+   mock_sounds[0].m_iBotOwner = -1;
+   mock_sounds[0].m_pEdict = pDoor;
+   mock_sounds[0].m_iNext = 1;
+
+   mock_sounds[1].m_vecOrigin = Vector(500, 0, 0);
+   mock_sounds[1].m_iVolume = 1000;
+   mock_sounds[1].m_iType = SOUND_TYPE_GUNFIRE;
+   mock_sounds[1].m_flAttenuation = ATTN_NORM;
+   mock_sounds[1].m_iBotOwner = -1;
+   mock_sounds[1].m_pEdict = pShooter;
+   mock_sounds[1].m_iNext = SOUNDLIST_EMPTY;
+
+   mock_active_sound_list = 0;
+   edict_t *pNew = NULL;
+   int wpt = BotFindBestSoundWaypoint(bot, &pNew, FALSE);
+   ASSERT_INT(wpt, 5);
+   ASSERT_PTR_EQ(pNew, pShooter);
+
+   // Verify unreachable sound is rejected when curr_waypoint_index != -1.
+   bot.curr_waypoint_index = 1;
+   mock_WaypointDistanceFromTo_result = (float)WAYPOINT_UNREACHABLE;
+   ASSERT_INT(BotFindBestSoundWaypoint(bot, &pNew, FALSE), -1);
+   ASSERT_PTR_NULL(pNew);
+
+   // Reachable sound accepted even with combat priority check
+   mock_WaypointDistanceFromTo_result = 200.0f;
+   ASSERT_INT(BotFindBestSoundWaypoint(bot, &pNew, FALSE), 5);
+   PASS();
+   return 0;
+}
+
+static int test_find_best_sound_boosted_sensitivity(void)
+{
+   TEST("BotFindBestSoundWaypoint: uses boosted f_current_hearing_sensitivity");
+   mock_reset();
+   reset_navigate_mocks();
+
+   edict_t *pEdict = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, pEdict);
+   pEdict->v.origin = Vector(0, 0, 0);
+   skill_settings[bot.bot_skill].hearing_sensitivity = 0.5f;
+   bot.f_current_hearing_sensitivity = 1.5f;
+
+   memset(mock_sounds, 0, sizeof(mock_sounds));
+   mock_sounds[0].m_vecOrigin = Vector(1000, 0, 0);
+   mock_sounds[0].m_iVolume = 1000;
+   mock_sounds[0].m_iType = SOUND_TYPE_WORLD;
+   mock_sounds[0].m_flAttenuation = ATTN_NORM;
+   mock_sounds[0].m_iBotOwner = -1;
+   mock_sounds[0].m_iNext = SOUNDLIST_EMPTY;
+   mock_active_sound_list = 0;
+   setup_waypoint(4, Vector(1000, 0, 0));
+   mock_WaypointFindNearest_result = 4;
+
+   ASSERT_INT(BotFindBestSoundWaypoint(bot, NULL, FALSE), 4);
+   PASS();
+   return 0;
+}
+
+static int test_find_best_sound_owner_and_recent_wpt(void)
+{
+   TEST("BotFindBestSoundWaypoint: ignores own/teammate m_pOwner and older recent wpt");
+   mock_reset();
+   reset_navigate_mocks();
+
+   is_team_play = TRUE;
+   mock_are_teammates = TRUE;
+   edict_t *pBot = mock_alloc_edict();
+   edict_t *pMate = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, pBot);
+   pBot->v.origin = Vector(0, 0, 0);
+   skill_settings[bot.bot_skill].hearing_sensitivity = 1.0f;
+
+   memset(mock_sounds, 0, sizeof(mock_sounds));
+   mock_sounds[0].m_vecOrigin = Vector(100, 0, 0);
+   mock_sounds[0].m_iVolume = 1000;
+   mock_sounds[0].m_iType = SOUND_TYPE_EXPLOSION;
+   mock_sounds[0].m_flAttenuation = ATTN_NORM;
+   mock_sounds[0].m_flStartTime = gpGlobals->time - 3.0f;
+   mock_sounds[0].m_iBotOwner = -1;
+   mock_sounds[0].m_pEdict = NULL;
+   mock_sounds[0].m_pOwner = pMate;
+   mock_sounds[0].m_iNext = SOUNDLIST_EMPTY;
+   mock_active_sound_list = 0;
+   setup_waypoint(3, Vector(100, 0, 0));
+   mock_WaypointFindNearest_result = 3;
+
+   ASSERT_INT(BotFindBestSoundWaypoint(bot, NULL, FALSE), -1);
+   mock_are_teammates = FALSE;
+   ASSERT_INT(BotFindBestSoundWaypoint(bot, NULL, FALSE), 3);
+   is_team_play = FALSE;
+
+   // Own explosion via m_pOwner skipped even with m_iBotOwner == -1
+   mock_sounds[0].m_pOwner = pBot;
+   ASSERT_INT(BotFindBestSoundWaypoint(bot, NULL, FALSE), -1);
+
+   // Sound started before arriving at recently reached waypoint is skipped for 6 s
+   mock_sounds[0].m_pOwner = pMate;
+   bot.last_sound_goal_waypoint = 3;
+   bot.f_last_sound_goal_time = gpGlobals->time - 2.0f;
+   ASSERT_INT(BotFindBestSoundWaypoint(bot, NULL, FALSE), -1);
+
+   // New sound starting after arrival is NOT hidden
+   mock_sounds[0].m_flStartTime = bot.f_last_sound_goal_time + 0.5f;
+   ASSERT_INT(BotFindBestSoundWaypoint(bot, NULL, FALSE), 3);
+
+   // After 6 s, even an older sound is eligible again
+   mock_sounds[0].m_flStartTime = gpGlobals->time - 8.0f;
+   bot.f_last_sound_goal_time = gpGlobals->time - 7.0f;
+   ASSERT_INT(BotFindBestSoundWaypoint(bot, NULL, FALSE), 3);
+   PASS();
+   return 0;
+}
+
+static int test_update_track_sound_keeps_last_wpt_and_drops_unreachable(void)
+{
+   TEST("BotUpdateTrackSoundGoal: keeps last wpt on expiry, drops unreachable");
+   mock_reset();
+   reset_navigate_mocks();
+
+   edict_t *pEdict = mock_alloc_edict();
+   edict_t *pShooter = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, pEdict);
+   bot.curr_waypoint_index = 1;
+   bot.wpt_goal_type = WPT_GOAL_TRACK_SOUND;
+   bot.pTrackSoundEdict = pShooter;
+   bot.f_track_sound_time = gpGlobals->time + 10.0f;
+   bot.b_low_health = FALSE;
+   bot.b_has_enough_ammo_for_good_weapon = TRUE;
+   bot.b_only_has_weak_weapons = FALSE;
+   bot.waypoint_goal = 7;
+   mock_active_sound_list = SOUNDLIST_EMPTY;
+   mock_WaypointRouteFromTo_result = 7;
+
+   // Non-NULL pTrackSoundEdict whose sound expired still keeps waypoint_goal = 7
+   ASSERT_TRUE(BotUpdateTrackSoundGoal(bot));
+   ASSERT_INT(bot.waypoint_goal, 7);
+
+   // Unreachable kept goal is dropped when curr_waypoint_index != -1
+   mock_WaypointRouteFromTo_result = WAYPOINT_UNREACHABLE;
+   ASSERT_FALSE(BotUpdateTrackSoundGoal(bot));
+   ASSERT_INT(bot.waypoint_goal, -1);
+   ASSERT_INT(bot.wpt_goal_type, WPT_GOAL_NONE);
+   PASS();
+   return 0;
+}
+
+static int test_check_interrupt_goal_for_sound_guards_and_priority(void)
+{
+   TEST("BotCheckInterruptGoalForSound: guards, combat_only, current-wpt blast");
+   mock_reset();
+   reset_navigate_mocks();
+
+   edict_t *pEdict = mock_alloc_edict();
+   edict_t *pShooter = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, pEdict);
+   pEdict->v.origin = Vector(0, 0, 0);
+   bot.curr_waypoint_index = 1;
+   bot.wpt_goal_type = WPT_GOAL_LOCATION;
+   bot.waypoint_goal = 2;
+   bot.b_low_health = FALSE;
+   bot.b_has_enough_ammo_for_good_weapon = TRUE;
+   bot.b_only_has_weak_weapons = FALSE;
+   skill_settings[bot.bot_skill].hearing_sensitivity = 1.0f;
+   skill_settings[bot.bot_skill].track_sound_time_min = 5.0f;
+   skill_settings[bot.bot_skill].track_sound_time_max = 10.0f;
+   mock_WaypointDistanceFromTo_result = 500.0f;
+
+   // Footstep at 800 u is within 1000 u range, so only combat_only rejects it
+   memset(mock_sounds, 0, sizeof(mock_sounds));
+   mock_sounds[0].m_vecOrigin = Vector(800, 0, 0);
+   mock_sounds[0].m_iVolume = 1000;
+   mock_sounds[0].m_iType = SOUND_TYPE_FOOTSTEP;
+   mock_sounds[0].m_flAttenuation = ATTN_NORM;
+   mock_sounds[0].m_iBotOwner = -1;
+   mock_sounds[0].m_pEdict = pShooter;
+   mock_sounds[0].m_iNext = SOUNDLIST_EMPTY;
+   mock_active_sound_list = 0;
+   setup_waypoint(9, Vector(800, 0, 0));
+   mock_WaypointFindNearest_result = 9;
+
+   BotCheckInterruptGoalForSound(bot);
+   ASSERT_INT(bot.wpt_goal_type, WPT_GOAL_LOCATION);
+
+   // Throttle blocks immediate re-check
+   mock_sounds[0].m_iType = SOUND_TYPE_GUNFIRE;
+   BotCheckInterruptGoalForSound(bot);
+   ASSERT_INT(bot.wpt_goal_type, WPT_GOAL_LOCATION);
+
+   // Guards block interruption (including lift, teleport, and waypoint_goal == -1)
+   for (int g = 0; g < 14; g++)
+   {
+      bot_t b = bot;
+      b.f_sound_goal_check_time = 0.0f;
+      switch (g)
+      {
+         case 0: b.pBotEnemy = pShooter; break;
+         case 1: b.wpt_goal_type = WPT_GOAL_HEALTH; break;
+         case 2: b.b_low_health = TRUE; break;
+         case 3: b.b_has_enough_ammo_for_good_weapon = FALSE; break;
+         case 4: b.b_only_has_weak_weapons = TRUE; break;
+         case 5: b.b_in_water = TRUE; break;
+         case 6: b.b_on_ladder = TRUE; break;
+         case 7: b.jump_state = JUMP_RUN_UP; break;
+         case 8: b.jump_goal = b.waypoint_goal; b.jump_launch_waypoint = b.curr_waypoint_index; break;
+         case 9: b.curr_waypoint_index = -1; break;
+         case 10: b.curr_waypoint_index = 9; break;
+         case 11: b.waypoint_goal = -1; break;
+         case 12:
+            mock_using_lift = TRUE;
+            break;
+         case 13:
+            mock_using_lift = FALSE;
+            setup_waypoint(1, Vector(0, 0, 0));
+            waypoints[1].flags = W_FL_TELEPORT;
+            break;
+      }
+      BotCheckInterruptGoalForSound(b);
+      ASSERT_TRUE(b.wpt_goal_type != WPT_GOAL_TRACK_SOUND);
+      mock_using_lift = FALSE;
+      waypoints[1].flags = 0;
+   }
+
+   // Blast at curr_waypoint_index must not hide gunfire farther away
+   setup_waypoint(1, Vector(0, 0, 0));
+   setup_waypoint(9, Vector(1500, 0, 0));
+   mock_WaypointFindNearest_fn = [](const Vector &v) -> int { return (v.x < 100.0f) ? 1 : 9; };
+   mock_sounds[0].m_vecOrigin = Vector(0, 0, 0);
+   mock_sounds[0].m_iType = SOUND_TYPE_EXPLOSION;
+   mock_sounds[0].m_pEdict = NULL;
+   mock_sounds[0].m_iNext = 1;
+   mock_sounds[1].m_vecOrigin = Vector(1500, 0, 0);
+   mock_sounds[1].m_iVolume = 1000;
+   mock_sounds[1].m_iType = SOUND_TYPE_GUNFIRE;
+   mock_sounds[1].m_flAttenuation = ATTN_NORM;
+   mock_sounds[1].m_iBotOwner = -1;
+   mock_sounds[1].m_pEdict = pShooter;
+   mock_sounds[1].m_iNext = SOUNDLIST_EMPTY;
+
+   bot.f_sound_goal_check_time = 0.0f;
+   BotCheckInterruptGoalForSound(bot);
+   ASSERT_INT(bot.wpt_goal_type, WPT_GOAL_TRACK_SOUND);
+   ASSERT_INT(bot.waypoint_goal, 9);
+   ASSERT_PTR_EQ(bot.pTrackSoundEdict, pShooter);
+   ASSERT_TRUE(bot.f_track_sound_time > gpGlobals->time);
+   PASS();
+   return 0;
+}
+
+static int test_head_toward_records_last_sound_goal(void)
+{
+   TEST("BotHeadTowardWaypoint: records last_sound_goal_waypoint on arrival");
+   mock_reset();
+   reset_navigate_mocks();
+
+   edict_t *pEdict = mock_alloc_edict();
+   bot_t bot;
+   setup_bot_for_test(bot, pEdict);
+   setup_waypoint(5, Vector(0, 0, 0));
+   pEdict->v.origin = Vector(0, 0, 0);
+   bot.curr_waypoint_index = 5;
+   bot.waypoint_goal = 5;
+   bot.wpt_goal_type = WPT_GOAL_TRACK_SOUND;
+   bot.f_track_sound_time = gpGlobals->time + 10.0f;
+   bot.f_waypoint_time = gpGlobals->time;
+   bot.last_sound_goal_waypoint = -1;
+   bot.f_last_sound_goal_time = 0.0f;
+   bot.b_has_enough_ammo_for_good_weapon = TRUE;
+   bot.b_low_health = FALSE;
+   mock_WaypointRouteFromTo_result = 5;
+   mock_trace_hull_fn = trace_all_clear;
+
+   BotHeadTowardWaypoint(bot);
+   ASSERT_INT(bot.last_sound_goal_waypoint, 5);
+   ASSERT_FLOAT_NEAR(bot.f_last_sound_goal_time, gpGlobals->time, 0.001f);
+   PASS();
+   return 0;
+}
 
 static int test_update_bot_state_saves_prev_origin(void)
 {
@@ -7776,7 +8098,7 @@ int main(void)
    failures += test_find_waypoint_random_3_candidates();
    failures += test_find_waypoint_random_2_candidates();
    failures += test_get_sound_waypoint_null_sound_ptr();
-   failures += test_update_track_sound_goal_replace_edict();
+   failures += test_update_track_sound_goal_unowned_no_retarget();
    failures += test_find_waypoint_goal_track_sound_goto();
    failures += test_find_waypoint_goal_track_sound_distance();
    failures += test_find_waypoint_goal_health_random_fallback();
@@ -7811,6 +8133,13 @@ int main(void)
 
    printf("=== BotFindWaypoint_UpdateBotState prev origin tests ===\n");
    failures += test_update_bot_state_saves_prev_origin();
+   printf("=== Sound priority and interrupt tests ===\n");
+   failures += test_find_best_sound_distance_weighted();
+   failures += test_find_best_sound_boosted_sensitivity();
+   failures += test_find_best_sound_owner_and_recent_wpt();
+   failures += test_update_track_sound_keeps_last_wpt_and_drops_unreachable();
+   failures += test_check_interrupt_goal_for_sound_guards_and_priority();
+   failures += test_head_toward_records_last_sound_goal();
 
    printf("\n%d/%d tests passed\n", tests_passed, tests_run);
    return failures ? 1 : 0;

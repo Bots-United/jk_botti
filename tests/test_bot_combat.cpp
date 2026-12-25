@@ -52,6 +52,15 @@ float mock_RANDOM_FLOAT2(float low, float high)
 static qboolean mock_is_leaving_water = FALSE;
 qboolean BotIsLeavingWater(const bot_t &) { return mock_is_leaving_water; }
 
+void BotSetTrackSoundGoal(bot_t &pBot, int waypoint, edict_t *pTrackSoundEdict)
+{
+   float track_time = mock_RANDOM_FLOAT2(skill_settings[pBot.bot_skill].track_sound_time_min, skill_settings[pBot.bot_skill].track_sound_time_max);
+   pBot.wpt_goal_type = WPT_GOAL_TRACK_SOUND;
+   pBot.waypoint_goal = waypoint;
+   pBot.pTrackSoundEdict = pTrackSoundEdict;
+   pBot.f_track_sound_time = gpGlobals->time + track_time;
+}
+
 static void setup_skill_settings(void)
 {
    mock_random_long_ret = 0;
@@ -875,6 +884,17 @@ static int test_find_visible_sound_enemy(void)
    found = BotFindVisibleSoundEnemy(bots[bot_idx]);
    ASSERT_PTR_NULL(found);
    mock_trace_line_fn = trace_nohit;
+   PASS();
+
+   TEST("visible sound enemy keeps 1x range (no combat multiplier)");
+   pSoundEnt->Initialize();
+   edict_t *pFarEnemy = create_enemy_player(Vector(1500, 0, 0));
+   // With sensitivity=1.0 and volume=1000, 1x range is 1000 (2x gunfire would be 2000)
+   bots[bot_idx].f_current_hearing_sensitivity = 1.0f;
+   skill_settings[bots[bot_idx].bot_skill].hearing_sensitivity = 1.0f;
+   CSoundEnt::InsertSound(pFarEnemy, CHAN_WEAPON, Vector(1500, 0, 0), 1000, 5.0, -1, SOUND_TYPE_GUNFIRE, ATTN_NORM);
+   found = BotFindVisibleSoundEnemy(bots[bot_idx]);
+   ASSERT_PTR_NULL(found);
    PASS();
 
    pSoundEnt = NULL;

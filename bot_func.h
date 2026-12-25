@@ -30,7 +30,9 @@ void BotAimPost( bot_t &pBot );
 void free_posdata_list(int idx);
 void GatherPlayerData(edict_t * pEdict);
 qboolean FPredictedVisible(bot_t &pBot);
+qboolean AreTeamMates(edict_t *pOther, edict_t *pEdict);
 void BotUpdateHearingSensitivity(bot_t &pBot);
+float BotGetHearingSensitivity(const bot_t &pBot);
 void BotRemoveEnemy( bot_t &pBot, qboolean b_keep_tracking, const char *reason);
 void BotFindEnemy( bot_t &pBot );
 qboolean BotCanShootBreakable(edict_t *pEntity);
@@ -50,6 +52,7 @@ void LoadBotModels(void);
 // bot_navigate.cpp:
 float BotChangePitch( bot_t &pBot, float speed );
 float BotChangeYaw( bot_t &pBot, float speed );
+void BotSetTrackSoundGoal(bot_t &pBot, int waypoint, edict_t *pTrackSoundEdict);
 qboolean BotUpdateTrackSoundGoal( bot_t &pBot );
 qboolean BotHeadTowardWaypoint( bot_t &pBot );
 void BotSetWaypoint(bot_t &pBot, int index);

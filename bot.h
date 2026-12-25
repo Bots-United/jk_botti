@@ -311,6 +311,9 @@ typedef struct
    Vector v_prev_waypoint_origin;    // previous waypoint origin for path-following steering
    edict_t *pTrackSoundEdict;        // used when wpt_goal_type == WPT_GOAL_TRACK_SOUND
    float f_track_sound_time;         // how long we track sound?
+   float f_sound_goal_check_time;    // throttle interrupting random wander for combat sounds
+   int last_sound_goal_waypoint;     // avoid re-selecting a sound waypoint just reached
+   float f_last_sound_goal_time;
 
 #define EXCLUDE_POINTS_COUNT 10
    int exclude_points[EXCLUDE_POINTS_COUNT+1];  // ten item locations + 1 null

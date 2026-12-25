@@ -579,7 +579,7 @@ FORCE_STACK_ALIGN void new_PM_PlaySound(int channel, const char *sample, float v
          if(!FNullEnt(pPlayer))
          {
             int ivolume = (int)(1000*volume + 0.5f);
-            SaveSound(pPlayer, pPlayer->v.origin, ivolume, channel, 5.0f);
+            SaveSound(pPlayer, pPlayer->v.origin, ivolume, channel, 5.0f, SOUND_TYPE_FOOTSTEP, attenuation);
          }
       }
    }
