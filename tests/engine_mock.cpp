@@ -522,6 +522,7 @@ __attribute__((weak)) qboolean BotCantMoveForward(bot_t &pBot, TraceResult *tr) 
 __attribute__((weak)) qboolean BotCanJumpUp(bot_t &pBot, qboolean *bDuckJump) { (void)pBot; (void)bDuckJump; return FALSE; }
 __attribute__((weak)) qboolean BotCanDuckUnder(bot_t &pBot) { (void)pBot; return FALSE; }
 __attribute__((weak)) qboolean BotEdgeForward(bot_t &pBot, const Vector &v) { (void)pBot; (void)v; return FALSE; }
+__attribute__((weak)) qboolean BotJumpHurtsAtEdge(const bot_t &pBot, const Vector &v) { (void)pBot; (void)v; return FALSE; }
 __attribute__((weak)) qboolean BotEdgeRight(bot_t &pBot, const Vector &v) { (void)pBot; (void)v; return FALSE; }
 __attribute__((weak)) qboolean BotEdgeLeft(bot_t &pBot, const Vector &v) { (void)pBot; (void)v; return FALSE; }
 __attribute__((weak)) qboolean BotCheckWallOnLeft(bot_t &pBot) { (void)pBot; return FALSE; }

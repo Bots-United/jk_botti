@@ -914,6 +914,48 @@ static int test_drop(void)
    return 0;
 }
 
+// ============================================================
+// Waypoint paths over the edge
+// ============================================================
+
+static qboolean is_jumping_up(void) { return bot_edict->v.velocity.z > 100; }
+
+static int test_path_down(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      TEST("path down a ledge: no jump that makes landing hurt");
+      setup_drop(seed, 190);
+      WaypointAddPath(1, 2);
+      start_bot(Vector(-500, 0, 227));
+      skill_settings[0].route_drop_frequency = 0;
+      ASSERT_TRUE(run_until(is_alive, 10));
+      const float health = bot_edict->v.health;
+      ASSERT_TRUE(run_until(is_at_goal, 12));
+      ASSERT_FLOAT(bot_edict->v.health, health);
+      PASS();
+
+      TEST("path over a gap to a much lower floor: bot jumps");
+      setup_world(seed);
+      add_box(-700, -100, -1000, 0, 100, 180);
+      add_box(200, -100, -1000, 900, 100, 0);
+      add_box(-2000, -2000, -1100, 2000, 2000, -1000);
+      add_waypoint(0, -500, 0, 216);
+      add_waypoint(1, -100, 0, 216);
+      add_waypoint(2, 260, 0, 36);
+      add_waypoint(3, 600, 0, 36);
+      add_path(0, 1);
+      WaypointAddPath(1, 2);
+      add_path(2, 3);
+      set_goal(3);
+      start_bot(Vector(-500, 0, 217));
+      ASSERT_TRUE(run_until(is_over_gap, 20));
+      ASSERT_TRUE(run_until(is_jumping_up, 0.2f));
+      PASS();
+   }
+   return 0;
+}
+
 static int test_death_in_jump(void)
 {
    for (int seed = 0; seed < SEEDS; seed++)
@@ -2120,6 +2162,7 @@ int main(void)
    fail |= test_teleported_with_tripmine();
    fail |= test_gauss_jump();
    fail |= test_drop();
+   fail |= test_path_down();
    fail |= test_death_in_jump();
    fail |= test_lift_basic();
    fail |= test_enemy_at_lift();

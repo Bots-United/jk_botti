@@ -1185,7 +1185,7 @@ static int test_WaypointSaveFloydsMatrix(void)
       char magic[16];
       int n = gzread(fp, magic, 16);
       ASSERT_INT(n, 16);
-      ASSERT_TRUE(memcmp(magic, "jkbotti_matrixA\0", 16) == 0);
+      ASSERT_TRUE(memcmp(magic, WAYPOINT_MATRIX_HEADER, 16) == 0);
 
       unsigned short sp_data[9];
       n = gzread(fp, sp_data, sizeof(sp_data));
@@ -1234,7 +1234,7 @@ static int test_WaypointSaveFloydsMatrix(void)
       char magic[16];
       int n = gzread(fp, magic, 16);
       ASSERT_INT(n, 16);
-      ASSERT_TRUE(memcmp(magic, "jkbotti_matrixA\0", 16) == 0);
+      ASSERT_TRUE(memcmp(magic, WAYPOINT_MATRIX_HEADER, 16) == 0);
 
       char magic2[16];
       n = gzread(fp, magic2, 16);
@@ -2840,8 +2840,8 @@ static int test_WaypointSlowFloydsHelpers(void)
       setup_path(i, i + 1);
    g_waypoint_paths = TRUE;
    WaypointRouteInit(TRUE);
-   WaypointSlowFloyds();
-   WaypointSlowFloyds();
+   for (int i = 0; i < 50; i++)
+      WaypointSlowFloyds();
    ASSERT_INT(WaypointSlowFloydsState(), 1);
    WaypointInit();
    gpGlobals->mapname = (string_t)(long)"no_such_map";
@@ -3116,6 +3116,90 @@ static int test_WaypointRouteInit(void)
                "%s/valve/addons/jk_botti/waypoints/testmap.matrix", test_tmpdir);
       gzFile fp = gzopen(matfile, "wb");
       gzwrite(fp, "CORRUPT_HEADER!!", 16);
+      gzclose(fp);
+
+      shortest_path = NULL;
+      from_to = NULL;
+      wp_matrix_initialized = FALSE;
+      WaypointRouteInit(FALSE);
+
+      // Should fall back to calculation
+      ASSERT_INT(slow_floyds.state, 0);
+      ASSERT_INT(wp_matrix_initialized, FALSE);
+   }
+   leave_temp_dir();
+   PASS();
+
+   TEST("file load: recalculates .matrix of older version");
+   reset_waypoint_state();
+   WaypointSlowFloydsStop();
+   enter_temp_dir();
+   gpGlobals->mapname = (string_t)(long)"testmap";
+   mock_trace_hull_fn = trace_for_reachable;
+   mock_trace_line_fn = trace_for_reachable;
+   reachable_visibility_result = 0;
+   reachable_ground_fraction = 0.01f;
+   {
+      // Save .wpt
+      setup_waypoint(0, Vector(0, 0, 0), 0, 0);
+      setup_waypoint(1, Vector(100, 0, 0), 0, 0);
+      setup_path(0, 1);
+      g_waypoint_paths = TRUE;
+      g_waypoint_updated = TRUE;
+      WaypointSave();
+
+      // Complete file, only first header is old
+      char matfile[512];
+      snprintf(matfile, sizeof(matfile),
+               "%s/valve/addons/jk_botti/waypoints/testmap.matrix", test_tmpdir);
+      gzFile fp = gzopen(matfile, "wb");
+      const unsigned short items[4] = { 0, 100, 100, 0 };
+      gzwrite(fp, "jkbotti_matrixA\0", 16);
+      gzwrite(fp, items, sizeof(items));
+      gzwrite(fp, "jkbotti_matrixB\0", 16);
+      gzwrite(fp, items, sizeof(items));
+      gzclose(fp);
+
+      shortest_path = NULL;
+      from_to = NULL;
+      wp_matrix_initialized = FALSE;
+      WaypointRouteInit(FALSE);
+
+      // Should fall back to calculation
+      ASSERT_INT(slow_floyds.state, 0);
+      ASSERT_INT(wp_matrix_initialized, FALSE);
+   }
+   leave_temp_dir();
+   PASS();
+
+   TEST("file load: falls back on corrupt second .matrix header");
+   reset_waypoint_state();
+   WaypointSlowFloydsStop();
+   enter_temp_dir();
+   gpGlobals->mapname = (string_t)(long)"testmap";
+   mock_trace_hull_fn = trace_for_reachable;
+   mock_trace_line_fn = trace_for_reachable;
+   reachable_visibility_result = 0;
+   reachable_ground_fraction = 0.01f;
+   {
+      // Save .wpt
+      setup_waypoint(0, Vector(0, 0, 0), 0, 0);
+      setup_waypoint(1, Vector(100, 0, 0), 0, 0);
+      setup_path(0, 1);
+      g_waypoint_paths = TRUE;
+      g_waypoint_updated = TRUE;
+      WaypointSave();
+
+      // Complete file, only second header is wrong
+      char matfile[512];
+      snprintf(matfile, sizeof(matfile),
+               "%s/valve/addons/jk_botti/waypoints/testmap.matrix", test_tmpdir);
+      gzFile fp = gzopen(matfile, "wb");
+      const unsigned short items[4] = { 0, 100, 100, 0 };
+      gzwrite(fp, WAYPOINT_MATRIX_HEADER, 16);
+      gzwrite(fp, items, sizeof(items));
+      gzwrite(fp, "CORRUPT_HEADER!!", 16);
+      gzwrite(fp, items, sizeof(items));
       gzclose(fp);
 
       shortest_path = NULL;
@@ -5909,6 +5993,234 @@ static int test_teleport_shapes(void)
    return 0;
 }
 
+// Upper floor from x -400 to 0, and a lower floor from there to 800
+static void setup_ledge(float height, float gap = 0)
+{
+   reset_waypoint_state();
+   box_world_reset();
+   g_waypoint_paths = TRUE;
+   add_box(-400, -200, -600, 0, 200, height);
+   add_box(gap, -200, -600, 800, 200, 0);
+   add_box(-400, -200, -700, 800, 200, -600);
+   setup_waypoint(0, Vector(-100, 0, height + 36), 0, 0);
+   setup_waypoint(1, Vector(200, 0, 36), 0, 0);
+   setup_path(0, 1);
+}
+
+static int fall_water_contents(const float *v)
+{
+   return (v[2] < 10 && v[0] > 20) ? CONTENTS_WATER : CONTENTS_EMPTY;
+}
+
+static int test_WaypointFallHurts(void)
+{
+   printf("WaypointFallHurts:\n");
+
+   const struct { const char *name; float height, gap; qboolean hurts; } cases[] = {
+      { "no ledge",                                       0,   0, FALSE },
+      { "ledge that does not hurt",                     205,   0, FALSE },
+      { "ledge that hurts",                             215,   0, TRUE },
+      { "narrow gap, bot jumps over it",                  0,  64, FALSE },
+      { "wide gap, bot falls to the bottom",              0, 280, TRUE },
+      { "gap to a lower floor, jump makes landing hurt", 180, 64, TRUE },
+      { "gap to a little lower floor",                  100,  64, FALSE },
+   };
+
+   for (const auto &c : cases)
+   {
+      TEST(c.name);
+      setup_ledge(c.height, c.gap);
+      if (c.gap > 200)
+         waypoints[1].origin.x = c.gap + 20;
+      ASSERT_INT(WaypointFallHurts(waypoints[0].origin, waypoints[1].origin, 0, 800), c.hurts);
+      PASS();
+   }
+
+   TEST("narrow floor on the way, bot falls past it");
+   setup_ledge(300);
+   add_box(0, -200, 0, 40, 200, 150);
+   ASSERT_INT(WaypointFallHurts(waypoints[0].origin, waypoints[1].origin, 0, 800), TRUE);
+   PASS();
+
+   TEST("wide floor on the way, bot falls past it");
+   setup_ledge(300);
+   add_box(0, -200, 0, 120, 200, 150);
+   ASSERT_INT(WaypointFallHurts(waypoints[0].origin, waypoints[1].origin, 0, 800), TRUE);
+   PASS();
+
+   TEST("floor in the middle stops the fall");
+   setup_ledge(300);
+   add_box(0, -200, 0, 240, 200, 150);
+   waypoints[1].origin.x = 290;
+   ASSERT_INT(WaypointFallHurts(waypoints[0].origin, waypoints[1].origin, 0, 800), FALSE);
+   PASS();
+
+   TEST("floor under a low ceiling stops the fall");
+   setup_ledge(300);
+   add_box(0, -200, 0, 240, 200, 150);
+   add_box(20, -200, 230, 280, 200, 500);
+   ASSERT_INT(WaypointFallHurts(waypoints[0].origin, Vector(290, 0, 36), 0, 800), FALSE);
+   PASS();
+
+   TEST("waypoint is in a low place under the floor");
+   setup_ledge(0);
+   add_box(-400, -200, 60, 800, 200, 300);
+   ASSERT_INT(WaypointFallHurts(Vector(-100, 0, 336), Vector(200, 0, 36), 0, 800), TRUE);
+   PASS();
+
+   TEST("straight down");
+   setup_ledge(0);
+   add_box(-400, -200, 250, 0, 200, 300);
+   ASSERT_INT(WaypointFallHurts(Vector(10, 0, 336), Vector(10, 0, 36), 0, 800), TRUE);
+   PASS();
+
+   TEST("place inside a wall does not make the gap narrower");
+   setup_ledge(0, 280);
+   waypoints[1].origin.x = 300;
+   add_box(140, -200, 20, 150, 200, 50);
+   ASSERT_INT(WaypointFallHurts(waypoints[0].origin, waypoints[1].origin, 0, 800), TRUE);
+   PASS();
+
+   TEST("bot jumps over a gap with uneven bottom");
+   setup_ledge(0, 96);
+   add_box(0, -200, -600, 40, 200, -100);
+   ASSERT_INT(WaypointFallHurts(waypoints[0].origin, waypoints[1].origin, 0, 800), FALSE);
+   PASS();
+
+   TEST("second ledge hurts");
+   setup_ledge(300);
+   add_box(0, -200, 0, 200, 200, 250);
+   ASSERT_INT(WaypointFallHurts(waypoints[0].origin, Vector(290, 0, 36), 0, 800), TRUE);
+   PASS();
+
+   TEST("bot just reaches the other side of the gap");
+   setup_ledge(0, 255);
+   waypoints[1].origin.x = 242;
+   ASSERT_INT(WaypointFallHurts(waypoints[0].origin, waypoints[1].origin, 0, 800), FALSE);
+   PASS();
+
+   TEST("gravity");
+   setup_ledge(300);
+   ASSERT_INT(WaypointFallHurts(waypoints[0].origin, waypoints[1].origin, 0, 400), FALSE);
+   setup_ledge(150);
+   ASSERT_INT(WaypointFallHurts(waypoints[0].origin, waypoints[1].origin, 0, 1200), TRUE);
+   PASS();
+
+   TEST("way up");
+   setup_ledge(300);
+   ASSERT_INT(WaypointFallHurts(waypoints[1].origin, waypoints[0].origin, 0, 800), FALSE);
+   PASS();
+
+   TEST("water at the bottom");
+   setup_ledge(300);
+   mock_point_contents_fn = fall_water_contents;
+   ASSERT_INT(WaypointFallHurts(waypoints[0].origin, waypoints[1].origin, 0, 800), FALSE);
+   PASS();
+
+   TEST("ladder");
+   setup_ledge(300);
+   ASSERT_INT(WaypointFallHurts(waypoints[0].origin, waypoints[1].origin, W_FL_LADDER, 800), FALSE);
+   PASS();
+
+   TEST("waypoints near the floor");
+   for (int i = 0; i < 2; i++)
+   {
+      setup_ledge(300);
+      waypoints[0].origin.z -= 17;
+      waypoints[1].origin.z -= 17;
+      ASSERT_INT(WaypointFallHurts(waypoints[0].origin, waypoints[1].origin, i ? W_FL_CROUCH : 0, 800), TRUE);
+   }
+   PASS();
+
+   return 0;
+}
+
+static void calculate_routes(void)
+{
+   WaypointRouteInit(TRUE);
+   while (WaypointSlowFloyds() != -1) {}
+}
+
+static int test_fall_distance(void)
+{
+   printf("Extra distance of falls:\n");
+
+   TEST("only way down is still used");
+   setup_ledge(250);
+   calculate_routes();
+   ASSERT_INT(WaypointRouteFromTo(0, 1), 1);
+   ASSERT_FLOAT_NEAR(WaypointDistanceFromTo(0, 1), 390 + WAYPOINT_FALL_DISTANCE, 1.0f);
+   PASS();
+
+   TEST("other way that is little longer is taken");
+   setup_ledge(250);
+   setup_waypoint(2, Vector(-100, 180, 286), 0, 0);
+   setup_waypoint(3, Vector(-50, 180, 200), W_FL_LADDER, 0);
+   setup_waypoint(4, Vector(50, 180, 36), 0, 0);
+   setup_path(0, 2);
+   setup_path(2, 3);
+   setup_path(3, 4);
+   setup_path(4, 1);
+   calculate_routes();
+   ASSERT_INT(WaypointRouteFromTo(0, 1), 2);
+   PASS();
+
+   TEST("waypoint is added during calculation");
+   setup_ledge(250);
+   WaypointRouteInit(TRUE);
+   WaypointSlowFloyds();
+   shortest_path[1 * 2 + 0] = 400;
+   setup_waypoint(2, Vector(200, 100, 36), 0, 0);
+   setup_path(0, 2);
+   while (WaypointSlowFloyds() != -1) {}
+   ASSERT_FLOAT(WaypointDistanceFromTo(1, 0), 400);
+   PASS();
+
+   TEST("too long path stays out of routes");
+   setup_ledge(300);
+   calculate_routes();
+   ASSERT_INT(WaypointRouteFromTo(0, 1), WAYPOINT_UNREACHABLE);
+   PASS();
+
+   TEST("bot without route goes to a waypoint where fall does not hurt");
+   for (int i = 0; i < 2; i++)
+   {
+      setup_ledge(250);
+      edict_t *pEntity = mock_alloc_edict();
+      pEntity->v.origin = Vector(10, 0, 287);
+      waypoints[0].origin.x = -340;
+      waypoints[0].flags = i ? W_FL_DELETED : 0;
+      ASSERT_INT(WaypointFindReachable(pEntity, REACHABLE_RANGE), i);
+   }
+   PASS();
+
+   TEST("bot without route: nearest waypoint is safe in low gravity");
+   {
+      setup_ledge(250);
+      edict_t *pEntity = mock_alloc_edict();
+      pEntity->v.origin = Vector(10, 0, 287);
+      waypoints[0].origin.x = -340;
+      mock_cvar_sv_gravity_val = 400;
+      ASSERT_INT(WaypointFindReachable(pEntity, REACHABLE_RANGE), 1);
+      mock_cvar_sv_gravity_val = 800;
+   }
+   PASS();
+
+   TEST("teleport and lift do not get extra distance");
+   const struct { int src_flags, dst_flags; } cases[] = { { W_FL_TELEPORT, 0 }, { 0, W_FL_TELEPORT }, { W_FL_LIFT_START, W_FL_LIFT_END } };
+   for (const auto &c : cases)
+   {
+      setup_ledge(250);
+      waypoints[0].flags = c.src_flags;
+      waypoints[1].flags = c.dst_flags;
+      calculate_routes();
+      ASSERT_TRUE(WaypointDistanceFromTo(0, 1) < WAYPOINT_FALL_DISTANCE);
+   }
+   PASS();
+
+   return 0;
+}
+
 static int test_teleport_cleanup(void)
 {
    TEST("paths through teleport are removed");
@@ -6146,6 +6458,8 @@ int main()
    rc |= test_teleport_chain();
    rc |= test_teleport_shapes();
    rc |= test_teleport_cleanup();
+   rc |= test_WaypointFallHurts();
+   rc |= test_fall_distance();
 
    cleanup_temp_dir();
 

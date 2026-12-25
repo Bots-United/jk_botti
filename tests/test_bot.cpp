@@ -238,7 +238,9 @@ static qboolean mock_BotCheckWallOnBack_ret = FALSE;
 qboolean BotCheckWallOnBack(bot_t &pBot) { (void)pBot; return mock_BotCheckWallOnBack_ret; }
 
 static qboolean mock_BotEdgeForward_ret = FALSE;
+static qboolean mock_BotJumpHurtsAtEdge_ret = FALSE;
 qboolean BotEdgeForward(bot_t &pBot, const Vector &v) { (void)pBot; (void)v; return mock_BotEdgeForward_ret; }
+qboolean BotJumpHurtsAtEdge(const bot_t &pBot, const Vector &v) { (void)pBot; (void)v; return mock_BotJumpHurtsAtEdge_ret; }
 
 static qboolean mock_BotEdgeRight_ret = FALSE;
 qboolean BotEdgeRight(bot_t &pBot, const Vector &v) { (void)pBot; (void)v; return mock_BotEdgeRight_ret; }
@@ -437,6 +439,7 @@ static void setup_engine_funcs(void)
    mock_BotCheckWallOnForward_ret = FALSE;
    mock_BotCheckWallOnBack_ret = FALSE;
    mock_BotEdgeForward_ret = FALSE;
+   mock_BotJumpHurtsAtEdge_ret = FALSE;
    mock_BotEdgeRight_ret = FALSE;
    mock_BotEdgeLeft_ret = FALSE;
    mock_WaypointFindNearest_ret = -1;
@@ -3698,7 +3701,20 @@ static int test_BotJustWanderAround_edge_jump(void)
       bot.curr_waypoint_index = 3;
    }
    mock_BotEdgeForward_ret = FALSE;
+   PASS();
 
+   TEST("wander: no jump at an edge where it makes landing hurt");
+   for (int i = 0; i < 2; i++)
+   {
+      e->v.button = 0;
+      bot.jump_goal = bot.jump_launch_waypoint = -1;
+      bot.curr_waypoint_index = 3;
+      mock_BotEdgeForward_ret = TRUE;
+      mock_BotJumpHurtsAtEdge_ret = i;
+      BotJustWanderAround(bot, 10.0f);
+      ASSERT_INT(FBitSet(e->v.button, IN_JUMP) != 0, i == 0);
+   }
+   mock_BotEdgeForward_ret = mock_BotJumpHurtsAtEdge_ret = FALSE;
    PASS();
    return 0;
 }
