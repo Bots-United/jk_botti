@@ -150,6 +150,7 @@ W_FL_NAMES = {
     1 << 8: 'armor', 1 << 9: 'ammo', 1 << 10: 'weapon',
     1 << 12: 'aiming', 1 << 13: 'spawnadd',
     1 << 14: 'lift_start', 1 << 15: 'lift_end',
+    1 << 16: 'teleport',
 }
 
 

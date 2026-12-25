@@ -161,6 +161,7 @@ W_FL_NAMES = {
     1 << 8: 'armor', 1 << 9: 'ammo', 1 << 10: 'weapon',
     1 << 12: 'aiming', 1 << 13: 'spawnadd',
     1 << 14: 'lift_start', 1 << 15: 'lift_end',
+    1 << 16: 'teleport',
 }
 
 
@@ -308,12 +309,6 @@ def generate_svg(waypoints, matrix, bsp_data, center, radius, view, output,
         stroke = '#fff'
         stroke_w = 1
 
-        # Highlight the target waypoint
-        if highlight_wpt is not None and w['idx'] == highlight_wpt:
-            stroke = '#ff0'
-            stroke_w = 3
-            r = 9
-
         # Flag-based styling
         flags = w['flags']
         if flags & (1 << 3):  # ladder
@@ -325,6 +320,12 @@ def generate_svg(waypoints, matrix, bsp_data, center, radius, view, output,
             color = '#ffaa00'
         if flags & (1 << 10):  # weapon
             color = '#ff00ff'
+
+        # Highlight the target waypoint
+        if highlight_wpt is not None and w['idx'] == highlight_wpt:
+            stroke = '#ff0'
+            stroke_w = 3
+            r = 9
 
         lines.append(f'<circle cx="{sx:.1f}" cy="{sy:.1f}" r="{r}" '
                      f'fill="{color}" stroke="{stroke}" stroke-width="{stroke_w}" opacity="0.9"/>')
