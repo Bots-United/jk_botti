@@ -12,6 +12,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <sys/select.h>
@@ -26,11 +27,12 @@
 enum { REAL_SPEED, FAST, FINISHED };
 
 static int state = REAL_SPEED;
-static int64_t start[2];   /* realtime and monotonic clock */
+static int64_t start[4];   /* indexed by clock_index() */
 static int64_t forward;    /* from start */
 static int64_t finished;   /* real monotonic clock when limit was reached */
 static int64_t limit;
 static const char *done_path;
+static __thread int is_main = -1;
 
 typedef int (*select_t)(int, fd_set *, fd_set *, fd_set *, struct timeval *);
 static select_t next_select;
@@ -43,6 +45,26 @@ static int64_t real_clock(clockid_t id)
    return ts.tv_sec * SECOND + ts.tv_nsec;
 }
 
+/* -1 for clocks that are not changed */
+static int clock_index(clockid_t id)
+{
+   switch (id)
+   {
+      case CLOCK_REALTIME:
+      case CLOCK_REALTIME_COARSE:
+         return 0;
+      case CLOCK_MONOTONIC:
+      case CLOCK_MONOTONIC_COARSE:
+         return 1;
+      case CLOCK_MONOTONIC_RAW:
+         return 2;
+      case CLOCK_BOOTTIME:
+         return 3;
+      default:
+         return -1;
+   }
+}
+
 static int64_t duration(int64_t seconds, int64_t ns)
 {
    return seconds < MAX_SECONDS ? seconds * SECOND + ns : MAX_SECONDS * SECOND;
@@ -50,8 +72,6 @@ static int64_t duration(int64_t seconds, int64_t ns)
 
 static int is_main_thread(void)
 {
-   static __thread int is_main = -1;
-
    if (is_main < 0)
       is_main = syscall(SYS_gettid) == getpid();
    return is_main;
@@ -60,6 +80,12 @@ static int is_main_thread(void)
 static int is_fast(void)
 {
    return __atomic_load_n(&state, __ATOMIC_ACQUIRE) == FAST && is_main_thread();
+}
+
+/* The thread that called fork() is the main thread of the new process. */
+static void after_fork(void)
+{
+   is_main = 1;
 }
 
 static select_t find_select(void)
@@ -103,22 +129,25 @@ __attribute__((constructor)) static void fast_clock_init(void)
    done_path = getenv("FAST_CLOCK_DONE");
    start[0] = real_clock(CLOCK_REALTIME);
    start[1] = real_clock(CLOCK_MONOTONIC);
+   start[2] = real_clock(CLOCK_MONOTONIC_RAW);
+   start[3] = real_clock(CLOCK_BOOTTIME);
+   pthread_atfork(NULL, NULL, after_fork);
    __atomic_store_n(&state, FAST, __ATOMIC_RELEASE);
 }
 
 int clock_gettime(clockid_t id, struct timespec *ts)
 {
-   int is_monotonic = id == CLOCK_MONOTONIC || id == CLOCK_MONOTONIC_RAW || id == CLOCK_MONOTONIC_COARSE || id == CLOCK_BOOTTIME;
+   int index = clock_index(id);
    int64_t ns;
 
-   if (__atomic_load_n(&state, __ATOMIC_ACQUIRE) == REAL_SPEED || (!is_monotonic && id != CLOCK_REALTIME && id != CLOCK_REALTIME_COARSE))
+   if (__atomic_load_n(&state, __ATOMIC_ACQUIRE) == REAL_SPEED || index < 0)
       return syscall(SYS_clock_gettime, id, ts);
 
    /* loop that waits by reading the clock has to end */
    if (is_fast())
       move_forward(1000);
 
-   ns = start[is_monotonic];
+   ns = start[index];
    if (__atomic_load_n(&state, __ATOMIC_ACQUIRE) == FINISHED)
       ns += real_clock(CLOCK_MONOTONIC) - finished;
    ns += __atomic_load_n(&forward, __ATOMIC_RELAXED);

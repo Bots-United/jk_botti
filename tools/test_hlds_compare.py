@@ -422,12 +422,14 @@ CLOCK_EDGES = r'''
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <limits.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/select.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -450,7 +452,13 @@ long syscall(long number, ...)
    va_end(list);
    if (!next)
       next = (long (*)(long, ...))dlvsym(RTLD_NEXT, "syscall", sizeof(long) == 8 ? "GLIBC_2.2.5" : "GLIBC_2.0");
-   result = next(number, id, ts);
+   if (number == SYS_clock_gettime && (id == CLOCK_MONOTONIC_RAW || id == CLOCK_BOOTTIME))
+   {
+      result = next(number, CLOCK_MONOTONIC, ts);
+      ts->tv_sec += id == CLOCK_BOOTTIME ? 2000 : 1000;
+   }
+   else
+      result = next(number, id, ts);
    if (number == SYS_clock_gettime && interrupt)
    {
       interrupt = 0;
@@ -479,12 +487,29 @@ static void handler(int number)
    in_handler = seconds(CLOCK_MONOTONIC);
 }
 
+static void *fork_in_thread(void *moved)
+{
+   double start = seconds(CLOCK_MONOTONIC);
+   int status;
+   pid_t child = fork();
+
+   if (child == 0)
+   {
+      sleep(2);
+      _exit(seconds(CLOCK_MONOTONIC) - start + 0.5);
+   }
+   waitpid(child, &status, 0);
+   *(int *)moved = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+   return NULL;
+}
+
 int main(int argc, char **argv)
 {
    double start = seconds(CLOCK_MONOTONIC);
    struct timespec longest = { LONG_MAX, 0 };
    struct timeval longest_timeout = { LONG_MAX, LONG_MAX };
    int result = 0;
+   pthread_t thread;
 
    (void)argc;
    if (!strcmp(argv[1], "limit"))
@@ -499,12 +524,19 @@ int main(int argc, char **argv)
       select(0, NULL, NULL, NULL, &longest_timeout);
       result = symbols_searched - result;
    }
+   else if (!strcmp(argv[1], "clocks"))
+      result = seconds(CLOCK_MONOTONIC_RAW) - start > 999 && seconds(CLOCK_BOOTTIME) - start > 1999;
    else if (!strcmp(argv[1], "signal"))
    {
       signal(SIGALRM, handler);
       interrupt = 1;
       sleep(10);
       result = in_handler > start && seconds(CLOCK_MONOTONIC) >= in_handler;
+   }
+   else if (!strcmp(argv[1], "fork"))
+   {
+      pthread_create(&thread, NULL, fork_in_thread, &result);
+      pthread_join(thread, NULL);
    }
    printf("%.0f %d\n", seconds(CLOCK_MONOTONIC) - start, result);
    return 0;
@@ -578,8 +610,14 @@ class FastClockTests:
     def test_select_does_not_search_symbols(self):
         self.assertEqual(self.run_edge('select', '1000')[1], 0)
 
+    def test_clocks_keep_their_difference(self):
+        self.assertEqual(self.run_edge('clocks', '1000'), [0, 1])
+
     def test_signal_at_limit(self):
         self.assertEqual(self.run_edge('signal', '10'), [110, 1])
+
+    def test_fork_in_other_thread(self):
+        self.assertEqual(self.run_edge('fork', '1000'), [0, 2])
 
 
 @unittest.skipUnless(shutil.which('gcc'), 'needs gcc')
