@@ -196,6 +196,17 @@ static Vector MapStartOrigin(const keyvalues_t &keyvalues, const edict_t &e)
 }
 
 
+// Number of brush model, -1 when name is not one. World is not a model for other entities.
+static int MapBrushModel(const char *model)
+{
+   const int index = (*model == '*') ? atoi(model + 1) : 0;
+   char name[16];
+
+   safevoid_snprintf(name, sizeof(name), "*%d", index);
+   return (index > 0 && index < (int)bsp_models.size() && strcmp(model, name) == 0) ? index : -1;
+}
+
+
 // Strings are offsets to one buffer like in the engine, 0 is the empty string.
 static string_t MapString(const std::string &value)
 {
@@ -220,8 +231,7 @@ static void MapSpawnEntities(void)
    {
       const keyvalues_t &keyvalues = map_keyvalues[i];
       edict_t &e = map_edicts[i];
-      const char *model = MapKey(keyvalues, "model");
-      int index = (i == 0) ? 0 : (*model == '*') ? atoi(model + 1) : -1;
+      const int index = (i == 0) ? 0 : MapBrushModel(MapKey(keyvalues, "model"));
 
       e.v.pContainingEntity = &e;
       e.v.classname = MapString(MapKey(keyvalues, "classname"));
@@ -232,7 +242,7 @@ static void MapSpawnEntities(void)
       if (!e.v.classname)
          continue;
 
-      if (index >= 0 && index < (int)bsp_models.size())
+      if (index >= 0)
       {
          map_model_of[i] = index;
          e.v.mins = Vector(bsp_models[index].mins);
@@ -429,7 +439,8 @@ static bool HullTrace(const std::vector<hull_node_t> &hull, int first, int num, 
 static void TraceEntity(int index, const Vector &v1, const Vector &v2, int hull, TraceResult &tr)
 {
    const edict_t &e = map_edicts[index];
-   const int first = bsp_models[map_model_of[index]].headnode[hull];
+   const int model = map_model_of[index];
+   const int first = (model < 0) ? CONTENTS_EMPTY : bsp_models[model].headnode[hull]; // ladders can be without model
 
    memset(&tr, 0, sizeof(tr));
    tr.fAllSolid = TRUE;
