@@ -240,7 +240,8 @@ qboolean BotCheckWallOnBack(bot_t &pBot) { (void)pBot; return mock_BotCheckWallO
 
 static qboolean mock_BotEdgeForward_ret = FALSE;
 static qboolean mock_BotJumpHurtsAtEdge_ret = FALSE;
-qboolean BotEdgeForward(bot_t &pBot, const Vector &v) { (void)pBot; (void)v; return mock_BotEdgeForward_ret; }
+static qboolean mock_backward_edge = FALSE;   // drop on the -x side
+qboolean BotEdgeForward(bot_t &pBot, const Vector &v) { (void)pBot; return mock_BotEdgeForward_ret || (mock_backward_edge && v.x < -1.0f); }
 qboolean BotJumpHurtsAtEdge(const bot_t &pBot, const Vector &v) { (void)pBot; (void)v; return mock_BotJumpHurtsAtEdge_ret; }
 
 static qboolean mock_BotEdgeRight_ret = FALSE;
@@ -3045,6 +3046,25 @@ static int test_BotThink_moves_back_slowly(void)
    }
    num_waypoints = 0;
    PASS();
+
+   TEST("BotThinkFinalizeMovement: backward strafes as much as forward");
+   static const float speeds[] = { 1.0f, 32.0f, 100.0f, 320.0f };
+   for (float speed : speeds)
+   {
+      float sidemove[2];
+      for (int i = 0; i < 2; i++)
+      {
+         bot.b_not_maxspeed = FALSE;
+         bot.f_move_speed = i ? -speed : speed;
+         bot.f_strafe_direction = 0.3f;
+         BotThinkFinalizeMovement(bot);
+         sidemove[i] = mock_sidemove;
+      }
+      ASSERT_FLOAT_NEAR(sidemove[0], sidemove[1], 0.1f);
+      // almost only strafing when bot does not move otherwise
+      ASSERT_INT(sidemove[1] > 300.0f, speed < 20.0f);
+   }
+   PASS();
    return 0;
 }
 
@@ -5206,6 +5226,12 @@ static int test_BotDoStrafe_combat_optimal_dist(void)
 
    TEST("BotDoStrafe: gun, enemy farther than optimal -> advance");
    ASSERT_FLOAT(combat_optimal_dist_move_direction(VALVE_WEAPON_SHOTGUN, 800.0f, 200.0f), 1.0f);
+   PASS();
+
+   TEST("BotDoStrafe: does not back up over an edge");
+   mock_backward_edge = TRUE;
+   ASSERT_FLOAT(combat_optimal_dist_move_direction(VALVE_WEAPON_SHOTGUN, 50.0f, 200.0f), 1.0f);
+   mock_backward_edge = FALSE;
    PASS();
 
    TEST("BotDoStrafe: melee, enemy farther than optimal -> advance");
