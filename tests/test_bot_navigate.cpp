@@ -4188,6 +4188,36 @@ static int test_use_lift_finds_lift_start(void)
    return 0;
 }
 
+static int test_use_lift_looks_at_button(void)
+{
+   static const struct { const char *name; float height; } cases[] = {
+      { "BotUseLift: button above eyes -> looks up", 20 },
+      { "BotUseLift: button below eyes -> looks down", -20 },
+   };
+
+   for (const auto &c : cases)
+   {
+      TEST(c.name);
+      mock_reset();
+      reset_navigate_mocks();
+
+      edict_t *pEdict = mock_alloc_edict();
+      bot_t bot;
+      setup_bot_for_test(bot, pEdict);
+      bot.f_use_button_time = gpGlobals->time;
+      bot.b_use_button = TRUE;
+      bot.v_use_target = GetGunPosition(pEdict) + Vector(40, 0, c.height);
+      mock_trace_hull_fn = trace_all_clear;
+
+      BotUseLift(bot, 0.0f);
+
+      Vector v_view = UTIL_AnglesToForward(Vector(pEdict->v.idealpitch, pEdict->v.ideal_yaw, 0));
+      ASSERT_TRUE(DotProduct(v_view, Vector(40, 0, c.height).Normalize()) > 0.999f);
+      PASS();
+   }
+   return 0;
+}
+
 static int test_use_lift_stops_right_clear(void)
 {
    TEST("BotUseLift: lift stops, right clear -> turn right");
@@ -8293,6 +8323,7 @@ int main(void)
 
    printf("=== Additional BotUseLift tests ===\n");
    failures += test_use_lift_finds_lift_start();
+   failures += test_use_lift_looks_at_button();
    failures += test_use_lift_stops_right_clear();
    failures += test_use_lift_stops_left_clear();
 

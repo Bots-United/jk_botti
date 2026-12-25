@@ -2786,7 +2786,7 @@ static void BotUseLiftPressButton(bot_t &pBot)
       Vector v_target = pBot.v_use_target - GetGunPosition( pEdict );
       Vector target_angle = UTIL_VecToAngles(v_target);
 
-      pEdict->v.idealpitch = UTIL_WrapAngle(target_angle.x);
+      pEdict->v.idealpitch = UTIL_WrapAngle(-target_angle.x);
       pEdict->v.ideal_yaw = UTIL_WrapAngle(target_angle.y);
 
       pBot.b_not_maxspeed = TRUE;

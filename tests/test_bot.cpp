@@ -3768,6 +3768,34 @@ static int test_BotJustWanderAround_health_station_active(void)
    return 0;
 }
 
+static int test_BotJustWanderAround_looks_at_station(void)
+{
+   for (int i = 0; i < 4; i++)
+   {
+      const qboolean is_health = (i < 2);
+      const float height = (i & 1) ? 20 : -20;
+
+      TEST(is_health ? "BotJustWanderAround: looks at health station" : "BotJustWanderAround: looks at HEV station");
+      setup_engine_funcs();
+
+      edict_t *e = mock_alloc_edict();
+      bot_t bot;
+      setup_bot_for_test(bot, e);
+      bot.f_find_item = gpGlobals->time + 999;
+      bot.b_use_health_station = is_health;
+      bot.b_use_HEV_station = !is_health;
+      bot.f_use_health_time = bot.f_use_HEV_time = gpGlobals->time;
+      bot.v_use_target = GetGunPosition(e) + Vector(40, 0, height);
+
+      BotJustWanderAround(bot, 10.0f);
+
+      Vector v_view = UTIL_AnglesToForward(Vector(e->v.idealpitch, e->v.ideal_yaw, 0));
+      ASSERT_TRUE(DotProduct(v_view, Vector(40, 0, height).Normalize()) > 0.999f);
+      PASS();
+   }
+   return 0;
+}
+
 static int test_BotJustWanderAround_health_station_timeout(void)
 {
    TEST("BotJustWanderAround: health station timeout -> reset");
@@ -6124,6 +6152,7 @@ int main(void)
    fail |= test_BotJustWanderAround_edge_jump();
    fail |= test_BotJustWanderAround_tripmine_runaway();
    fail |= test_BotJustWanderAround_health_station_active();
+   fail |= test_BotJustWanderAround_looks_at_station();
    fail |= test_BotJustWanderAround_health_station_timeout();
    fail |= test_BotJustWanderAround_hev_station_active();
    fail |= test_BotJustWanderAround_hev_station_timeout();
