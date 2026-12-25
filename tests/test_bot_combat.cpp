@@ -97,6 +97,30 @@ static void setup_skill_settings(void)
    }
 }
 
+// Is bot told to look at the point? HL pitch is positive downwards.
+static qboolean is_aiming_at(const bot_t &pBot, const Vector &v_point)
+{
+   const Vector v_aim = v_point - GetGunPosition(pBot.pEdict);
+   const double pitch = -atan2(v_aim.z, hypot(v_aim.x, v_aim.y)) * 180 / M_PI;
+   const double yaw = atan2(v_aim.y, v_aim.x) * 180 / M_PI;
+
+   return fabs(pBot.pEdict->v.idealpitch - pitch) < 0.1 && fabs(pBot.pEdict->v.ideal_yaw - yaw) < 0.1;
+}
+
+// Turns bot for one frame, starting without motion from angles 0, 0
+static void turn_from_rest(bot_t &pBot, float ideal_pitch, float ideal_yaw)
+{
+   entvars_t &v = pBot.pEdict->v;
+
+   v.v_angle = Vector(0, 0, 0);
+   v.pitch_speed = v.yaw_speed = 0;
+   v.idealpitch = ideal_pitch;
+   v.ideal_yaw = ideal_yaw;
+   BotPointGun(pBot);
+}
+
+static int weapon_index(int iId);
+
 static void setup_bot_for_test(bot_t &pBot, edict_t *pEdict)
 {
    memset(&pBot, 0, sizeof(pBot));
@@ -317,6 +341,8 @@ static int test_gather_player_data(void)
 
    TEST("NULL edict skipped");
    GatherPlayerData(NULL);
+   for (int i = 0; i < 32; i++)
+      ASSERT_PTR_NULL(players[i].position_latest);
    PASS();
 
    TEST("FL_PROXY edict skipped");
@@ -438,11 +464,14 @@ static int test_trace_predicted_movement(void)
    ASSERT_TRUE(fabs(result.x - src.x) > 0.1 || fabs(result.y - src.y) > 0.1 || fabs(result.z - src.z) > 0.1);
    PASS();
 
-   TEST("trace hit adjusts z");
+   TEST("trace hit adjusts z only");
    // Use a trace that reports a hit partway
    mock_trace_hull_fn = trace_partial_hit;
-   result = TracePredictedMovement(testbot, pEnemy, src, vel, 1.0, FALSE, FALSE);
-   // z should be adjusted to trace end pos z
+   result = TracePredictedMovement(testbot, pEnemy, src, Vector(0, 0, -100), 1.0, FALSE, FALSE);
+   // Vertical speed does not vary, position varies (5, 0, 0): moves to (105, 200, 200), trace ends half way
+   ASSERT_FLOAT_NEAR(result.x, 105.0, 0.01);
+   ASSERT_FLOAT_NEAR(result.y, 200.0, 0.01);
+   ASSERT_FLOAT_NEAR(result.z, 250.0, 0.01);
    PASS();
 
    return 0;
@@ -494,10 +523,18 @@ static int test_get_predicted_player_position(void)
    PASS();
 
    TEST("older==NULL uses position_oldest");
-   // Make the only node have a time newer than prediction time
-   node->time = gpGlobals->time; // newer than prediction time
+   // Both nodes have a time newer than prediction time
+   node->time = gpGlobals->time - 0.01;
+   posdata_t *latest = &players[pidx].posdata_mem[1];
+   latest->inuse = TRUE;
+   latest->time = gpGlobals->time;
+   latest->origin = Vector(190, 0, 0);
+   latest->was_alive = TRUE;
+   latest->older = node;
+   node->newer = latest;
+   players[pidx].position_latest = latest;
    result = GetPredictedPlayerPosition(testbot, pEnemy, TRUE);
-   // Should use position_oldest since loop ends with older==NULL
+   ASSERT_FLOAT_NEAR(result.x, 180.0, 0.01);
    PASS();
 
    TEST("newer==NULL creates temp from current edict state");
@@ -524,6 +561,8 @@ static int test_get_predicted_player_position(void)
    // Loop: newer = position_latest (node), node->time < prediction_time? yes (both are old)
    // so older = node, newer = node->newer = NULL => triggers newertmp path
    result = GetPredictedPlayerPosition(testbot, pEnemy, TRUE);
+   // From 180 at 5 seconds ago to 200 now, latency is 0.15 seconds
+   ASSERT_FLOAT_NEAR(result.x, 180.0 + 20.0 * (5.0 - 0.15) / 5.0, 0.01);
    PASS();
 
    TEST("dead/alive mixing: newer dead, older alive uses newer");
@@ -567,20 +606,11 @@ static int test_get_predicted_player_position(void)
    PASS();
 
    TEST("total_diff==0 uses newer");
-   // Both nodes at the same time
-   nodeA->time = pred_time + 0.01;
-   nodeB->time = pred_time - 0.01;
-   nodeA->was_alive = TRUE;
-   nodeB->was_alive = TRUE;
-   // Make total_diff = 0 by setting both to same offset
-   nodeA->time = pred_time + 0.001;
-   nodeB->time = pred_time - 0.001;
-   // total_diff = 0.001 + 0.001 = 0.002 which is > 0, need exact same distance
-   // To get total_diff==0, need both at exact pred_time (but then exact match triggers)
-   // Instead set newer_diff and older_diff to be 0 each - not possible unless same time
-   // Let's use a different approach: just verify the weighted average path
-   result = GetPredictedPlayerPosition(testbot, pEnemy, TRUE);
-   // weighted average with equal weights
+   // Called directly, search of time slots handles exact match by itself
+   nodeA->time = pred_time;
+   nodeB->time = pred_time;
+   result = GetPredictedPlayerPosition_Interpolate(testbot, pEnemy, nodeA, nodeB, pred_time, TRUE);
+   ASSERT_FLOAT_NEAR(result.x, 200.0, 0.01);
    PASS();
 
    TEST("self-cycle in posdata does not hang");
@@ -588,13 +618,14 @@ static int test_get_predicted_player_position(void)
    posdata_t *selfnode = &players[pidx].posdata_mem[0];
    selfnode->inuse = TRUE;
    selfnode->time = gpGlobals->time + 100; // far in the future
-   selfnode->origin = Vector(200, 0, 0);
+   selfnode->origin = Vector(170, 0, 0);
    selfnode->older = selfnode; // SELF-CYCLE
    selfnode->newer = NULL;
    players[pidx].position_latest = selfnode;
    players[pidx].position_oldest = selfnode;
 
    result = GetPredictedPlayerPosition(testbot, pEnemy, TRUE);
+   ASSERT_FLOAT_NEAR(result.x, 170.0, 0.01);
    PASS();
 
    return 0;
@@ -654,30 +685,49 @@ static int test_bot_point_gun(void)
    testbot.jump_state = JUMP_NONE;
    PASS();
 
-   TEST("aims-at-something with weapon aim_speed");
+   TEST("aim speed at enemy depends on weapon aim_speed");
    edict_t *pEnemy = create_enemy_player(Vector(200, 0, 0));
    testbot.pBotEnemy = pEnemy;
    mock_trace_line_fn = trace_nohit;
    give_bot_weapon(testbot, VALVE_WEAPON_GLOCK, 17, 50, 0);
-   pBotEdict->v.idealpitch = 5.0;
-   pBotEdict->v.ideal_yaw = 10.0;
-   BotPointGun(testbot);
+   // turn settings of best skill and default bot think rate
+   skill_settings[testbot.bot_skill].turn_skill = 4.0;
+   skill_settings[testbot.bot_skill].turn_slowness = 1.0;
+   testbot.f_frame_time = 1.0 / 30.0;
+   bot_weapon_select_t *pSelect = GetWeaponSelect(VALVE_WEAPON_GLOCK);
+   ASSERT_PTR_NOT_NULL(pSelect);
+   pSelect->aim_speed = 0.0;
+   turn_from_rest(testbot, 5.0, 10.0);
+   float lazy_yaw = pBotEdict->v.v_angle.y;
+   pSelect->aim_speed = 0.5;
+   turn_from_rest(testbot, 5.0, 10.0);
+   float half_yaw = pBotEdict->v.v_angle.y;
+   pSelect->aim_speed = 1.0;
+   turn_from_rest(testbot, 5.0, 10.0);
+   float enemy_yaw = pBotEdict->v.v_angle.y;
+   ASSERT_TRUE(lazy_yaw > 0);
+   ASSERT_TRUE(half_yaw > lazy_yaw);
+   ASSERT_TRUE(enemy_yaw > half_yaw);
    PASS();
 
-   TEST("waypoint speed path");
+   TEST("turns to waypoint slower than to enemy");
    testbot.pBotEnemy = NULL;
    testbot.curr_waypoint_index = 5;
-   pBotEdict->v.idealpitch = 5.0;
-   pBotEdict->v.ideal_yaw = 10.0;
-   BotPointGun(testbot);
+   turn_from_rest(testbot, 5.0, 10.0);
+   float waypoint_yaw = pBotEdict->v.v_angle.y;
+   ASSERT_TRUE(waypoint_yaw > 0);
+   ASSERT_TRUE(waypoint_yaw < enemy_yaw);
    PASS();
 
-   TEST("slow speed path (no enemy, no waypoint)");
+   TEST("turns slowest without enemy, waypoint and item");
    testbot.curr_waypoint_index = -1;
    testbot.pBotPickupItem = NULL;
-   pBotEdict->v.idealpitch = 5.0;
-   pBotEdict->v.ideal_yaw = 10.0;
-   BotPointGun(testbot);
+   turn_from_rest(testbot, 5.0, 10.0);
+   ASSERT_TRUE(pBotEdict->v.v_angle.y > 0);
+   ASSERT_TRUE(pBotEdict->v.v_angle.y < waypoint_yaw);
+   testbot.pBotPickupItem = pEnemy;
+   turn_from_rest(testbot, 5.0, 10.0);
+   ASSERT_FLOAT(pBotEdict->v.v_angle.y, waypoint_yaw);
    PASS();
 
    return 0;
@@ -2311,12 +2361,20 @@ static int test_bot_fire_weapon(void)
    PASS();
 
    TEST("weaponchange throttle returns FALSE for non-melee");
-   testbot.current_weapon_index = 0;
-   weapon_select[0].avoid_this_gun = TRUE; // skip reuse path
+   const int shotgun = weapon_index(VALVE_WEAPON_SHOTGUN);
+   ASSERT_TRUE(shotgun >= 0);
+   testbot.current_weapon_index = shotgun;
+   weapon_select[shotgun].avoid_this_gun = TRUE; // skip reuse path
+   // Glock could be fired without the throttle
+   pBotEdict->v.weapons = (1u << VALVE_WEAPON_SHOTGUN) | (1u << VALVE_WEAPON_GLOCK);
+   testbot.m_rgAmmo[0] = 50;
+   pBotEdict->v.button = 0;
    testbot.f_weaponchange_time = gpGlobals->time + 5.0;
    qboolean res = BotFireWeapon(Vector(200, 0, 0), testbot, 0);
-   // Should hit the throttle check and return FALSE (not melee)
-   weapon_select[0].avoid_this_gun = FALSE;
+   weapon_select[shotgun].avoid_this_gun = FALSE;
+   ASSERT_INT(res, FALSE);
+   ASSERT_INT(testbot.current_weapon_index, shotgun);
+   ASSERT_INT(pBotEdict->v.button, 0);
    PASS();
 
    TEST("no weapon available returns FALSE");
@@ -2529,11 +2587,13 @@ static int test_bot_shoot_at_enemy(void)
    ASSERT_PTR_EQ(testbot.pBotEnemy, pEnemy);
    PASS();
 
-   TEST("normal aim at enemy");
+   TEST("far enemy -> aims at center, runs");
    testbot.f_reaction_target_time = 0;
-   testbot.f_shoot_time = 0; // allow shooting
+   testbot.f_shoot_time = gpGlobals->time + 10; // only aims
+   pEnemy->v.origin = Vector(200, 200, 0);
    BotShootAtEnemy(testbot);
-   // Should have set ideal_yaw and idealpitch
+   ASSERT_TRUE(is_aiming_at(testbot, pEnemy->v.origin));
+   ASSERT_FLOAT(testbot.f_move_speed, testbot.f_max_speed);
    PASS();
 
    TEST("enemy not visible -> removed with tracking");
@@ -2565,23 +2625,14 @@ static int test_bot_shoot_at_enemy(void)
    pEnemy = create_enemy_player(Vector(200, 0, 0));
    testbot.pBotEnemy = pEnemy;
    testbot.f_reaction_target_time = 0;
-   testbot.f_shoot_time = 0;
-   {
-      int rpg_idx = -1;
-      for (int i = 0; weapon_select[i].iId; i++) {
-         if (weapon_select[i].iId == VALVE_WEAPON_RPG) {
-            rpg_idx = i;
-            break;
-         }
-      }
-      if (rpg_idx >= 0) {
-         testbot.current_weapon_index = rpg_idx;
-         BotShootAtEnemy(testbot);
-      }
-   }
+   testbot.f_shoot_time = gpGlobals->time + 10; // only aims
+   testbot.current_weapon_index = weapon_index(VALVE_WEAPON_RPG);
+   ASSERT_TRUE(testbot.current_weapon_index >= 0);
+   BotShootAtEnemy(testbot);
+   ASSERT_TRUE(is_aiming_at(testbot, pEnemy->v.origin - pEnemy->v.view_ofs));
    PASS();
 
-   TEST("fire at feet for RPG (feet partially blocked -> head aim)");
+   TEST("RPG: feet of far enemy blocked -> aims at center");
    mock_reset();
    setup_skill_settings();
    pBotEdict = mock_alloc_edict();
@@ -2589,8 +2640,8 @@ static int test_bot_shoot_at_enemy(void)
    pEnemy = create_enemy_player(Vector(200, 0, 0));
    testbot.pBotEnemy = pEnemy;
    testbot.f_reaction_target_time = 0;
-   testbot.f_shoot_time = 0;
-   // Trace that blocks feet but allows head visibility
+   testbot.f_shoot_time = gpGlobals->time + 10; // only aims
+   // Trace that blocks feet but allows center and head visibility
    struct FeetBlockedLine {
       static void trace(const float *v1, const float *v2,
                         int fNoMonsters, int hullNumber,
@@ -2612,41 +2663,10 @@ static int test_bot_shoot_at_enemy(void)
    };
    mock_trace_line_fn = FeetBlockedLine::trace;
    mock_trace_hull_fn = trace_nohit;
-   {
-      int rpg_idx = -1;
-      for (int i = 0; weapon_select[i].iId; i++) {
-         if (weapon_select[i].iId == VALVE_WEAPON_RPG) {
-            rpg_idx = i;
-            break;
-         }
-      }
-      if (rpg_idx >= 0) {
-         testbot.current_weapon_index = rpg_idx;
-         BotShootAtEnemy(testbot);
-      }
-   }
-   PASS();
-
-   TEST("not visible during fire -> reset reaction");
-   mock_reset();
-   setup_skill_settings();
-   pBotEdict = mock_alloc_edict();
-   setup_bot_for_test(testbot, pBotEdict);
-   pEnemy = create_enemy_player(Vector(200, 0, 0));
-   testbot.pBotEnemy = pEnemy;
-   testbot.f_reaction_target_time = 0;
-   testbot.f_shoot_time = 0;
-   // Make target visible for the initial check but not for the fire check
-   // Use a trace that always shows hit (not visible)
-   mock_trace_line_fn = trace_nohit;
-   mock_trace_hull_fn = trace_nohit;
-   // Actually we need to pass the initial visibility check but fail the fire-time one
-   // The flow: FVisibleEnemy passes first (line 1800) but fails at line 1846
-   // This is tricky because both use the same trace function
-   // Instead, test the "angle > 180" wrapping by setting enemy behind
-   pEnemy->v.origin = Vector(-200, -200, 0); // behind and to the left
+   testbot.current_weapon_index = weapon_index(VALVE_WEAPON_RPG);
+   ASSERT_TRUE(testbot.current_weapon_index >= 0);
    BotShootAtEnemy(testbot);
-   // The angle wrapping code should be exercised
+   ASSERT_TRUE(is_aiming_at(testbot, pEnemy->v.origin));
    PASS();
 
    return 0;
@@ -3909,28 +3929,23 @@ static int test_bot_point_gun_negative_pitch(void)
 
    mock_trace_line_fn = trace_nohit;
 
-   TEST("negative pitch_speed hits else branch (line 109)");
-   // Need pitch_speed to become negative after the speed calculation
-   // Set a deviation that makes pitch_speed negative
-   pBotEdict->v.idealpitch = -30.0; // target pitch is negative
-   pBotEdict->v.ideal_yaw = 10.0;
-   pBotEdict->v.v_angle = Vector(10, 0, 0); // current pitch is positive
-   // deviation.x = idealpitch - v_angle.x = -30 - 10 = -40 (wrapped)
-   pBotEdict->v.pitch_speed = -5.0; // start with negative
+   TEST("turn to left makes upward turn faster too");
    testbot.pBotEnemy = NULL;
    testbot.curr_waypoint_index = -1;
    testbot.pBotPickupItem = NULL;
-   BotPointGun(testbot);
-   // pitch_speed should have been modified through the else branch
+   turn_from_rest(testbot, -30.0, 0.0);
+   float up_speed = pBotEdict->v.pitch_speed;
+   ASSERT_TRUE(up_speed < 0);
+   turn_from_rest(testbot, -30.0, 10.0);
+   ASSERT_TRUE(pBotEdict->v.pitch_speed < up_speed);
    PASS();
 
-   TEST("negative yaw_speed hits else branch (line 115)");
-   pBotEdict->v.idealpitch = 10.0;
-   pBotEdict->v.ideal_yaw = -30.0; // target yaw negative
-   pBotEdict->v.v_angle = Vector(0, 10, 0);
-   pBotEdict->v.yaw_speed = -5.0;
-   pBotEdict->v.pitch_speed = 5.0;
-   BotPointGun(testbot);
+   TEST("downward turn makes turn to right faster too");
+   turn_from_rest(testbot, 0.0, -30.0);
+   float right_speed = pBotEdict->v.yaw_speed;
+   ASSERT_TRUE(right_speed < 0);
+   turn_from_rest(testbot, 60.0, -30.0);
+   ASSERT_TRUE(pBotEdict->v.yaw_speed < right_speed);
    PASS();
 
    return 0;
@@ -4077,7 +4092,8 @@ static int test_bot_fire_weapon_min_skill_both(void)
    }
 
    TEST("min-skill fallback: primary_skill < secondary_skill -> use secondary");
-   if (glock_idx >= 0) {
+   ASSERT_TRUE(glock_idx >= 0);
+   {
       pBotEdict->v.weapons = (1u << VALVE_WEAPON_GLOCK);
       int ammo1_idx = weapon_defs[VALVE_WEAPON_GLOCK].iAmmo1;
       if (ammo1_idx >= 0 && ammo1_idx < MAX_AMMO_SLOTS)
@@ -4094,13 +4110,16 @@ static int test_bot_fire_weapon_min_skill_both(void)
       weapon_select[glock_idx].primary_skill_level = 1;
       weapon_select[glock_idx].secondary_skill_level = 2;
 
-      BotFireWeapon(Vector(200, 0, 0), testbot, 0);
-      // Should fall through to min-skill fallback
+      qboolean res = BotFireWeapon(Vector(200, 0, 0), testbot, 0);
 
       // Restore
       weapon_select[glock_idx].use_percent = old_percent;
       weapon_select[glock_idx].primary_skill_level = old_primary_skill;
       weapon_select[glock_idx].secondary_skill_level = old_secondary_skill;
+
+      ASSERT_INT(res, TRUE);
+      ASSERT_INT(testbot.current_weapon_index, glock_idx);
+      ASSERT_INT(pBotEdict->v.button, IN_ATTACK2);
    }
    PASS();
 
@@ -4117,7 +4136,8 @@ static int test_bot_fire_weapon_min_skill_both(void)
    testbot.f_weaponchange_time = 0;
    testbot.bot_skill = 0;
 
-   if (glock_idx >= 0) {
+   ASSERT_TRUE(glock_idx >= 0);
+   {
       pBotEdict->v.weapons = (1u << VALVE_WEAPON_GLOCK);
       int ammo1_idx = weapon_defs[VALVE_WEAPON_GLOCK].iAmmo1;
       if (ammo1_idx >= 0 && ammo1_idx < MAX_AMMO_SLOTS)
@@ -4133,11 +4153,14 @@ static int test_bot_fire_weapon_min_skill_both(void)
       weapon_select[glock_idx].secondary_skill_level = 1;
 
       qboolean res = BotFireWeapon(Vector(200, 0, 0), testbot, 0);
-      (void)res;
 
       weapon_select[glock_idx].use_percent = old_percent;
       weapon_select[glock_idx].primary_skill_level = old_primary_skill;
       weapon_select[glock_idx].secondary_skill_level = old_secondary_skill;
+
+      ASSERT_INT(res, TRUE);
+      ASSERT_INT(testbot.current_weapon_index, glock_idx);
+      ASSERT_INT(pBotEdict->v.button, IN_ATTACK);
    }
    PASS();
 
@@ -4172,7 +4195,8 @@ static int test_bot_fire_weapon_avoid_skill_strip(void)
             break;
          }
       }
-      if (crow_idx >= 0) {
+      ASSERT_TRUE(crow_idx >= 0);
+      {
          pBotEdict->v.weapons = (1u << VALVE_WEAPON_CROWBAR);
          fire_delay[crow_idx].iId = VALVE_WEAPON_CROWBAR;
 
@@ -4186,18 +4210,20 @@ static int test_bot_fire_weapon_avoid_skill_strip(void)
          weapon_select[crow_idx].use_percent = 0;
          // primary_skill_level=3, secondary_skill_level=5
          // weapon_skill=4: 4 <= 3 = FALSE (primary stripped), 4 <= 5 = TRUE (secondary ok)
-         // BotCanUseWeapon = FALSE || TRUE = TRUE (passes line 1687)
          weapon_select[crow_idx].primary_skill_level = 3;
          weapon_select[crow_idx].secondary_skill_level = 5;
          testbot.weapon_skill = 4;
 
          qboolean res = BotFireWeapon(Vector(200, 0, 0), testbot, 0);
-         (void)res;
 
          weapon_select[crow_idx].avoid_this_gun = old_avoid;
          weapon_select[crow_idx].use_percent = old_percent;
          weapon_select[crow_idx].primary_skill_level = old_primary_skill;
          weapon_select[crow_idx].secondary_skill_level = old_secondary_skill;
+
+         ASSERT_INT(res, TRUE);
+         ASSERT_INT(testbot.current_weapon_index, crow_idx);
+         ASSERT_INT(pBotEdict->v.button, IN_ATTACK2);
       }
    }
    PASS();
@@ -4222,7 +4248,7 @@ static int test_bot_fire_weapon_underwater(void)
    testbot.pBotEnemy = pEnemy;
    testbot.b_in_water = TRUE;
 
-   TEST("underwater with can_use_underwater weapon keeps index");
+   TEST("underwater weapon keeps its index and charge");
    {
       int idx = -1;
       for (int i = 0; weapon_select[i].iId; i++) {
@@ -4231,26 +4257,33 @@ static int test_bot_fire_weapon_underwater(void)
             break;
          }
       }
-      if (idx >= 0) {
+      ASSERT_TRUE(idx >= 0);
+      {
          testbot.current_weapon_index = idx;
          testbot.current_weapon.iId = weapon_select[idx].iId;
          pBotEdict->v.weapons = (1u << weapon_select[idx].iId);
-         testbot.f_primary_charging = -1;
+         testbot.charging_weapon_id = weapon_select[idx].iId;
+         testbot.f_primary_charging = gpGlobals->time + 1.0;
          testbot.f_secondary_charging = -1;
-         // Should NOT reset current_weapon_index since weapon is underwater-capable
-         BotFireWeapon(Vector(200, 0, 0), testbot, 0);
-         // Note: current_weapon_index might change due to reuse/selection logic,
-         // but it shouldn't be reset to -1 by the underwater check
+         // Charging returns before any code that selects weapon
+         ASSERT_INT(BotFireWeapon(Vector(200, 0, 0), testbot, 0), TRUE);
+         ASSERT_INT(testbot.current_weapon_index, idx);
+         ASSERT_FLOAT(testbot.f_primary_charging, gpGlobals->time + 1.0f);
+         ASSERT_INT(pBotEdict->v.button, IN_ATTACK);
       }
    }
    PASS();
 
-   TEST("underwater with negative current_weapon_index");
+   TEST("underwater without current weapon stops charging");
    testbot.current_weapon_index = -1;
-   testbot.f_primary_charging = -1;
-   testbot.f_secondary_charging = -1;
-   // Should handle negative index gracefully
-   BotFireWeapon(Vector(200, 0, 0), testbot, 0);
+   testbot.f_primary_charging = gpGlobals->time + 1.0;
+   testbot.f_secondary_charging = gpGlobals->time + 1.0;
+   pBotEdict->v.weapons = 0;
+   pBotEdict->v.button = 0;
+   ASSERT_INT(BotFireWeapon(Vector(200, 0, 0), testbot, 0), FALSE);
+   ASSERT_FLOAT(testbot.f_primary_charging, -1.0f);
+   ASSERT_FLOAT(testbot.f_secondary_charging, -1.0f);
+   ASSERT_INT(pBotEdict->v.button, 0);
    PASS();
 
    return 0;
@@ -4391,13 +4424,13 @@ static int test_bot_shoot_at_enemy_angle_wrap(void)
    edict_t *pEnemy = create_enemy_player(Vector(-200, -200, 0));
    testbot.pBotEnemy = pEnemy;
    testbot.f_reaction_target_time = 0;
-   testbot.f_shoot_time = 0;
+   testbot.f_shoot_time = gpGlobals->time + 10; // only aims
 
-   TEST("enemy angle > 180 triggers wrapping (lines 1811-1815)");
+   TEST("enemy behind and below -> aim angles are within 180");
    // Place enemy so UTIL_VecToAngles returns angles > 180
    pEnemy->v.origin = Vector(-200, -200, -200);
    BotShootAtEnemy(testbot);
-   // The angle wrap paths should be exercised
+   ASSERT_TRUE(is_aiming_at(testbot, pEnemy->v.origin));
    PASS();
 
    return 0;
@@ -4418,20 +4451,18 @@ static int test_bot_shoot_at_enemy_not_visible_reset(void)
    testbot.f_reaction_target_time = 0;
    testbot.f_shoot_time = 0;
 
-   TEST("visible for main check, not visible for fire check -> reset reaction");
-   // Use a trace that starts visible (for FVisibleEnemy at line 1800) then
-   // becomes blocked (for FVisibleEnemy at line 1846)
-   static int s_call_count;
-   s_call_count = 0;
+   TEST("enemy hidden after aiming -> reaction reset, enemy kept");
+   // Everything is visible until bot has turned its aim, then all is blocked
+   static edict_t *s_aimer;
+   s_aimer = pBotEdict;
+   pBotEdict->v.idealpitch = 99.0f;
    struct AlternatingTrace {
       static void trace(const float *v1, const float *v2,
                         int fNoMonsters, int hullNumber,
                         edict_t *pentToSkip, TraceResult *ptr)
       {
          (void)v1; (void)fNoMonsters; (void)hullNumber; (void)pentToSkip;
-         s_call_count++;
-         // First few calls: visible (for initial check). Later: blocked.
-         if (s_call_count <= 4) {
+         if (s_aimer->v.idealpitch == 99.0f) {
             ptr->flFraction = 1.0f;
             ptr->pHit = NULL;
          } else {
@@ -4447,8 +4478,9 @@ static int test_bot_shoot_at_enemy_not_visible_reset(void)
    mock_trace_hull_fn = trace_nohit;
 
    BotShootAtEnemy(testbot);
-   // Should have hit the "not visible during fire" path (line 1867)
-   // which calls BotResetReactionTime
+   ASSERT_PTR_EQ(testbot.pBotEnemy, pEnemy);
+   ASSERT_FLOAT(testbot.f_reaction_target_time, gpGlobals->time + skill_settings[testbot.bot_skill].react_delay_min);
+   ASSERT_INT(pBotEdict->v.button, 0);
    mock_trace_line_fn = trace_nohit;
    PASS();
 
@@ -5077,10 +5109,10 @@ static int test_percent_selection_multi_weapon(void)
    return 0;
 }
 
-// Reuse path: weapon_choice match via conditions (lines 1500-1502)
+// Reuse of current weapon with weapon_choice and skill checks
 static int test_reuse_weapon_conditions(void)
 {
-   printf("BotFireWeapon reuse via conditions (lines 1500-1502):\n");
+   printf("BotFireWeapon reuse of current weapon:\n");
    mock_reset();
    setup_skill_settings();
 
@@ -5104,21 +5136,23 @@ static int test_reuse_weapon_conditions(void)
       }
    }
 
-   TEST("reuse current weapon via IsValid checks (lines 1500-1502)");
-   if (sg_idx >= 0) {
+   TEST("current weapon is not fired when other one is requested");
+   ASSERT_TRUE(sg_idx >= 0);
+   {
       testbot.current_weapon_index = sg_idx;
       pBotEdict->v.weapons = (1u << VALVE_WEAPON_SHOTGUN);
       int ammo1 = weapon_defs[VALVE_WEAPON_SHOTGUN].iAmmo1;
       if (ammo1 >= 0 && ammo1 < MAX_AMMO_SLOTS) testbot.m_rgAmmo[ammo1] = 50;
-      // weapon_choice != 0 AND != iId -> falls to IsValid condition check (lines 1500-1502)
+      // Bot does not carry the requested MP5
       // Distance 500 = within shotgun primary range (400-1500)
       qboolean res = BotFireWeapon(Vector(500, 0, 0), testbot, VALVE_WEAPON_MP5);
-      (void)res;
+      ASSERT_INT(res, FALSE);
+      ASSERT_INT(testbot.current_weapon_index, -1);
+      ASSERT_INT(pBotEdict->v.button, 0);
    }
    PASS();
 
-   // Test skill strip in reuse path (line 1523)
-   TEST("reuse path: primary stripped by skill check (line 1523)");
+   TEST("reuse path: primary stripped by skill check");
    mock_reset();
    setup_skill_settings();
    pBotEdict = mock_alloc_edict();
@@ -5127,22 +5161,27 @@ static int test_reuse_weapon_conditions(void)
    mock_trace_hull_fn = trace_nohit;
    pEnemy = create_enemy_player(Vector(500, 0, 0));
    testbot.pBotEnemy = pEnemy;
-   testbot.f_weaponchange_time = 0;
+   testbot.f_weaponchange_time = gpGlobals->time + 5.0; // no other path can fire
 
-   if (sg_idx >= 0) {
+   ASSERT_TRUE(sg_idx >= 0);
+   {
       testbot.current_weapon_index = sg_idx;
       pBotEdict->v.weapons = (1u << VALVE_WEAPON_SHOTGUN);
       int ammo1 = weapon_defs[VALVE_WEAPON_SHOTGUN].iAmmo1;
       if (ammo1 >= 0 && ammo1 < MAX_AMMO_SLOTS) testbot.m_rgAmmo[ammo1] = 50;
-      // weapon_skill=6 > SKILL5(5) => BotSkilledEnoughForPrimaryAttack fails
-      testbot.weapon_skill = 6;
-      // weapon_choice=0 enters via first branch, distance 500 in primary range (400-1500)
+      weapon_select[sg_idx].primary_skill_level = 2;
+      weapon_select[sg_idx].secondary_skill_level = 4;
+      weapon_select[sg_idx].primary_fire_percent = 100; // used if both attacks are left
+      testbot.weapon_skill = 3;
+      // Distance 500 is in range of primary (400-1500) and secondary (32-800)
       qboolean res = BotFireWeapon(Vector(500, 0, 0), testbot, 0);
-      (void)res;
+      ASSERT_INT(res, TRUE);
+      ASSERT_INT(testbot.current_weapon_index, sg_idx);
+      ASSERT_INT(pBotEdict->v.button, IN_ATTACK2);
    }
    PASS();
 
-   TEST("reuse path: skill strip via non-matching weapon_choice (line 1523)");
+   TEST("reuse of requested weapon: secondary stripped by skill");
    mock_reset();
    setup_skill_settings();
    pBotEdict = mock_alloc_edict();
@@ -5153,26 +5192,30 @@ static int test_reuse_weapon_conditions(void)
    testbot.pBotEnemy = pEnemy;
    testbot.f_weaponchange_time = 0;
 
-   if (sg_idx >= 0) {
+   ASSERT_TRUE(sg_idx >= 0);
+   {
       testbot.current_weapon_index = sg_idx;
       pBotEdict->v.weapons = (1u << VALVE_WEAPON_SHOTGUN);
       int ammo1 = weapon_defs[VALVE_WEAPON_SHOTGUN].iAmmo1;
       if (ammo1 >= 0 && ammo1 < MAX_AMMO_SLOTS) testbot.m_rgAmmo[ammo1] = 50;
-      testbot.weapon_skill = 6;
-      // weapon_choice != 0 and != shotgun -> enters lines 1500-1502
-      // Distance 500 in primary range (400-1500), then skill strip at 1522-1523
-      qboolean res = BotFireWeapon(Vector(500, 0, 0), testbot, VALVE_WEAPON_MP5);
-      (void)res;
+      weapon_select[sg_idx].primary_skill_level = 4;
+      weapon_select[sg_idx].secondary_skill_level = 2;
+      weapon_select[sg_idx].primary_fire_percent = 0; // used if both attacks are left
+      testbot.weapon_skill = 3;
+      qboolean res = BotFireWeapon(Vector(500, 0, 0), testbot, VALVE_WEAPON_SHOTGUN);
+      ASSERT_INT(res, TRUE);
+      ASSERT_INT(testbot.current_weapon_index, sg_idx);
+      ASSERT_INT(pBotEdict->v.button, IN_ATTACK);
    }
    PASS();
 
    return 0;
 }
 
-// Skill strip in percent loop (lines 1577, 1579)
+// Skill strip in percent loop
 static int test_percent_skill_strip(void)
 {
-   printf("BotFireWeapon percent loop skill strip (lines 1577, 1579):\n");
+   printf("BotFireWeapon percent loop skill strip:\n");
    mock_reset();
    setup_skill_settings();
 
@@ -5201,29 +5244,32 @@ static int test_percent_skill_strip(void)
    weapon_defs[VALVE_WEAPON_SHOTGUN].iAmmo1 = 3; // buckshot slot
    weapon_defs[VALVE_WEAPON_SHOTGUN].iAmmo2 = -1;
 
-   // Test 1: Strip primary (line 1577)
+   // Test 1: Strip primary
    // primary_skill_level=2, secondary_skill_level=4, weapon_skill=3
-   // BotCanUseWeapon: (3<=2=F)||(3<=4=T)=T. Line 1576: use_primary(T)&&!(3<=2=F)=T -> fires
-   TEST("weapon_skill strips primary in percent loop (line 1577)");
-   if (sg_idx >= 0) {
+   TEST("weapon_skill strips primary in percent loop");
+   ASSERT_TRUE(sg_idx >= 0);
+   {
       pBotEdict->v.weapons = (1u << VALVE_WEAPON_SHOTGUN);
       testbot.m_rgAmmo[3] = 50;
       int old_primary = weapon_select[sg_idx].primary_skill_level;
       int old_secondary = weapon_select[sg_idx].secondary_skill_level;
       weapon_select[sg_idx].primary_skill_level = 2;
       weapon_select[sg_idx].secondary_skill_level = 4;
+      weapon_select[sg_idx].primary_fire_percent = 100; // used if both attacks are left
       testbot.weapon_skill = 3;
       qboolean res = BotFireWeapon(Vector(500, 0, 0), testbot, 0);
-      (void)res;
       weapon_select[sg_idx].primary_skill_level = old_primary;
       weapon_select[sg_idx].secondary_skill_level = old_secondary;
+
+      ASSERT_INT(res, TRUE);
+      ASSERT_INT(testbot.current_weapon_index, sg_idx);
+      ASSERT_INT(pBotEdict->v.button, IN_ATTACK2);
    }
    PASS();
 
-   // Test 2: Strip secondary (line 1579)
+   // Test 2: Strip secondary
    // primary_skill_level=4, secondary_skill_level=2, weapon_skill=3
-   // BotCanUseWeapon: (3<=4=T)||(3<=2=F)=T. Line 1578: use_secondary(T)&&!(3<=2=F)=T -> fires
-   TEST("weapon_skill strips secondary in percent loop (line 1579)");
+   TEST("weapon_skill strips secondary in percent loop");
    mock_reset();
    setup_skill_settings();
    pBotEdict = mock_alloc_edict();
@@ -5237,18 +5283,23 @@ static int test_percent_skill_strip(void)
    weapon_defs[VALVE_WEAPON_SHOTGUN].iId = VALVE_WEAPON_SHOTGUN;
    weapon_defs[VALVE_WEAPON_SHOTGUN].iAmmo1 = 3;
    weapon_defs[VALVE_WEAPON_SHOTGUN].iAmmo2 = -1;
-   if (sg_idx >= 0) {
+   ASSERT_TRUE(sg_idx >= 0);
+   {
       pBotEdict->v.weapons = (1u << VALVE_WEAPON_SHOTGUN);
       testbot.m_rgAmmo[3] = 50;
       int old_primary = weapon_select[sg_idx].primary_skill_level;
       int old_secondary = weapon_select[sg_idx].secondary_skill_level;
       weapon_select[sg_idx].primary_skill_level = 4;
       weapon_select[sg_idx].secondary_skill_level = 2;
+      weapon_select[sg_idx].primary_fire_percent = 0; // used if both attacks are left
       testbot.weapon_skill = 3;
       qboolean res = BotFireWeapon(Vector(500, 0, 0), testbot, 0);
-      (void)res;
       weapon_select[sg_idx].primary_skill_level = old_primary;
       weapon_select[sg_idx].secondary_skill_level = old_secondary;
+
+      ASSERT_INT(res, TRUE);
+      ASSERT_INT(testbot.current_weapon_index, sg_idx);
+      ASSERT_INT(pBotEdict->v.button, IN_ATTACK);
    }
    PASS();
 
@@ -5363,7 +5414,7 @@ static int test_shoot_at_enemy_head_aim(void)
    edict_t *pEnemy = create_enemy_player(Vector(80, 0, 0));
    testbot.pBotEnemy = pEnemy;
    testbot.f_reaction_target_time = 0;
-   testbot.f_shoot_time = 0;
+   testbot.f_shoot_time = gpGlobals->time + 10; // only aims
 
    // Find RPG weapon index (WEAPON_FIRE_AT_FEET)
    int rpg_idx = -1;
@@ -5374,16 +5425,11 @@ static int test_shoot_at_enemy_head_aim(void)
       }
    }
 
-   TEST("RPG: feet blocked, head visible -> head aim path (line 1789)");
-   if (rpg_idx >= 0) {
+   TEST("RPG: only head visible -> aims at head");
+   ASSERT_TRUE(rpg_idx >= 0);
+   {
       testbot.current_weapon_index = rpg_idx;
 
-      // Trace: feet trace (low z) returns blocked, but normal traces pass.
-      // FCanShootInHead checks head visible + center/feet not visible for "head only".
-      // We need: head visible, center visible (to NOT return TRUE at line 509),
-      // then the angle check (line 518) passes for close enemies -> returns TRUE.
-      // Actually we need center OR feet not visible for FCanShootInHead to return TRUE
-      // via line 509. Let me make center blocked too:
       struct FeetAndCenterBlocked {
          static void trace(const float *v1, const float *v2,
                            int fNoMonsters, int hullNumber,
@@ -5405,9 +5451,9 @@ static int test_shoot_at_enemy_head_aim(void)
       mock_trace_line_fn = FeetAndCenterBlocked::trace;
       mock_trace_hull_fn = trace_nohit;
 
+      pBotEdict->v.idealpitch = 99; // head is straight ahead
       BotShootAtEnemy(testbot);
-      // Should have taken the else branch (line 1787), FCanShootInHead returns TRUE,
-      // and line 1789 adds view_ofs to aim position.
+      ASSERT_TRUE(is_aiming_at(testbot, pEnemy->v.origin + pEnemy->v.view_ofs));
    }
    mock_trace_line_fn = trace_nohit;
    PASS();

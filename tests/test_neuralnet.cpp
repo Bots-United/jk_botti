@@ -2,6 +2,7 @@
 // JK_Botti - tests for neuralnet and genetic algorithm
 //
 
+#include <stdarg.h>
 #include <stdlib.h>
 #include <math.h>
 #include <limits.h>
@@ -22,12 +23,26 @@ static void *test_calloc(size_t count, size_t size)
    return calloc(count, size);
 }
 
+// text printed by the tested code
+static char printed[2048];
+
+static void test_printf(const char *fmt, ...)
+{
+   size_t len = strlen(printed);
+   va_list ap;
+   va_start(ap, fmt);
+   vsnprintf(printed + len, sizeof(printed) - len, fmt, ap);
+   va_end(ap);
+}
+
 // Make private members accessible for testing
 #define private public
 #define protected public
 #define calloc test_calloc
+#define printf test_printf
 #include "../neuralnet.cpp"
 #undef calloc
+#undef printf
 #undef private
 #undef protected
 
@@ -215,26 +230,64 @@ static int test_multi_hidden_network(void)
    return 0;
 }
 
+// Prints network that has weights 0, 1, 2, ...
+static void print_network(int num_hidden, int num_neurons_per_hidden)
+{
+   CNeuralNet nnet(2, 1, num_hidden, num_neurons_per_hidden);
+   double weights[64];
+
+   for (int i = 0; i < 64; i++)
+      weights[i] = i;
+   nnet.put_weights(weights);
+   printed[0] = '\0';
+   nnet.print();
+}
+
 static int test_neuralnet_print(void)
 {
    printf("neuralnet print:\n");
 
-   TEST("print on 1-hidden network does not crash");
-   CNeuralNet *nnet = new CNeuralNet(2, 1, 1, 3);
-   nnet->print();
-   delete nnet;
+   TEST("print on 1-hidden network lists weights of both layers");
+   print_network(1, 3);
+   ASSERT_STR(printed, "layer [0] neurons[3]:\n"
+                       "  neuron [0:0] inputs[3]:\n"
+                       "    [0.000000] [1.000000] [2.000000] \n"
+                       "  neuron [0:1] inputs[3]:\n"
+                       "    [3.000000] [4.000000] [5.000000] \n"
+                       "  neuron [0:2] inputs[3]:\n"
+                       "    [6.000000] [7.000000] [8.000000] \n"
+                       "layer [1] neurons[1]:\n"
+                       "  neuron [1:0] inputs[4]:\n"
+                       "    [9.000000] [10.000000] [11.000000] [12.000000] \n");
    PASS();
 
-   TEST("print on single-layer network does not crash");
-   CNeuralNet *nnet2 = new CNeuralNet(2, 1, 0, 0);
-   nnet2->print();
-   delete nnet2;
+   TEST("print on single-layer network lists output neuron");
+   print_network(0, 0);
+   ASSERT_STR(printed, "layer [0] neurons[1]:\n"
+                       "  neuron [0:0] inputs[3]:\n"
+                       "    [0.000000] [1.000000] [2.000000] \n");
    PASS();
 
-   TEST("print on multi-hidden network does not crash");
-   CNeuralNet *nnet3 = new CNeuralNet(2, 1, 3, 4);
-   nnet3->print();
-   delete nnet3;
+   TEST("print on multi-hidden network lists all layers");
+   print_network(3, 2);
+   ASSERT_STR(printed, "layer [0] neurons[2]:\n"
+                       "  neuron [0:0] inputs[3]:\n"
+                       "    [0.000000] [1.000000] [2.000000] \n"
+                       "  neuron [0:1] inputs[3]:\n"
+                       "    [3.000000] [4.000000] [5.000000] \n"
+                       "layer [1] neurons[2]:\n"
+                       "  neuron [1:0] inputs[3]:\n"
+                       "    [6.000000] [7.000000] [8.000000] \n"
+                       "  neuron [1:1] inputs[3]:\n"
+                       "    [9.000000] [10.000000] [11.000000] \n"
+                       "layer [2] neurons[2]:\n"
+                       "  neuron [2:0] inputs[3]:\n"
+                       "    [12.000000] [13.000000] [14.000000] \n"
+                       "  neuron [2:1] inputs[3]:\n"
+                       "    [15.000000] [16.000000] [17.000000] \n"
+                       "layer [3] neurons[1]:\n"
+                       "  neuron [3:0] inputs[3]:\n"
+                       "    [18.000000] [19.000000] [20.000000] \n");
    PASS();
 
    return 0;

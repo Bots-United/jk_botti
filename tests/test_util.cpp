@@ -2,10 +2,12 @@
 // JK_Botti - comprehensive tests for util.cpp
 //
 
+#include <stdarg.h>
 #include <string.h>
 #include <math.h>
 
 #include "engine_mock.h"
+#include "usercmd.h"
 #include "player.h"
 #include "test_common.h"
 
@@ -19,6 +21,101 @@ static float vec_dot(const Vector &a, const Vector &b)
 static float vec_length(const Vector &v)
 {
    return sqrt((double)v.x * v.x + (double)v.y * v.y + (double)v.z * v.z);
+}
+
+// ============================================================
+// Record of everything that is sent to the engine, as text
+// ============================================================
+
+#define SENT_TEXTMSG 77
+#define SENT_SAYTEXT 76
+
+static char sent[2048];
+static qboolean sent_msgs_registered;
+
+static void add_sent(const char *fmt, ...)
+{
+   size_t len = strlen(sent);
+   va_list ap;
+   va_start(ap, fmt);
+   vsnprintf(sent + len, sizeof(sent) - len, fmt, ap);
+   va_end(ap);
+}
+
+static void sent_MessageBegin(int msg_dest, int msg_type, const float *, edict_t *ed)
+{
+   add_sent("[dest=%d type=%d to=%d", msg_dest, msg_type, ed ? ENTINDEX(ed) : -1);
+}
+static void sent_MessageEnd(void) { add_sent("]"); }
+static void sent_WriteByte(int val) { add_sent(" b%d", val); }
+static void sent_WriteShort(int val) { add_sent(" s%d", val); }
+static void sent_WriteCoord(float val) { add_sent(" c%g", val); }
+static void sent_WriteString(const char *s) { add_sent(" '%s'", s); }
+static void sent_ServerPrint(const char *msg) { add_sent("<print %s>", msg); }
+
+static void sent_AlertMessage(ALERT_TYPE atype, char *szFmt, ...)
+{
+   char text[1024];
+   va_list ap;
+   va_start(ap, szFmt);
+   vsnprintf(text, sizeof(text), szFmt, ap);
+   va_end(ap);
+   add_sent("<%s %s>", atype == at_logged ? "log" : "alert", text);
+}
+
+static void sent_ParticleEffect(const float *org, const float *dir, float color, float count)
+{
+   add_sent("<particles at %g,%g,%g dir %g,%g,%g color %g count %g>",
+            org[0], org[1], org[2], dir[0], dir[1], dir[2], color, count);
+}
+
+static void sent_CmdStart(const edict_t *player, const struct usercmd_s *cmd, unsigned int)
+{
+   add_sent("<cmdstart %d: weapon %d angles %g,%g,%g move %g,%g,%g msec %d buttons %d impulse %d>",
+            ENTINDEX((edict_t *)player), cmd->weaponselect,
+            cmd->viewangles[0], cmd->viewangles[1], cmd->viewangles[2],
+            cmd->forwardmove, cmd->sidemove, cmd->upmove, cmd->msec, cmd->buttons, cmd->impulse);
+}
+static void sent_CmdEnd(const edict_t *player) { add_sent("<cmdend %d>", ENTINDEX((edict_t *)player)); }
+
+void FakeClientCommand(edict_t *pBot, const char *arg1, const char *arg2, const char *arg3)
+{
+   add_sent("<command %d: %s %s %s>", ENTINDEX(pBot), arg1, arg2 ? arg2 : "NULL", arg3 ? arg3 : "NULL");
+}
+
+static int sent_GetUserMsgID(plid_t, const char *msgname, int *size)
+{
+   if (size) *size = -1;
+   if (!sent_msgs_registered)
+      return 0;
+   return !strcmp(msgname, "TextMsg") ? SENT_TEXTMSG : !strcmp(msgname, "SayText") ? SENT_SAYTEXT : 0;
+}
+
+static int sent_RegUserMsg(const char *name, int size)
+{
+   add_sent("<register %s %d>", name, size);
+   sent_msgs_registered = TRUE;
+   return sent_GetUserMsgID(PLID, name, NULL);
+}
+
+// Starts an empty record
+static void record_sent(void)
+{
+   sent[0] = '\0';
+   sent_msgs_registered = TRUE;
+   g_engfuncs.pfnMessageBegin = sent_MessageBegin;
+   g_engfuncs.pfnMessageEnd = sent_MessageEnd;
+   g_engfuncs.pfnWriteByte = sent_WriteByte;
+   g_engfuncs.pfnWriteShort = sent_WriteShort;
+   g_engfuncs.pfnWriteCoord = sent_WriteCoord;
+   g_engfuncs.pfnWriteString = sent_WriteString;
+   g_engfuncs.pfnServerPrint = sent_ServerPrint;
+   g_engfuncs.pfnAlertMessage = sent_AlertMessage;
+   g_engfuncs.pfnParticleEffect = sent_ParticleEffect;
+   g_engfuncs.pfnRegUserMsg = sent_RegUserMsg;
+   gpMetaUtilFuncs->pfnGetUserMsgID = sent_GetUserMsgID;
+   gpGamedllFuncs->dllapi_table->pfnCmdStart = sent_CmdStart;
+   gpGamedllFuncs->dllapi_table->pfnCmdEnd = sent_CmdEnd;
 }
 
 // Helper: set up an edict that IsAlive() returns TRUE for
@@ -87,10 +184,12 @@ static int test_getgamedir(void)
    ASSERT_STR(result, "gearbox");
    PASS();
 
-   TEST("empty string does not crash");
+   TEST("empty string stays empty");
    mock_gamedir_value = "";
-   GetGameDir(result);
-   // just verify no crash; result content is unspecified
+   // a read before the start of the buffer would copy the 'x'
+   result[0] = 'x';
+   GetGameDir(result + 1);
+   ASSERT_STR(result, "x");
    PASS();
 
    return 0;
@@ -1358,9 +1457,11 @@ static int test_bot_inline_funcs(void)
    mock_reset();
 
    // --- UTIL_SelectItem ---
-   TEST("UTIL_SelectItem: no crash");
+   TEST("UTIL_SelectItem: sends weapon name as client command");
    edict_t *e = mock_alloc_edict();
+   record_sent();
    UTIL_SelectItem(e, "weapon_shotgun");
+   ASSERT_STR(sent, "<command 1: weapon_shotgun NULL NULL>");
    PASS();
 
    // --- BotFixIdealPitch ---
@@ -1377,8 +1478,10 @@ static int test_bot_inline_funcs(void)
    PASS();
 
    // --- UTIL_ParticleEffect ---
-   TEST("UTIL_ParticleEffect: no crash");
+   TEST("UTIL_ParticleEffect: passes all arguments to engine");
+   record_sent();
    UTIL_ParticleEffect(Vector(10, 20, 30), Vector(0, 0, 1), 5, 10);
+   ASSERT_STR(sent, "<particles at 10,20,30 dir 0,0,1 color 5 count 10>");
    PASS();
 
    // --- UTIL_GetOrigin: non-BSP path (line 112) ---
@@ -1770,26 +1873,33 @@ static int test_draw_beam(void)
    printf("UTIL_DrawBeam:\n");
    mock_reset();
 
-   Vector start(0, 0, 0);
-   Vector end(100, 100, 100);
+   Vector start(1, 2, 3);
+   Vector end(4, 5, 6);
+   m_spriteTexture = 7;
 
-   TEST("NULL pEnemy -> MSG_ALL path, no crash");
-   UTIL_DrawBeam(NULL, start, end, 10, 0, 255, 0, 0, 128, 5);
+   TEST("NULL pEnemy -> beam is sent to all");
+   record_sent();
+   UTIL_DrawBeam(NULL, start, end, 11, 12, 13, 14, 15, 16, 17);
+   ASSERT_STR(sent, "[dest=2 type=23 to=-1 b0 c1 c2 c3 c4 c5 c6 s7 b1 b10 b10 b11 b12 b13 b14 b15 b16 b17]");
    PASS();
 
    edict_t *p = mock_alloc_edict(); // index 1
    gpGlobals->maxClients = 32;
 
-   TEST("valid player pEnemy -> MSG_ONE path, no crash");
-   UTIL_DrawBeam(p, start, end, 10, 0, 0, 255, 0, 128, 5);
+   TEST("valid player pEnemy -> beam is sent to that player");
+   record_sent();
+   UTIL_DrawBeam(p, start, end, 11, 12, 13, 14, 15, 16, 17);
+   ASSERT_STR(sent, "[dest=1 type=23 to=1 b0 c1 c2 c3 c4 c5 c6 s7 b1 b10 b10 b11 b12 b13 b14 b15 b16 b17]");
    PASS();
 
-   TEST("out-of-range ENTINDEX -> early return");
+   TEST("out-of-range ENTINDEX -> nothing is sent");
+   record_sent();
    edict_t *e_high = &mock_edicts[40];
    memset(e_high, 0, sizeof(*e_high));
    e_high->v.pContainingEntity = e_high;
    // ENTINDEX(e_high)=40, 40-1=39 >= maxClients=32, should early return
    UTIL_DrawBeam(e_high, start, end, 10, 0, 0, 0, 255, 128, 5);
+   ASSERT_STR(sent, "");
    PASS();
 
    return 0;
@@ -1799,14 +1909,6 @@ static int test_draw_beam(void)
 // ClientPrint tests
 // ============================================================
 
-static int mock_msg_id_return_val;
-static int mock_mutil_GetUserMsgID_configurable(plid_t plid, const char *msgname, int *size)
-{
-   (void)plid; (void)msgname;
-   if (size) *size = -1;
-   return mock_msg_id_return_val;
-}
-
 static int test_client_print(void)
 {
    printf("ClientPrint:\n");
@@ -1814,16 +1916,17 @@ static int test_client_print(void)
 
    edict_t *p = mock_alloc_edict();
 
-   TEST("basic call does not crash");
-   ClientPrint(p, 1, "test message");
+   TEST("sends TextMsg with destination and text to the player");
+   record_sent();
+   ClientPrint(p, 3, "test message");
+   ASSERT_STR(sent, "[dest=1 type=77 to=1 b3 'test message']");
    PASS();
 
-   TEST("GET_USER_MSG_ID returns 0 -> REG_USER_MSG fallback");
-   mock_msg_id_return_val = 0;
-   gpMetaUtilFuncs->pfnGetUserMsgID = mock_mutil_GetUserMsgID_configurable;
-   ClientPrint(p, 1, "fallback test");
-   // Restore
-   mock_msg_id_return_val = 1;
+   TEST("TextMsg without id is registered before use");
+   record_sent();
+   sent_msgs_registered = FALSE;
+   ClientPrint(p, 3, "fallback test");
+   ASSERT_STR(sent, "<register TextMsg -1>[dest=1 type=77 to=1 b3 'fallback test']");
    PASS();
 
    return 0;
@@ -1842,12 +1945,16 @@ static int test_log_printf(void)
    printf("UTIL_LogPrintf:\n");
    mock_reset();
 
-   TEST("basic call with format args does not crash");
+   TEST("formatted text goes to server log");
+   record_sent();
    UTIL_LogPrintf((char *)"test %s %d\n", "message", 42);
+   ASSERT_STR(sent, "<log test message 42\n>");
    PASS();
 
    TEST("empty string");
+   record_sent();
    UTIL_LogPrintf((char *)"");
+   ASSERT_STR(sent, "<log >");
    PASS();
 
    return 0;
@@ -1869,12 +1976,16 @@ static int test_console_printf(void)
    printf("UTIL_ConsolePrintf:\n");
    mock_reset();
 
+   g_engfuncs.pfnServerPrint = mock_pfnServerPrint_capture;
+
    TEST("short message with trailing newline");
    UTIL_ConsolePrintf("hello %s\n", "world");
+   ASSERT_STR(server_print_text, "[jk_botti] hello world\n");
    PASS();
 
    TEST("short message without trailing newline (auto-appended)");
    UTIL_ConsolePrintf("no newline");
+   ASSERT_STR(server_print_text, "[jk_botti] no newline\n");
    PASS();
 
    TEST("long message truncation (fill near buffer limit)");
@@ -1882,10 +1993,12 @@ static int test_console_printf(void)
    memset(longmsg, 'A', sizeof(longmsg) - 1);
    longmsg[sizeof(longmsg) - 1] = '\0';
    UTIL_ConsolePrintf("%s", longmsg);
+   ASSERT_INT((int)strlen(server_print_text), 511);
+   ASSERT_INT((int)strspn(server_print_text + strlen("[jk_botti] "), "A"), 499);
+   ASSERT_STR(server_print_text + 509, "A\n");
    PASS();
 
    TEST("newline is added when there is just enough room");
-   g_engfuncs.pfnServerPrint = mock_pfnServerPrint_capture;
    longmsg[512 - 2 - strlen("[jk_botti] ")] = '\0';
    UTIL_ConsolePrintf("%s", longmsg);
    ASSERT_INT((int)strlen(server_print_text), 511);
@@ -1917,12 +2030,17 @@ static int test_select_weapon(void)
    edict_t *p = mock_alloc_edict();
    p->v.v_angle = Vector(0, 90, 0);
 
-   TEST("basic call does not crash");
+   TEST("weapon index goes to game in an otherwise idle command");
+   record_sent();
    UTIL_SelectWeapon(p, 5);
+   ASSERT_STR(sent, "<cmdstart 1: weapon 5 angles 0,90,0 move 0,0,0 msec 0 buttons 0 impulse 0><cmdend 1>");
    PASS();
 
    TEST("call with different weapon index");
+   p->v.v_angle = Vector(10, 45, 0);
+   record_sent();
    UTIL_SelectWeapon(p, 17);
+   ASSERT_STR(sent, "<cmdstart 1: weapon 17 angles 10,45,0 move 0,0,0 msec 0 buttons 0 impulse 0><cmdend 1>");
    PASS();
 
    return 0;
@@ -2203,6 +2321,8 @@ static int test_fvisible_enemy(void)
 // UTIL_HostSay tests
 // ============================================================
 
+static const char *mock_receiver_team;
+
 static int test_host_say(void)
 {
    printf("UTIL_HostSay:\n");
@@ -2218,32 +2338,53 @@ static int test_host_say(void)
    mock_set_classname(receiver, "player");
    receiver->v.netname = (string_t)(long)"OtherPlayer";
 
-   // Use team mock
-   mock_team_return_val = (char *)"blue";
-   g_engfuncs.pfnInfoKeyValue = mock_pfnInfoKeyValue_team;
+   // Everyone is in team blue, except receiver when so set
+   mock_receiver_team = "blue";
+   g_engfuncs.pfnGetInfoKeyBuffer = [](edict_t *e) -> char * { return (char *)e; };
+   g_engfuncs.pfnInfoKeyValue = [](char *infobuffer, char *) -> char * {
+      return (char *)(ENTINDEX((edict_t *)infobuffer) == 2 ? mock_receiver_team : "blue");
+   };
 
-   TEST("whitespace-only message -> early return");
+   TEST("whitespace-only message -> nothing is sent");
    char ws_msg[] = "   \t  ";
+   record_sent();
    UTIL_HostSay(sender, 0, ws_msg);
+   ASSERT_STR(sent, "");
    PASS();
 
-   TEST("normal say message, no crash");
+   TEST("normal say goes to others, sender, console and log");
    char msg[] = "Hello everyone!";
+   record_sent();
    UTIL_HostSay(sender, 0, msg);
+   ASSERT_STR(sent, "[dest=1 type=76 to=2 b1 '\002TestBot: Hello everyone!\n']"
+                    "[dest=1 type=76 to=1 b1 '\002TestBot: Hello everyone!\n']"
+                    "<print \002TestBot: Hello everyone!\n>"
+                    "<log \"TestBot<1><MOCK><1>\" say \"Hello everyone!\"\n>");
    PASS();
 
    TEST("team say with is_team_play");
    is_team_play = TRUE;
    char team_msg[] = "Team message";
+   record_sent();
    UTIL_HostSay(sender, 1, team_msg);
    is_team_play = FALSE;
+   ASSERT_STR(sent, "[dest=1 type=76 to=2 b1 '\002(TEAM) TestBot: Team message\n']"
+                    "[dest=1 type=76 to=1 b1 '\002(TEAM) TestBot: Team message\n']"
+                    "<print \002(TEAM) TestBot: Team message\n>"
+                    "<log \"TestBot<1><MOCK><blue>\" say_team \"Team message\"\n>");
    PASS();
 
-   TEST("non-team say with is_team_play");
+   TEST("non-team say with is_team_play goes to other team too");
    is_team_play = TRUE;
+   mock_receiver_team = "red";
    char say_msg[] = "Public message";
+   record_sent();
    UTIL_HostSay(sender, 0, say_msg);
    is_team_play = FALSE;
+   ASSERT_STR(sent, "[dest=1 type=76 to=2 b1 '\002TestBot: Public message\n']"
+                    "[dest=1 type=76 to=1 b1 '\002TestBot: Public message\n']"
+                    "<print \002TestBot: Public message\n>"
+                    "<log \"TestBot<1><MOCK><blue>\" say \"Public message\"\n>");
    PASS();
 
    TEST("long message truncation");
@@ -2256,35 +2397,27 @@ static int test_host_say(void)
    ASSERT_STR(server_print_text + 125, "X\n");
    PASS();
 
-   TEST("GET_USER_MSG_ID returns 0 -> REG_USER_MSG fallback");
-   mock_msg_id_return_val = 0;
-   gpMetaUtilFuncs->pfnGetUserMsgID = mock_mutil_GetUserMsgID_configurable;
+   TEST("SayText without id is registered before use");
    char msg2[] = "reg fallback";
+   record_sent();
+   sent_msgs_registered = FALSE;
    UTIL_HostSay(sender, 0, msg2);
-   mock_msg_id_return_val = 1;
+   ASSERT_PTR_EQ(strstr(sent, "<register SayText -1>[dest=1 type=76 to=2 "), sent);
    PASS();
 
    TEST("team mismatch skips receiver in team-only mode");
-   // Set up different teams: sender=blue, receiver=red
-   static int mock_team_call_count;
-   mock_team_call_count = 0;
-   // We need InfoKeyValue to return different values per edict.
-   // Use a lambda-compatible static approach:
-   g_engfuncs.pfnInfoKeyValue = [](char *infobuffer, char *key) -> char * {
-      (void)infobuffer; (void)key;
-      // GetInfoKeyBuffer returns the same static buffer for all edicts,
-      // so we differentiate by call order: UTIL_GetTeam is called for
-      // sender first, then for each receiver.
-      static char blue[] = "blue";
-      static char red[] = "red";
-      mock_team_call_count++;
-      // Odd calls = sender (blue), even calls = receiver (red)
-      return (mock_team_call_count % 2 == 1) ? blue : red;
-   };
+   edict_t *teammate = mock_alloc_edict(); // index 3
+   mock_set_classname(teammate, "player");
+   teammate->v.netname = (string_t)(long)"TeamMate";
+   mock_receiver_team = "red";
    is_team_play = TRUE;
    char team_diff_msg[] = "team diff";
+   record_sent();
    UTIL_HostSay(sender, 1, team_diff_msg);
    is_team_play = FALSE;
+   ASSERT_PTR_NULL(strstr(sent, "to=2"));
+   ASSERT_PTR_EQ(strstr(sent, "[dest=1 type=76 to=3 b1 '\002(TEAM) TestBot: team diff\n']"
+                              "[dest=1 type=76 to=1 "), sent);
    PASS();
 
    return 0;
