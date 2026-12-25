@@ -628,7 +628,18 @@ static int test_IsValidSecondaryAttack(void)
    TEST("always_in_range bypasses distance check");
    bot.m_rgAmmo[8] = 5;
    bot.m_rgAmmo[1] = 50;
-   ASSERT_INT(IsValidSecondaryAttack(bot, *mp5, 50.0, 0.0, TRUE), TRUE);
+   // beyond secondary_max_distance=700, but a grenade can still reach it
+   ASSERT_INT(IsValidSecondaryAttack(bot, *mp5, 800.0, 0.0, FALSE), FALSE);
+   ASSERT_INT(IsValidSecondaryAttack(bot, *mp5, 800.0, 0.0, TRUE), TRUE);
+   PASS();
+
+   TEST("MP5 launch angle is checked at the same eye level");
+   ASSERT_INT(IsValidSecondaryAttack(bot, *mp5, 50.0, 0.0, TRUE), FALSE);
+   ASSERT_INT(IsValidSecondaryAttack(bot, *mp5, 1700.0, 0.0, TRUE), FALSE);
+   PASS();
+
+   TEST("MP5 without target position skips launch angle check");
+   ASSERT_INT(IsValidSecondaryAttack(bot, *mp5, 0.0, 0.0, TRUE), TRUE);
    PASS();
 
    TEST("iAmmo2=-1 with secondary_use_primary_ammo: no OOB, uses primary");
@@ -1160,6 +1171,24 @@ static int test_MP5_launch_angle(void)
    // distance=2000 is not < 2000, so loop exhausts -> too far
    angle = ValveWeaponMP5_GetBestLaunchAngleByDistanceAndHeight(2000.0, 0.0);
    ASSERT_TRUE(angle < -90.0);
+   PASS();
+
+   TEST("impossible table entries are not interpolated -> -99");
+   angle = ValveWeaponMP5_GetBestLaunchAngleByDistanceAndHeight(350.0, 300.0);
+   ASSERT_FLOAT_NEAR(angle, -99.0f, 0.01f);
+   angle = ValveWeaponMP5_GetBestLaunchAngleByDistanceAndHeight(600.0, 500.0);
+   ASSERT_FLOAT_NEAR(angle, -99.0f, 0.01f);
+   angle = ValveWeaponMP5_GetBestLaunchAngleByDistanceAndHeight(1700.0, 0.0);
+   ASSERT_FLOAT_NEAR(angle, -99.0f, 0.01f);
+   PASS();
+
+   TEST("impossible table entries with zero weight are ignored");
+   // distance=1000, height=600 is an exact entry next to -99 entries
+   angle = ValveWeaponMP5_GetBestLaunchAngleByDistanceAndHeight(1000.0, 600.0);
+   ASSERT_FLOAT_NEAR(angle, -59.0f, 0.01f);
+   // distance=1400 is the last usable column
+   angle = ValveWeaponMP5_GetBestLaunchAngleByDistanceAndHeight(1400.0, 0.0);
+   ASSERT_FLOAT_NEAR(angle, -29.6f, 0.01f);
    PASS();
 
    return 0;
