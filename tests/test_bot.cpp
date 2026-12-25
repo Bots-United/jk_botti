@@ -3808,6 +3808,40 @@ static int test_BotCheckLogoSpraying_right_wall(void)
    return 0;
 }
 
+static int test_BotCheckLogoSpraying_directions(void)
+{
+   TEST("BotCheckLogoSpraying: wall is searched around the bot");
+   for (int wall = -90; wall <= 180; wall += 90)
+   {
+      if (wall == 0)
+         continue;
+
+      setup_engine_funcs();
+      edict_t *e = mock_alloc_edict();
+      bot_t bot;
+      setup_bot_for_test(bot, e);
+      e->v.v_angle = Vector(20, 90, 0);
+      e->v.ideal_yaw = 45;
+      bot.b_spray_logo = TRUE;
+      bot.f_spray_logo_time = gpGlobals->time;
+
+      // vectors of some other player
+      gpGlobals->v_forward = Vector(0, 0, 1);
+      gpGlobals->v_right = Vector(0, 0, -1);
+
+      static Vector v_wall;
+      v_wall = UTIL_AnglesToForward(Vector(0, 90 + wall, 0));
+      mock_trace_hull_fn = [](const float *v1, const float *v2, int, int, edict_t *, TraceResult *ptr) {
+         ptr->flFraction = (DotProduct(Vector(v2) - Vector(v1), v_wall) > 90.0f) ? 0.5f : 1.0f;
+      };
+      BotCheckLogoSpraying(bot);
+      ASSERT_FLOAT_NEAR(UTIL_WrapAngle(e->v.ideal_yaw - (90 + wall)), 0.0f, 0.1f);
+      ASSERT_TRUE(bot.b_spray_logo);
+   }
+   PASS();
+   return 0;
+}
+
 static int test_BotCheckLogoSpraying_floor(void)
 {
    TEST("BotCheckLogoSpraying: no walls -> floor spray");
@@ -3917,6 +3951,27 @@ static int test_BotJustWanderAround_tripmine_runaway(void)
    ASSERT_FLOAT(bot.f_move_speed, 0.0f);
    ASSERT_FALSE(bot.b_see_tripmine);
 
+   PASS();
+   return 0;
+}
+
+static int test_BotJustWanderAround_tripmine_direction(void)
+{
+   TEST("BotJustWanderAround: turns directly away from tripmine");
+   for (int yaw = -180; yaw < 180; yaw += 45)
+   {
+      setup_engine_funcs();
+      edict_t *e = mock_alloc_edict();
+      bot_t bot;
+      setup_bot_for_test(bot, e);
+      bot.f_find_item = gpGlobals->time + 999;
+      e->v.ideal_yaw = yaw;
+      bot.b_see_tripmine = TRUE;
+      bot.tripmine_edict = mock_alloc_edict();
+      bot.v_tripmine = Vector(100, 100, 0);
+      BotJustWanderAround(bot, 10.0f);
+      ASSERT_FLOAT_NEAR(e->v.ideal_yaw, -135.0f, 0.1f);
+   }
    PASS();
    return 0;
 }
@@ -6307,6 +6362,7 @@ int main(void)
    fail |= test_BotCheckLogoSpraying_not_spraying();
    fail |= test_BotCheckLogoSpraying_forward_wall();
    fail |= test_BotCheckLogoSpraying_right_wall();
+   fail |= test_BotCheckLogoSpraying_directions();
    fail |= test_BotCheckLogoSpraying_floor();
 
    // BotLookForGrenades
@@ -6369,6 +6425,7 @@ int main(void)
    // BotJustWanderAround
    fail |= test_BotJustWanderAround_edge_jump();
    fail |= test_BotJustWanderAround_tripmine_runaway();
+   fail |= test_BotJustWanderAround_tripmine_direction();
    fail |= test_BotJustWanderAround_health_station_active();
    fail |= test_BotJustWanderAround_health_station_timeout();
    fail |= test_BotJustWanderAround_hev_station_active();

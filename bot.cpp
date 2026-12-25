@@ -1923,15 +1923,17 @@ static void BotCheckLogoSpraying(bot_t &pBot)
    if (pBot.b_spray_logo)  // trying to spray a logo?
    {
       Vector v_src, v_dest, angle;
+      Vector v_forward, v_right, v_up;
       TraceResult tr;
 
       // find the nearest wall to spray logo on (or floor)...
 
       angle = pEdict->v.v_angle;
       angle.x = 0;  // pitch is level horizontally
+      UTIL_MakeVectorsPrivate(angle, v_forward, v_right, v_up);
 
       v_src = pEdict->v.origin + pEdict->v.view_ofs;
-      v_dest = v_src + UTIL_AnglesToForward(angle) * 100;
+      v_dest = v_src + v_forward * 100;
 
       UTIL_TraceMove( v_src, v_dest, dont_ignore_monsters,
                       pEdict->v.pContainingEntity, &tr);
@@ -1941,11 +1943,11 @@ static void BotCheckLogoSpraying(bot_t &pBot)
          // already facing the correct yaw, just set pitch...
          pEdict->v.idealpitch = RANDOM_FLOAT2(0.0, 30.0) - 15.0;
       }
-      else if (!BotCheckLogoSpraying_TraceWallDirection(pEdict, v_src, gpGlobals->v_right, 100))  // to the right
+      else if (!BotCheckLogoSpraying_TraceWallDirection(pEdict, v_src, v_right, 100))  // to the right
       {
-         if (!BotCheckLogoSpraying_TraceWallDirection(pEdict, v_src, gpGlobals->v_right * -1, 100))  // to the left
+         if (!BotCheckLogoSpraying_TraceWallDirection(pEdict, v_src, v_right * -1, 100))  // to the left
          {
-            if (!BotCheckLogoSpraying_TraceWallDirection(pEdict, v_src, gpGlobals->v_forward * -1, 100))  // behind
+            if (!BotCheckLogoSpraying_TraceWallDirection(pEdict, v_src, v_forward * -1, 100))  // behind
             {
                // on the ground...
 
@@ -2234,12 +2236,8 @@ static qboolean BotJustWander_HandleTripmines(bot_t &pBot)
       }
       else  // run away!!!
       {
-         Vector tripmine_angles;
-
-         tripmine_angles = UTIL_VecToAngles( pBot.v_tripmine - pEdict->v.origin );
-
          // face away from the tripmine
-         pEdict->v.ideal_yaw += 180;  // rotate 180 degrees
+         pEdict->v.ideal_yaw = UTIL_VecToAngles( pEdict->v.origin - pBot.v_tripmine ).y;
 
          BotFixIdealYaw(pEdict);
 
