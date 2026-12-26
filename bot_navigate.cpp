@@ -2553,6 +2553,20 @@ qboolean BotIsAboveLadder(const bot_t &pBot)
 }
 
 
+// Horizontal way to the nearest part of the ladder where bot is going, zero when there is none.
+Vector BotOffsetToLadder(const bot_t &pBot)
+{
+   const edict_t *pLadder = FindLadderAtWaypoint(pBot.curr_waypoint_index);
+   const Vector &v_origin = pBot.pEdict->v.origin;
+
+   if (FNullEnt(pLadder))
+      return Vector(0, 0, 0);
+
+   return Vector(fminf(fmaxf(v_origin.x, pLadder->v.absmin.x), pLadder->v.absmax.x) - v_origin.x,
+                 fminf(fmaxf(v_origin.y, pLadder->v.absmin.y), pLadder->v.absmax.y) - v_origin.y, 0);
+}
+
+
 // Let others off the ladder before getting on it, there is no room to pass.
 qboolean BotWaitForLadder(bot_t &pBot)
 {
@@ -2588,17 +2602,10 @@ qboolean BotWaitForLadder(bot_t &pBot)
    const float distance = v_away.Length();
 
    // waypoint can be in front of the ladder, with bot between them
-   if (!FNullEnt(pLadder))
-   {
-      Vector v_from_ladder = pEdict->v.origin;
+   const Vector v_ladder = BotOffsetToLadder(pBot);
 
-      v_from_ladder.x -= fminf(fmaxf(pEdict->v.origin.x, pLadder->v.absmin.x), pLadder->v.absmax.x);
-      v_from_ladder.y -= fminf(fmaxf(pEdict->v.origin.y, pLadder->v.absmin.y), pLadder->v.absmax.y);
-      v_from_ladder.z = 0;
-
-      if (v_from_ladder.Length() >= 1.0f)
-         v_away = v_from_ladder;
-   }
+   if (v_ladder.Length() >= 1.0f)
+      v_away = -v_ladder;
 
    pBot.f_move_speed = 0;
 

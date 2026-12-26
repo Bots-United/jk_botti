@@ -7368,6 +7368,29 @@ static int test_ladder_surface(void)
    ASSERT_FALSE(BotIsAboveLadder(bot));
    PASS();
 
+   TEST("ladder: way to the ladder of the waypoint");
+   {
+      static const struct { float x, y, dx, dy; } places[] = {
+         { -60, 0, -1, 0 }, { 60, 0, 1, 0 }, { 18, 60, 0, 1 }, { -60, -60, -1, -1 }, { 18, 0, 0, 0 } };
+
+      pEdict = setup_climbing_bot(bot, LADDER_DOWN);
+      setup_waypoint(0, Vector(0, 0, 480), W_FL_LADDER);
+      for (const auto &c : places)
+      {
+         const Vector &v_min = climbed_ladder->v.absmin, &v_max = climbed_ladder->v.absmax;
+
+         pEdict->v.origin = Vector(c.x, c.y, 300);
+         const Vector v_offset = BotOffsetToLadder(bot);
+         ASSERT_FLOAT(v_offset.x, c.dx == 0 ? 0 : (c.dx < 0 ? v_min.x : v_max.x) - c.x);
+         ASSERT_FLOAT(v_offset.y, c.dy == 0 ? 0 : (c.dy < 0 ? v_min.y : v_max.y) - c.y);
+         ASSERT_FLOAT(v_offset.z, 0);
+      }
+      waypoints[0].origin.x = 100;
+      pEdict->v.origin = Vector(-60, 0, 300);
+      ASSERT_TRUE(BotOffsetToLadder(bot).is_zero_vector());
+   }
+   PASS();
+
    TEST("ladder: ladders that bot does not touch are ignored");
    {
       static const float offsets[6][3] = { {100,0,0}, {-100,0,0}, {0,100,0}, {0,-100,0}, {0,0,1100}, {0,0,-1100} };
