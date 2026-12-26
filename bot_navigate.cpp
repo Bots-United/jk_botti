@@ -3371,6 +3371,25 @@ qboolean BotJumpHurtsAtEdge(const bot_t &pBot, const Vector &v_move_dir)
 }
 
 
+// Is the floor missing this far away, so that bot gets hurt by falling there with this velocity?
+qboolean BotFallHurtsAhead(const bot_t &pBot, const Vector &v_offset, const Vector &v_velocity)
+{
+   edict_t *pEdict = pBot.pEdict;
+   const qboolean is_ducked = FBitSet(pEdict->v.flags, FL_DUCKING);
+   const Vector v_ahead = pEdict->v.origin + v_offset;
+   TraceResult tr;
+
+   // floor one step lower is enough, edges can be sloped
+   UTIL_TraceDuck(v_ahead, v_ahead - Vector(0, 0, is_ducked ? 18 : 18 + 18), ignore_monsters, pEdict->v.pContainingEntity, &tr);
+   if (tr.fStartSolid || tr.flFraction < 1.0f)
+      return FALSE;
+
+   UTIL_TraceDuck(pEdict->v.origin, v_ahead, ignore_monsters, pEdict->v.pContainingEntity, &tr);
+
+   return tr.flFraction >= 1.0f && JumpFallHurts(v_ahead, v_velocity, is_ducked ? head_hull : human_hull, pEdict);
+}
+
+
 qboolean BotEdgeRight( bot_t &pBot, const Vector &v_move_dir )
 {
    edict_t *pEdict = pBot.pEdict;

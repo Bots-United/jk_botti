@@ -93,6 +93,7 @@ extern int submod_id;
 typedef struct
 {
    Vector absmin, absmax;
+   qboolean hurts;
 } jump_hazard_t;
 
 // Straight line between two waypoints
@@ -188,6 +189,7 @@ static void JumpFindHazards(void)
 
          jump_hazards[num_jump_hazards].absmin = pent->v.absmin;
          jump_hazards[num_jump_hazards].absmax = pent->v.absmax;
+         jump_hazards[num_jump_hazards].hurts = (i == 0);
          num_jump_hazards++;
       }
    }
@@ -197,7 +199,7 @@ static void JumpFindHazards(void)
 }
 
 
-static qboolean JumpIsHazard(const Vector &v_origin)
+static const jump_hazard_t *JumpFindHazardAt(const Vector &v_origin)
 {
    if (num_jump_hazards < 0)
       JumpFindHazards();
@@ -209,10 +211,16 @@ static qboolean JumpIsHazard(const Vector &v_origin)
       if (v_origin.x + 16 > h.absmin.x && v_origin.x - 16 < h.absmax.x &&
           v_origin.y + 16 > h.absmin.y && v_origin.y - 16 < h.absmax.y &&
           v_origin.z + 36 > h.absmin.z && v_origin.z - 36 < h.absmax.z)
-         return TRUE;
+         return &h;
    }
 
-   return FALSE;
+   return NULL;
+}
+
+
+static qboolean JumpIsHazard(const Vector &v_origin)
+{
+   return JumpFindHazardAt(v_origin) != NULL;
 }
 
 
@@ -310,6 +318,51 @@ qboolean JumpFindLanding(const Vector &v_start, const Vector &v_velocity, IGNORE
    }
 
    return FALSE;
+}
+
+
+// Does player get hurt by landing? Water, ladder, teleport and push stop the fall.
+qboolean JumpFallHurts(const Vector &v_start, const Vector &v_velocity, int hull, edict_t *pSkip)
+{
+   const float gravity = CVAR_GET_FLOAT("sv_gravity");
+   const Vector v_feet(0, 0, (hull == head_hull) ? -17 : -35);
+   Vector v_pos = v_start, v_speed = v_velocity;
+   TraceResult tr;
+
+   for (float t = 0.0f; t < JUMP_MAX_FLIGHT_TIME; t += JUMP_FLIGHT_STEP)
+   {
+      Vector v_to = v_pos + v_speed * JUMP_FLIGHT_STEP;
+      v_to.z -= 0.5f * gravity * JUMP_FLIGHT_STEP * JUMP_FLIGHT_STEP;
+
+      UTIL_TraceHull(v_pos, v_to, ignore_monsters, hull, pSkip, &tr);
+
+      if (tr.fStartSolid || tr.fAllSolid)
+         return FALSE;
+
+      v_pos = tr.vecEndPos;
+      v_speed.z -= gravity * JUMP_FLIGHT_STEP * tr.flFraction;
+
+      const jump_hazard_t *pHazard = JumpFindHazardAt(v_pos);
+      if (pHazard != NULL)
+         return pHazard->hurts;
+
+      const int contents = POINT_CONTENTS(v_pos + v_feet);
+      if (contents == CONTENTS_WATER)
+         return FALSE;
+      if (contents == CONTENTS_LAVA || contents == CONTENTS_SLIME)
+         return TRUE;
+
+      if (tr.flFraction < 1.0f)
+      {
+         if (tr.vecPlaneNormal.z > 0.1f)
+            return -v_speed.z > FALL_HURT_SPEED;
+
+         // slide along the wall
+         v_speed = v_speed - tr.vecPlaneNormal * DotProduct(v_speed, tr.vecPlaneNormal);
+      }
+   }
+
+   return TRUE;
 }
 
 

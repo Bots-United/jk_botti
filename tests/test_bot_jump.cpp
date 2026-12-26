@@ -2677,6 +2677,69 @@ static int test_find_landing(void)
    return 0;
 }
 
+static struct { float x1, x2; int contents; } fall_liquid;
+
+static int liquid_on_floor(const float *origin)
+{
+   return origin[0] > fall_liquid.x1 && origin[0] < fall_liquid.x2 && origin[2] < boxes[BOX_LOWER].maxs[2] + 40 ? fall_liquid.contents : CONTENTS_EMPTY;
+}
+
+static int test_fall_hurts(void)
+{
+   const struct { const char *name; float depth, up_speed; int hull; float wall; const char *entity; float x1, x2; int contents; qboolean hurts; } cases[] = {
+      { "JumpFallHurts: high ledge",                    300, 0,   human_hull, 0,  NULL, 0,   0,   0, TRUE },
+      { "JumpFallHurts: low ledge",                     180, 0,   human_hull, 0,  NULL, 0,   0,   0, FALSE },
+      { "JumpFallHurts: jump from low ledge",           180, 268, human_hull, 0,  NULL, 0,   0,   0, TRUE },
+      { "JumpFallHurts: high ledge, slides along wall", 300, 0,   human_hull, 90, NULL, 0,   0,   0, TRUE },
+      { "JumpFallHurts: low ledge, slides along wall",  180, 0,   human_hull, 90, NULL, 0,   0,   0, FALSE },
+      { "JumpFallHurts: high end of a duct",            300, 0,   head_hull,  0,  NULL, 0,   0,   0, TRUE },
+      { "JumpFallHurts: low end of a duct",             180, 0,   head_hull,  0,  NULL, 0,   0,   0, FALSE },
+      { "JumpFallHurts: water where bot lands",         300, 0,   human_hull, 0,  NULL, 200, 600, CONTENTS_WATER, FALSE },
+      { "JumpFallHurts: flies over the water",          300, 0,   human_hull, 0,  NULL, 0,   200, CONTENTS_WATER, TRUE },
+      { "JumpFallHurts: low fall to lava",              180, 0,   human_hull, 0,  NULL, 0,   600, CONTENTS_LAVA, TRUE },
+      { "JumpFallHurts: low fall to trigger_hurt",      180, 0,   human_hull, 0,  "trigger_hurt",     0, 0, 0, TRUE },
+      { "JumpFallHurts: ladder stops the fall",         300, 0,   human_hull, 0,  "func_ladder",      0, 0, 0, FALSE },
+      { "JumpFallHurts: teleport stops the fall",       300, 0,   human_hull, 0,  "trigger_teleport", 0, 0, 0, FALSE },
+      { "JumpFallHurts: push stops the fall",           300, 0,   human_hull, 0,  "trigger_push",     0, 0, 0, FALSE },
+   };
+
+   for (const auto &c : cases)
+   {
+      TEST(c.name);
+      setup_platforms(300, 0);
+      num_boxes = 0;
+      add_box(-600, -300, -1000, 0, 300, 0);
+      add_box(0, -300, -1000, 900, 300, -c.depth);
+      if (c.wall > 0)
+         add_box(c.wall, -300, -1000, c.wall + 20, 300, 300);
+      if (c.hull == head_hull)
+         add_box(-600, -300, 40, 60, 300, 300);
+      if (c.entity != NULL)
+      {
+         edict_t *pent = mock_alloc_edict();
+         mock_set_classname(pent, c.entity);
+         pent->v.solid = SOLID_TRIGGER;
+         pent->v.absmin = Vector(0, -300, -150);
+         pent->v.absmax = Vector(900, 300, -100);
+      }
+      fall_liquid = { c.x1, c.x2, c.contents };
+      mock_point_contents_fn = liquid_on_floor;
+      JumpLinksReset();
+
+      ASSERT_INT(JumpFallHurts(Vector(20, 0, c.hull == head_hull ? 19 : 37), Vector(300, 0, c.up_speed), c.hull, NULL), c.hurts);
+      PASS();
+   }
+
+   TEST("JumpFallHurts: no floor, and no way there");
+   setup_platforms(300, 0);
+   num_boxes = 0;
+   add_box(-600, -300, -1000, 0, 300, 0);
+   ASSERT_TRUE(JumpFallHurts(Vector(20, 0, 37), Vector(300, 0, 0), human_hull, NULL));
+   ASSERT_FALSE(JumpFallHurts(Vector(-20, 0, 19), Vector(300, 0, 0), human_hull, NULL));
+   PASS();
+   return 0;
+}
+
 // ============================================================
 // Long jump in combat
 // ============================================================
@@ -3029,6 +3092,7 @@ int main(void)
    fail |= test_gauss_combat_conditions();
    fail |= test_gauss_combat_gives_up();
    fail |= test_find_landing();
+   fail |= test_fall_hurts();
 
    fail |= test_longjump_dodge();
    fail |= test_longjump_clear_side();

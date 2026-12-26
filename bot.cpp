@@ -2289,6 +2289,30 @@ static void BotJustWander_HandleStationsAndLifts(bot_t &pBot, float moved_distan
 }
 
 
+// Is this the direction to the place where bot wants to go?
+static qboolean BotIsOnItsWay(const bot_t &pBot, const Vector &v_velocity)
+{
+   if (pBot.pBotPickupItem == NULL && pBot.curr_waypoint_index == -1)
+      return TRUE;
+
+   const Vector v_target = pBot.pBotPickupItem != NULL ? UTIL_GetOrigin(pBot.pBotPickupItem) : waypoints[pBot.curr_waypoint_index].origin;
+   const Vector v_way = v_target - pBot.pEdict->v.origin;
+
+   return DotProduct(v_way.Make2D().Normalize(), v_velocity.Make2D().Normalize()) > 0.8f;
+}
+
+
+static qboolean BotJumpHurts(const bot_t &pBot)
+{
+   edict_t *pEdict = pBot.pEdict;
+   Vector v_velocity = pEdict->v.velocity;
+
+   v_velocity.z = JUMP_UP_SPEED;
+
+   return JumpFallHurts(pEdict->v.origin + Vector(0, 0, 1), v_velocity, FBitSet(pEdict->v.flags, FL_DUCKING) ? head_hull : human_hull, pEdict);
+}
+
+
 static void BotJustWanderAround(bot_t &pBot, float moved_distance)
 {
    edict_t *pEdict = pBot.pEdict;
@@ -2298,16 +2322,18 @@ static void BotJustWanderAround(bot_t &pBot, float moved_distance)
    // logo spraying...
    BotCheckLogoSpraying(pBot);
 
+   BotFindItem_CheckTimeout(pBot);
+
    // Check if walking to edge.. jump for it!
    if(!FBitSet(pEdict->v.button, IN_DUCK) && !FBitSet(pEdict->v.button, IN_JUMP) && pBot.b_on_ground && !pBot.b_on_ladder &&
        !(pBot.curr_waypoint_index != -1 && waypoints[pBot.curr_waypoint_index].flags & (W_FL_LADDER | W_FL_LIFT_START | W_FL_LIFT_END | W_FL_TELEPORT)) &&
        !BotIsGoingToJumpLaunch(pBot) &&
-       pEdict->v.velocity.Length() > 50 && BotEdgeForward(pBot, pEdict->v.velocity) && !BotJumpHurtsAtEdge(pBot, pEdict->v.velocity))
+       pEdict->v.velocity.Length() > 50 && BotIsOnItsWay(pBot, pEdict->v.velocity) &&
+       BotEdgeForward(pBot, pEdict->v.velocity) && !BotJumpHurtsAtEdge(pBot, pEdict->v.velocity) &&
+       (pBot.pBotPickupItem == NULL || !BotJumpHurts(pBot)))
    {
       pEdict->v.button |= IN_JUMP;
    }
-
-   BotFindItem_CheckTimeout(pBot);
 
    // check if bot should look for items now or not...
    if (!BotIsLeavingWater(pBot) && pBot.f_find_item <= gpGlobals->time)
@@ -2651,6 +2677,12 @@ static void BotDoRandomJumpingAndDucking(bot_t &pBot, float moved_distance)
 
    if (BotDoRandomMovement_SelectAction(pBot, jump, duck))
       return;
+
+   if (jump && BotJumpHurts(pBot))
+   {
+      pBot.f_random_jump_time = gpGlobals->time + RANDOM_FLOAT2(0.3, 0.5); // don't try too often
+      return;
+   }
 
    BotDoRandomMovement_ExecuteAction(pBot, jump, duck);
 }
@@ -3010,6 +3042,43 @@ static qboolean BotCanBackAway(const bot_t &pBot)
 }
 
 
+// Turn back before an edge where the fall hurts.
+static void BotStopAtEdge(bot_t &pBot, float &f_strafe_speed)
+{
+   const edict_t *pEdict = pBot.pEdict;
+
+   if (pBot.pBotEnemy == NULL || !pBot.b_on_ground || pBot.b_on_ladder || pBot.b_in_water || FBitSet(pEdict->v.button, IN_JUMP) || BotIsUsingTeleport(pBot))
+      return;
+
+   // grenade is worse than most falls
+   if (pBot.f_grenade_found_time + 1.0f > gpGlobals->time)
+      return;
+
+   const Vector v_angle(0, pEdict->v.v_angle.y, 0);
+   const Vector v_forward = UTIL_AnglesToForward(v_angle), v_right = UTIL_AnglesToRight(v_angle);
+
+   // velocity after this frame, with sv_friction 4 and sv_accelerate 10
+   const float speed_scale = FBitSet(pEdict->v.flags, FL_DUCKING) ? 0.333f : 1.0f;
+   const Vector v_wish = (v_forward * pBot.f_move_speed + v_right * f_strafe_speed) * speed_scale;
+   const Vector v_dir = v_wish.Normalize();
+   Vector v_new = Vector(pEdict->v.velocity.x, pEdict->v.velocity.y, 0) * MAX(1.0f - 4.0f * pBot.f_frame_time, 0.0f);
+   const float add_speed = MIN(v_wish.Length() - DotProduct(v_new, v_dir), 10.0f * v_wish.Length() * pBot.f_frame_time);
+   if (add_speed > 0.0f)
+      v_new = v_new + v_dir * add_speed;
+
+   // stopping takes about 0.1 seconds
+   if (v_new.Length() < 1.0f || !BotFallHurtsAhead(pBot, v_new * 0.1f, v_new))
+      return;
+
+   const Vector v_back = v_new.Normalize() * -pBot.f_max_speed;
+
+   pBot.f_move_speed = DotProduct(v_back, v_forward);
+   f_strafe_speed = DotProduct(v_back, v_right);
+   pBot.f_move_direction = (pBot.f_move_speed < 0.0f) ? -1.0f : 1.0f;
+   pBot.f_strafe_direction = copysignf(pBot.f_strafe_direction, f_strafe_speed);
+}
+
+
 static void BotThinkFinalizeMovement(bot_t &pBot)
 {
    edict_t *pEdict = pBot.pEdict;
@@ -3054,6 +3123,8 @@ static void BotThinkFinalizeMovement(bot_t &pBot)
 
       f_strafe_speed = calc.x;
       pBot.f_move_speed = calc.y;
+
+      BotStopAtEdge(pBot, f_strafe_speed);
 
       if(0)
       {

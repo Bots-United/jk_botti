@@ -2336,6 +2336,88 @@ static int test_hearing_scenarios(void)
 }
 
 // ============================================================
+// High platform without a way down
+// ============================================================
+
+static qboolean has_fallen(void) { return bot_edict->v.origin.z < 200; }
+
+static void setup_platform(int seed)
+{
+   setup_world(seed);
+   add_box(-900, -300, -1000, 0, 300, 300);
+   add_box(-2000, -2000, -1000, 2000, 2000, 0);
+   for (int i = 0; i < 4; i++)
+   {
+      add_waypoint(i, -800 + 200 * i, 0, 336);
+      if (i > 0)
+         add_path(i - 1, i);
+   }
+}
+
+static int test_fall_hurts_ahead(void)
+{
+   const struct { const char *name; float depth, ceiling, wall; qboolean ducked, hurts; } cases[] = {
+      { "BotFallHurtsAhead: high ledge -> TRUE",               300, 0,  0,  FALSE, TRUE },
+      { "BotFallHurtsAhead: high ledge, ducked -> TRUE",       300, 0,  0,  TRUE,  TRUE },
+      { "BotFallHurtsAhead: low ledge -> FALSE",               150, 0,  0,  FALSE, FALSE },
+      { "BotFallHurtsAhead: low ledge, ducked -> FALSE",       150, 0,  0,  TRUE,  FALSE },
+      { "BotFallHurtsAhead: high end of a duct -> TRUE",       300, 40, 0,  TRUE,  TRUE },
+      { "BotFallHurtsAhead: low end of a duct -> FALSE",       150, 40, 0,  TRUE,  FALSE },
+      { "BotFallHurtsAhead: floor one step lower -> FALSE",    17,  0,  0,  FALSE, FALSE },
+      { "BotFallHurtsAhead: one step lower, ducked -> FALSE",  17,  0,  0,  TRUE,  FALSE },
+      { "BotFallHurtsAhead: edge is behind a wall -> FALSE",   300, 0,  20, FALSE, FALSE },
+   };
+
+   for (const auto &c : cases)
+   {
+      TEST(c.name);
+      setup_world(0);
+      add_box(-400, -200, -1100, 10, 200, 0);
+      add_box(10, -200, -1100, 800, 200, -c.depth);
+      if (c.ceiling > 0)
+         add_box(-400, -200, c.ceiling, 60, 200, 200);
+      if (c.wall > 0)
+         add_box(c.wall, -200, 0, c.wall + 2, 200, 100);
+      start_bot(Vector(0, 0, c.ducked ? 18 : 36));
+      bot_edict->v.origin = Vector(0, 0, c.ducked ? 18.1f : 36.1f);
+      bot_edict->v.flags = (bot_edict->v.flags & ~FL_DUCKING) | (c.ducked ? FL_DUCKING : 0);
+
+      const Vector v_offset(c.wall > 0 ? 60 : 32, 0, 0);
+      ASSERT_INT(BotFallHurtsAhead(bot, v_offset, Vector(320, 0, 0)), c.hurts);
+      ASSERT_FALSE(BotFallHurtsAhead(bot, v_offset * -1.0f, Vector(-320, 0, 0)));
+      PASS();
+   }
+   return 0;
+}
+
+static int test_enemy_below(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      TEST("enemy below: bot does not get hurt by falling to it");
+      setup_platform(seed);
+      start_bot(Vector(-300, 0, 337));
+      bot.bot_skill = seed % 5;
+      skill_settings[bot.bot_skill].random_duck_frequency = 0;
+      sim_move_enemy(Vector(1500, 0, 36));
+      ASSERT_TRUE(run_until(is_alive, 10));
+      bot_edict->v.v_angle = bot_edict->v.angles = Vector(0, 0, 0);
+
+      float time = 0;
+      for (float end = gpGlobals->time + 15; gpGlobals->time < end; )
+      {
+         enemy_edict->v.health = 100;
+         sim_frame();
+         ASSERT_FALSE(has_fallen());
+         time += (bot.pBotEnemy == enemy_edict) ? sim_frame_time : 0;
+      }
+      ASSERT_TRUE(time > 1);
+      PASS();
+   }
+   return 0;
+}
+
+// ============================================================
 
 int main(void)
 {
@@ -2373,6 +2455,8 @@ int main(void)
    fail |= test_moved_in_fight();
    fail |= test_no_shooting();
    fail |= test_black_screen();
+   fail |= test_fall_hurts_ahead();
+   fail |= test_enemy_below();
    fail |= test_hearing_scenarios();
    fail |= test_random_moves();
 
