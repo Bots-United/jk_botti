@@ -6784,7 +6784,7 @@ static int test_handgrenade_conditions(void)
    handgrenade_game_t game;
 
    TEST("not started in wrong situation");
-   for (int i = 0; i < 13; i++)
+   for (int i = 0; i < 18; i++)
    {
       setup_handgrenade_game(game, testbot, 500);
       if (i == 1)
@@ -6815,8 +6815,22 @@ static int test_handgrenade_conditions(void)
          testbot.current_weapon.iId = game.active = VALVE_WEAPON_SATCHEL;
          testbot.f_shoot_time = gpGlobals->time + 0.7f;
       }
+      else if (i == 13)
+      {
+         testbot.waypoint_goal = testbot.jump_goal = 5;
+         testbot.curr_waypoint_index = testbot.jump_launch_waypoint = 3;
+      }
+      else if (i == 14)
+         mock_using_lift = TRUE;
+      else if (i == 15)
+         mock_using_teleport = TRUE;
+      else if (i == 16)
+         testbot.b_on_ladder = TRUE;
+      else if (i == 17)
+         testbot.b_satchel_detonating = TRUE;
       ASSERT_INT(run_handgrenade_game(game, testbot, 1.5f) > 0, i == 0);
       ASSERT_INT(game.throws, i == 0);
+      mock_using_lift = mock_using_teleport = FALSE;
    }
    PASS();
 

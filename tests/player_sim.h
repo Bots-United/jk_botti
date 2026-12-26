@@ -28,6 +28,9 @@
 #define SIM_CLIMB_SPEED    200.0f
 #define SIM_DUCK_SPEED     0.333f  // compared to standing
 #define SIM_DUCK_TIME      400     // ms, for getting down
+#define SIM_GRENADE_FUSE   3.0f
+#define SIM_GRENADE_DAMAGE 100.0f
+#define SIM_GRENADE_RADIUS 250.0f
 
 typedef struct
 {
@@ -47,6 +50,8 @@ typedef struct
    float next_satchel;
    int satchels_thrown;
    int detonations;
+   float pin_pulled;       // >0 when holding a hand grenade that is about to explode
+   int handgrenades;       // thrown ones
 } sim_player_t;
 
 typedef struct
@@ -137,6 +142,9 @@ static void sim_select_weapon(bot_t &bot, int weapon)
    if (weapon != 0 && !(bot.pEdict->v.weapons & (1u << weapon)))
       return;
 
+   if (sim_player(bot.pEdict).pin_pulled > 0)
+      return;
+
    // released without shooting
    if (bot.current_weapon.iId != weapon)
    {
@@ -170,7 +178,7 @@ static void sim_spawn(edict_t *e)
    sim_link(e);
 
    player.spawns++;
-   player.next_shot = player.gauss_start = 0;
+   player.next_shot = player.gauss_start = player.pin_pulled = 0;
    player.satchel_state = 0;
    e->v.oldbuttons = 0;
    e->v.bInDuck = e->v.flDuckTime = 0;
@@ -205,7 +213,7 @@ static void sim_kill(edict_t *e)
    e->v.weapons = 0;
    e->v.movetype = MOVETYPE_TOSS;
    sim_player(e).die_time = gpGlobals->time;
-   sim_player(e).gauss_start = 0;
+   sim_player(e).gauss_start = sim_player(e).pin_pulled = 0;
 }
 
 static void sim_damage(edict_t *pVictim, float damage)
@@ -702,6 +710,86 @@ static void sim_satchel(bot_t &bot, int buttons)
       sim_detonate_satchels(bot);
 }
 
+static void sim_throw_handgrenade(bot_t &bot)
+{
+   edict_t *e = bot.pEdict;
+   sim_player_t &player = sim_player(e);
+   Vector v_angle = e->v.v_angle;
+
+   v_angle.x = -10.0f + v_angle.x * ((v_angle.x < 0) ? 80.0f / 90.0f : 100.0f / 90.0f);
+
+   edict_t *pGrenade = mock_alloc_edict();
+   mock_set_classname(pGrenade, "grenade");
+   pGrenade->v.owner = e;
+   pGrenade->v.dmgtime = player.pin_pulled + SIM_GRENADE_FUSE;
+   pGrenade->v.origin = GetGunPosition(e) + UTIL_AnglesToForward(v_angle) * 16.0f;
+   pGrenade->v.velocity = UTIL_AnglesToForward(v_angle) * fminf((90.0f - v_angle.x) * 6.5f, 1000.0f) + e->v.velocity;
+
+   player.pin_pulled = 0;
+   player.next_shot = gpGlobals->time + 0.5f;
+   player.handgrenades++;
+   bot.current_weapon.iAmmo1 = --bot.m_rgAmmo[sim_ammo_index(VALVE_WEAPON_HANDGRENADE)];
+}
+
+// Pin is pulled by pressing fire, and grenade thrown after releasing it but not before 0.5 seconds
+static void sim_hold_handgrenade(bot_t &bot, int buttons)
+{
+   sim_player_t &player = sim_player(bot.pEdict);
+
+   if (player.next_shot > gpGlobals->time)
+      return;
+
+   if (!(buttons & IN_ATTACK) && player.pin_pulled > 0)
+      sim_throw_handgrenade(bot);
+   else if ((buttons & IN_ATTACK) && player.pin_pulled <= 0 && bot.m_rgAmmo[sim_ammo_index(VALVE_WEAPON_HANDGRENADE)] > 0)
+   {
+      player.pin_pulled = gpGlobals->time;
+      player.next_shot = gpGlobals->time + 0.5f;
+   }
+}
+
+static void sim_explode(edict_t *pGrenade)
+{
+   for (int i = 1; i <= SIM_MAX_PLAYERS; i++)
+   {
+      edict_t *e = &mock_edicts[i];
+      TraceResult tr;
+
+      UTIL_TraceLine(pGrenade->v.origin + Vector(0, 0, 1), e->v.origin, ignore_monsters, NULL, &tr);
+      const float damage = SIM_GRENADE_DAMAGE * (1.0f - (e->v.origin - pGrenade->v.origin).Length() / SIM_GRENADE_RADIUS);
+      if (!e->free && tr.flFraction >= 1.0f && damage > 0)
+         sim_damage(e, damage);
+   }
+   pGrenade->v.classname = 0;
+}
+
+static void sim_handgrenade_think(void)
+{
+   edict_t *e = NULL;
+
+   while (!FNullEnt(e = UTIL_FindEntityByClassname(e, "grenade")))
+   {
+      TraceResult tr;
+
+      // placed by the test
+      if (e->v.dmgtime <= 0)
+         continue;
+
+      e->v.velocity.z -= SIM_GRAVITY * 0.5f * sim_frame_time;
+      UTIL_TraceLine(e->v.origin, e->v.origin + e->v.velocity * sim_frame_time, ignore_monsters, NULL, &tr);
+      e->v.origin = tr.vecEndPos;
+      if (tr.flFraction < 1.0f)
+      {
+         e->v.velocity = e->v.velocity - tr.vecPlaneNormal * (DotProduct(e->v.velocity, tr.vecPlaneNormal) * 1.2f);
+         if (tr.vecPlaneNormal.z > 0.7f && e->v.velocity.z < SIM_GRAVITY * sim_frame_time)
+            e->v.velocity = Vector(e->v.velocity.x * 0.64f, e->v.velocity.y * 0.64f, 0);
+      }
+
+      if (e->v.dmgtime <= gpGlobals->time)
+         sim_explode(e);
+   }
+}
+
 static void sim_use_gauss_ammo(bot_t &bot)
 {
    sim_player(bot.pEdict).gauss_ammo_used++;
@@ -791,6 +879,12 @@ static void sim_weapon(bot_t &bot, int buttons)
       e->v.velocity = e->v.velocity - UTIL_AnglesToForward(e->v.v_angle) * (1000.0f * charge / 1.5f);
       if (e->v.velocity.z > 0)
          e->v.flags &= ~FL_ONGROUND;
+   }
+
+   if (weapon == VALVE_WEAPON_HANDGRENADE)
+   {
+      sim_hold_handgrenade(bot, buttons);
+      return;
    }
 
    if (!(buttons & IN_ATTACK) || weapon == 0 || player.next_shot > gpGlobals->time)
@@ -1026,6 +1120,7 @@ static void sim_frame(void)
 
    // entities move after StartFrame of dll
    sim_lift_think();
+   sim_handgrenade_think();
 }
 
 static void sim_reset(void)
