@@ -2317,16 +2317,29 @@ static void BotJustWander_HandleStationsAndLifts(bot_t &pBot, float moved_distan
 }
 
 
-// Is this the direction to the place where bot wants to go?
+// Way to the place where bot wants to go
+static Vector BotWay(const bot_t &pBot)
+{
+   if (pBot.pBotPickupItem != NULL)
+      return UTIL_GetOrigin(pBot.pBotPickupItem) - pBot.pEdict->v.origin;
+
+   if (pBot.curr_waypoint_index != -1)
+      return waypoints[pBot.curr_waypoint_index].origin - pBot.pEdict->v.origin;
+
+   return pBot.pEdict->v.velocity;
+}
+
+
 static qboolean BotIsOnItsWay(const bot_t &pBot, const Vector &v_velocity)
 {
-   if (pBot.pBotPickupItem == NULL && pBot.curr_waypoint_index == -1)
-      return TRUE;
+   return DotProduct(BotWay(pBot).Make2D().Normalize(), v_velocity.Make2D().Normalize()) > 0.8f;
+}
 
-   const Vector v_target = pBot.pBotPickupItem != NULL ? UTIL_GetOrigin(pBot.pBotPickupItem) : waypoints[pBot.curr_waypoint_index].origin;
-   const Vector v_way = v_target - pBot.pEdict->v.origin;
 
-   return DotProduct(v_way.Make2D().Normalize(), v_velocity.Make2D().Normalize()) > 0.8f;
+static qboolean BotIsAtSpecialWaypoint(const bot_t &pBot)
+{
+   return pBot.curr_waypoint_index != -1 &&
+      (waypoints[pBot.curr_waypoint_index].flags & (W_FL_LADDER | W_FL_LIFT_START | W_FL_LIFT_END | W_FL_TELEPORT)) != 0;
 }
 
 
@@ -2354,10 +2367,10 @@ static void BotJustWanderAround(bot_t &pBot, float moved_distance)
 
    // Check if walking to edge.. jump for it!
    if(!FBitSet(pEdict->v.button, IN_DUCK) && !FBitSet(pEdict->v.button, IN_JUMP) && pBot.b_on_ground && !pBot.b_on_ladder &&
-       !(pBot.curr_waypoint_index != -1 && waypoints[pBot.curr_waypoint_index].flags & (W_FL_LADDER | W_FL_LIFT_START | W_FL_LIFT_END | W_FL_TELEPORT)) &&
-       !BotIsGoingToJumpLaunch(pBot) &&
+       !BotIsAtSpecialWaypoint(pBot) && !BotIsGoingToJumpLaunch(pBot) &&
        pEdict->v.velocity.Length() > 50 && BotIsOnItsWay(pBot, pEdict->v.velocity) &&
-       BotEdgeForward(pBot, pEdict->v.velocity) && !BotJumpHurtsAtEdge(pBot, pEdict->v.velocity) &&
+       BotEdgeForward(pBot, pEdict->v.velocity) && BotEdgeForward(pBot, BotWay(pBot)) &&
+       !BotJumpHurtsAtEdge(pBot, pEdict->v.velocity) &&
        (pBot.pBotPickupItem == NULL || !BotJumpHurts(pBot)))
    {
       pEdict->v.button |= IN_JUMP;
@@ -3071,18 +3084,26 @@ static qboolean BotCanBackAway(const bot_t &pBot)
 }
 
 
-// Would this movement take bot over an edge where the fall hurts? v_new is velocity after this frame.
-static qboolean BotMovesOverEdge(const bot_t &pBot, const Vector &v_move, Vector &v_new)
+// Velocity after this frame, with sv_friction 4 and sv_accelerate 10
+static Vector BotNextVelocity(const bot_t &pBot, Vector v_wish)
 {
    const edict_t *pEdict = pBot.pEdict;
 
-   // sv_friction 4 and sv_accelerate 10
-   const Vector v_wish = v_move * (FBitSet(pEdict->v.flags, FL_DUCKING) ? 0.333f : 1.0f);
+   if (FBitSet(pEdict->v.flags, FL_DUCKING))
+      v_wish = v_wish * 0.333f;
+
    const Vector v_dir = v_wish.Normalize();
-   v_new = Vector(pEdict->v.velocity.x, pEdict->v.velocity.y, 0) * MAX(1.0f - 4.0f * pBot.f_frame_time, 0.0f);
+   const Vector v_new = Vector(pEdict->v.velocity.x, pEdict->v.velocity.y, 0) * MAX(1.0f - 4.0f * pBot.f_frame_time, 0.0f);
    const float add_speed = MIN(v_wish.Length() - DotProduct(v_new, v_dir), 10.0f * v_wish.Length() * pBot.f_frame_time);
-   if (add_speed > 0.0f)
-      v_new = v_new + v_dir * add_speed;
+
+   return (add_speed > 0.0f) ? v_new + v_dir * add_speed : v_new;
+}
+
+
+// Would this movement take bot over an edge where the fall hurts? v_new is velocity after this frame.
+static qboolean BotMovesOverEdge(const bot_t &pBot, const Vector &v_move, Vector &v_new)
+{
+   v_new = BotNextVelocity(pBot, v_move);
 
    // stopping takes about 0.1 seconds, and can start only on the next frame
    return v_new.Length() >= 1.0f && BotFallHurtsAhead(pBot, v_new * MAX(0.1f, 1.5f * pBot.f_frame_time), v_new);
@@ -3118,6 +3139,45 @@ static void BotStopAtEdge(bot_t &pBot, float &f_strafe_speed)
    f_strafe_speed = DotProduct(v_back, v_right);
    pBot.f_move_direction = (pBot.f_move_speed < 0.0f) ? -1.0f : 1.0f;
    pBot.f_strafe_direction = copysignf(pBot.f_strafe_direction, f_strafe_speed);
+}
+
+
+// Bot turns in a circle that is wider than many walkways. Do not slide over an edge that is beside the way.
+static void BotStayOnWay(bot_t &pBot, float &f_strafe_speed)
+{
+   const edict_t *pEdict = pBot.pEdict;
+
+   // BotStopAtEdge() handles these
+   if (pBot.pBotEnemy != NULL || pBot.f_grenade_found_time + 1.0f > gpGlobals->time)
+      return;
+
+   if (!pBot.b_on_ground || pBot.b_on_ladder || pBot.b_in_water || FBitSet(pEdict->v.button, IN_JUMP) ||
+       (pBot.b_not_maxspeed && !pBot.b_narrow_path) || (pBot.pBotPickupItem == NULL && pBot.curr_waypoint_index == -1) || BotIsAtSpecialWaypoint(pBot))
+      return;
+
+   const Vector v_angle(0, pEdict->v.v_angle.y, 0);
+   const Vector v_forward = UTIL_AnglesToForward(v_angle), v_right = UTIL_AnglesToRight(v_angle);
+   const Vector v_new = BotNextVelocity(pBot, v_forward * pBot.f_move_speed + v_right * f_strafe_speed);
+   Vector v_way = BotWay(pBot);
+
+   // way goes down from the edge
+   if (v_way.z < -100.0f)
+      return;
+
+   v_way.z = 0;
+   v_way = v_way.Normalize();
+
+   const float speed = v_new.Length(), way_speed = DotProduct(v_new, v_way);
+   const float look_time = 0.15f;
+
+   if (speed < 1.0f || (way_speed >= 0.0f && (v_new - v_way * way_speed).Length() < 50.0f) ||
+       !BotFallHurtsAhead(pBot, v_new * look_time, v_new) || BotFallHurtsAhead(pBot, v_way * 64.0f, v_way * speed))
+      return;
+
+   const Vector v_wish = (v_way * MAX(way_speed, 0.0f) - v_new).Normalize() * pBot.f_max_speed;
+
+   pBot.f_move_speed = DotProduct(v_wish, v_forward);
+   f_strafe_speed = DotProduct(v_wish, v_right);
 }
 
 
@@ -3220,6 +3280,7 @@ static void BotThinkFinalizeMovement(bot_t &pBot)
       pBot.f_move_speed = calc.y;
 
       BotStopAtEdge(pBot, f_strafe_speed);
+      BotStayOnWay(pBot, f_strafe_speed);
 
       if(0)
       {

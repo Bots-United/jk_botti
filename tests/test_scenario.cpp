@@ -2729,6 +2729,92 @@ static int test_enemy_below(void)
    return 0;
 }
 
+// Walkway high above the floor, turns at the middle
+static void setup_walkway(int seed, float width, float turn)
+{
+   const Vector v_dir = UTIL_AnglesToForward(Vector(0, turn, 0));
+
+   setup_world(seed);
+   add_box(-3000, -3000, -1100, 3000, 3000, -1000);
+   add_box(-900, -width / 2, -64, width / 2, width / 2, 0);
+   for (int i = 0; i < 20; i++)
+      add_box(v_dir.x * i * 38 - width / 2, v_dir.y * i * 38 - width / 2, -64, v_dir.x * i * 38 + width / 2, v_dir.y * i * 38 + width / 2, 0);
+
+   add_waypoint(0, -600, 0, 36);
+   add_waypoint(1, 0, 0, 36);
+   add_waypoint(2, v_dir.x * 300, v_dir.y * 300, 36);
+   add_waypoint(3, v_dir.x * 700, v_dir.y * 700, 36);
+   for (int i = 0; i < 3; i++)
+      add_path(i, i + 1);
+   set_goal(3);
+}
+
+// Bot stays on the walkway in turns of 90 and 135 degrees. It slides more often when it thinks faster than the default 30 fps.
+static int test_turn_on_walkway(void)
+{
+   static const struct { const char *name; float fps; int max_falls; } cases[] = {
+      { "walkway turns: 10 fps", 10, 5 },
+      { "walkway turns: 30 fps", 30, 3 },
+      { "walkway turns: 60 fps", 60, 7 },
+   };
+
+   for (const auto &c : cases)
+   {
+      int num_falls = 0;
+
+      TEST(c.name);
+      for (int seed = 0; seed < 20; seed++)
+      {
+         setup_walkway(seed, (seed & 1) ? 56 : 90, (seed & 2) ? 90 : -135);
+         set_frame_rate(c.fps);
+         start_bot(Vector(-600 + 10 * (seed % 10), 0, 37));
+         bot.bot_skill = seed % 5;
+         num_falls += !run_until(is_at_goal, 12) || sim_player(bot_edict).spawns != 1;
+      }
+      ASSERT_TRUE(num_falls <= c.max_falls);
+      PASS();
+   }
+   return 0;
+}
+
+// Bot turns just before the edge that it has to go over. Many jumps are missed, steering must not make it worse.
+static int test_turn_before_edge(void)
+{
+   static const struct { const char *name; float gap, floor_z, to_edge, turn_x, turn_y; int min_ok; } cases[] = {
+      { "turn before edge: jumps over a gap", 100,    0, 60, 220, 381, 28 },
+      { "turn before edge: goes down a ledge",  0, -300, 90, 212, 212, 12 },
+   };
+
+   for (const auto &c : cases)
+   {
+      int num_ok = 0;
+
+      TEST(c.name);
+      for (int seed = 0; seed < 40; seed++)
+      {
+         const float side = (seed & 1) ? 1 : -1;
+
+         setup_world(seed);
+         add_box(-3000, -3000, -1100, 3000, 3000, -1000);
+         add_box(-800, -1000, -64, 0, 1000, 0);
+         add_box(c.gap, -1000, c.floor_z - 64, 1000, 1000, c.floor_z);
+         add_waypoint(0, -c.to_edge - 400, (c.gap > 0) ? -200 * side : 0, 36);
+         add_waypoint(1, -c.to_edge, 0, 36);
+         add_waypoint(2, -c.to_edge + c.turn_x, c.turn_y * side, c.floor_z + 36);
+         add_waypoint(3, -c.to_edge + c.turn_x + 440, c.turn_y * side, c.floor_z + 36);
+         for (int i = 0; i < 3; i++)
+            add_path(i, i + 1);
+         set_goal(3);
+         start_bot(waypoints[0].origin + Vector(3 * (seed % 10), 0, 1), c.floor_z < 0);
+         bot.bot_skill = seed % 5;
+         num_ok += run_until(is_at_goal, 20) && sim_player(bot_edict).spawns == 1;
+      }
+      ASSERT_TRUE(num_ok >= c.min_ok);
+      PASS();
+   }
+   return 0;
+}
+
 // ============================================================
 // Grenades near edges
 // ============================================================
@@ -2917,6 +3003,8 @@ int main(void)
    fail |= test_death_in_camp();
    fail |= test_item_at_corner();
    fail |= test_zigzag();
+   fail |= test_turn_on_walkway();
+   fail |= test_turn_before_edge();
    fail |= test_grenade_on_narrow_path();
    fail |= test_unreachable_item();
    fail |= test_moved_in_fight();

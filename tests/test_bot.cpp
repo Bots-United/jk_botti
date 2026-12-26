@@ -248,7 +248,8 @@ qboolean BotCheckWallOnBack(bot_t &pBot) { (void)pBot; return mock_BotCheckWallO
 static qboolean mock_BotEdgeForward_ret = FALSE;
 static qboolean mock_BotJumpHurtsAtEdge_ret = FALSE;
 static qboolean mock_backward_edge = FALSE;   // drop on the -x side
-qboolean BotEdgeForward(bot_t &pBot, const Vector &v) { (void)pBot; return mock_BotEdgeForward_ret || (mock_backward_edge && v.x < -1.0f); }
+static qboolean mock_edge_beside = FALSE;     // drop on the -y side
+qboolean BotEdgeForward(bot_t &pBot, const Vector &v) { (void)pBot; return mock_BotEdgeForward_ret || (mock_backward_edge && v.x < -1.0f) || (mock_edge_beside && v.y < -1.0f); }
 qboolean BotJumpHurtsAtEdge(const bot_t &pBot, const Vector &v) { (void)pBot; (void)v; return mock_BotJumpHurtsAtEdge_ret; }
 
 // Landing hurts on the +x side
@@ -4134,6 +4135,22 @@ static int test_BotJustWanderAround_edge_jump(void)
    waypoints[3].origin = Vector(200, 0, 0);
    PASS();
 
+   TEST("wander: no jump over an edge beside the way");
+   for (int i = 0; i < 2; i++)
+   {
+      e->v.button = 0;
+      e->v.velocity = Vector(100, -40, 0);
+      waypoints[3].origin = Vector(200, i ? -20 : 20, 0);
+      mock_edge_beside = TRUE;
+      mock_BotEdgeForward_ret = FALSE;
+      BotJustWanderAround(bot, 10.0f);
+      ASSERT_INT(FBitSet(e->v.button, IN_JUMP) != 0, i == 1);
+   }
+   mock_edge_beside = FALSE;
+   e->v.velocity = Vector(100, 0, 0);
+   waypoints[3].origin = Vector(200, 0, 0);
+   PASS();
+
    TEST("wander: no jump at an edge where it makes landing hurt");
    for (int i = 0; i < 2; i++)
    {
@@ -6065,6 +6082,64 @@ static int test_stop_at_edge(void)
    return 0;
 }
 
+static int test_stay_on_way(void)
+{
+   // bot at the origin runs to +y, edge on the +x side
+   const struct { const char *name; void (*change)(bot_t &); qboolean steers; } cases[] = {
+      { "stay on way: slides over an edge",              [](bot_t &) {},                                                 TRUE },
+      { "stay on way: item instead of waypoint",         [](bot_t &b) { b.pBotPickupItem = mock_alloc_edict(); b.pBotPickupItem->v.origin = Vector(0, 300, 0); b.curr_waypoint_index = -1; }, TRUE },
+      { "stay on way: runs away from waypoint",          [](bot_t &b) { waypoints[3].origin = Vector(-300, -300, 0); b.pEdict->v.velocity.y = 0; }, TRUE },
+      { "stay on way: edge is on the way",               [](bot_t &) { waypoints[3].origin = Vector(300, 300, 0); },     FALSE },
+      { "stay on way: turns towards an edge on the way", [](bot_t &) { waypoints[3].origin = Vector(300, -200, 0); },    FALSE },
+      { "stay on way: way goes down",                    [](bot_t &) { waypoints[3].origin = Vector(0, 300, -200); },    FALSE },
+      { "stay on way: speed is chosen for a place",      [](bot_t &b) { b.b_not_maxspeed = TRUE; },                      FALSE },
+      { "stay on way: slower on a narrow path",          [](bot_t &b) { b.b_not_maxspeed = b.b_narrow_path = TRUE; },    TRUE },
+      { "stay on way: slides slowly",                    [](bot_t &b) { b.pEdict->v.velocity.x = 40; },                  FALSE },
+      { "stay on way: no edge",                          [](bot_t &) { mock_hurting_fall = FALSE; },                      FALSE },
+      { "stay on way: stands still",                     [](bot_t &b) { b.pEdict->v.velocity = Vector(0, 0, 0); b.f_move_speed = 0.01f; b.b_not_maxspeed = b.b_narrow_path = TRUE; }, FALSE },
+      { "stay on way: nowhere to go",                    [](bot_t &b) { b.curr_waypoint_index = -1; },                   FALSE },
+      { "stay on way: ladder waypoint",                  [](bot_t &) { waypoints[3].flags = W_FL_LADDER; },              FALSE },
+      { "stay on way: lift waypoint",                    [](bot_t &) { waypoints[3].flags = W_FL_LIFT_START; },          FALSE },
+      { "stay on way: teleport waypoint",                [](bot_t &) { waypoints[3].flags = W_FL_TELEPORT; },            FALSE },
+      { "stay on way: stops at edge near a grenade",        [](bot_t &b) { b.f_grenade_found_time = gpGlobals->time - 0.5f; }, TRUE },
+      { "stay on way: jumping",                          [](bot_t &b) { b.pEdict->v.button = IN_JUMP; },                 FALSE },
+      { "stay on way: in the air",                       [](bot_t &b) { b.b_on_ground = FALSE; },                        FALSE },
+      { "stay on way: on ladder",                        [](bot_t &b) { b.b_on_ladder = TRUE; },                         FALSE },
+      { "stay on way: in water",                         [](bot_t &b) { b.b_in_water = TRUE; },                          FALSE },
+   };
+
+   for (const auto &c : cases)
+   {
+      TEST(c.name);
+      setup_engine_funcs();
+      g_engfuncs.pfnRunPlayerMove = capture_RunPlayerMove;
+      mock_hurting_fall = TRUE;
+
+      edict_t *e = mock_alloc_edict();
+      bot_t bot;
+      setup_alive_bot(bot, e);
+      bot.b_on_ground = TRUE;
+      bot.f_frame_time = 1.0f / 30.0f;
+      bot.f_move_speed = 320.0f;
+      bot.curr_waypoint_index = 3;
+      waypoints[3].origin = Vector(0, 300, 0);
+      waypoints[3].flags = 0;
+      e->v.velocity = Vector(200, 200, 0);
+      e->v.v_angle = Vector(0, 90, 0);
+      c.change(bot);
+
+      BotThinkFinalizeMovement(bot);
+
+      // edge is on the right
+      ASSERT_INT(last_sidemove < -100.0f || last_forwardmove < -100.0f, c.steers);
+      ASSERT_TRUE(!c.steers || fabsf(sqrtf(last_forwardmove * last_forwardmove + last_sidemove * last_sidemove) - bot.f_max_speed) < 0.1f);
+      waypoints[3].flags = 0;
+      PASS();
+   }
+   mock_hurting_fall = FALSE;
+   return 0;
+}
+
 static int test_BotThink_jump_off_ladder(void)
 {
    TEST("BotThink: does not stop its own jump off the ladder");
@@ -7213,6 +7288,7 @@ int main(void)
    // Phase 6: BotThink combat
    fail |= test_BotThink_combat_jump_keeps_enemy();
    fail |= test_stop_at_edge();
+   fail |= test_stay_on_way();
    fail |= test_BotThink_jump_off_ladder();
    fail |= test_BotThink_jump_run_up();
    fail |= test_BotThink_camping();
