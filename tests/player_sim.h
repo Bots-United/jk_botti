@@ -16,6 +16,8 @@
 #define SIM_ENEMY          2
 #define SIM_RESPAWN_TIME   1.0f
 #define SIM_AMMO           100
+#define SIM_SATCHELS       2
+#define SIM_DEPLOY_TIME    0.5f    // weapon is not ready before that
 #define SIM_LIFT_SPEED     200.0f
 #define SIM_MAX_SPEED      320.0f
 #define SIM_FRICTION       4.0f
@@ -31,6 +33,7 @@ typedef struct
 {
    float die_time;
    float next_shot;
+   float deploy_end;
    float gauss_start;      // >0 when charging
    float gauss_burn;       // last time charging took ammo
    int gauss_ammo_used;    // not told to player yet
@@ -39,6 +42,11 @@ typedef struct
    int shots;
    int hits;
    int mines;              // placed tripmines
+   int satchel_state;      // attack 0 = throws, 1 = detonates, 2 = does nothing until weapon has been idle
+   float satchel_idle;
+   float next_satchel;
+   int satchels_thrown;
+   int detonations;
 } sim_player_t;
 
 typedef struct
@@ -55,6 +63,7 @@ static sim_player_t sim_players[SIM_MAX_PLAYERS + 1];
 static sim_lift_t sim_lift;
 static unsigned int sim_weapons;   // given on spawn
 static qboolean sim_longjump;      // given on spawn
+static qboolean sim_broken_satchels;   // cannot be detonated
 static qboolean sim_fast_duck_climb;   // some game dlls do not slow down ducked player on ladder
 static float sim_frame_time = 1.0f / 30.0f;   // default of botthinkfps
 
@@ -130,10 +139,14 @@ static void sim_select_weapon(bot_t &bot, int weapon)
 
    // released without shooting
    if (bot.current_weapon.iId != weapon)
+   {
       sim_player(bot.pEdict).gauss_start = 0;
+      sim_player(bot.pEdict).deploy_end = gpGlobals->time + SIM_DEPLOY_TIME;
+      sim_player(bot.pEdict).satchel_idle = gpGlobals->time + 2.0f;
+   }
 
    bot.current_weapon.iId = weapon;
-   bot.current_weapon.iClip = (weapon == VALVE_WEAPON_GAUSS || weapon == VALVE_WEAPON_TRIPMINE || weapon == 0) ? -1 : 10;
+   bot.current_weapon.iClip = (weapon == VALVE_WEAPON_GAUSS || weapon == VALVE_WEAPON_TRIPMINE || weapon == VALVE_WEAPON_SATCHEL || weapon == 0) ? -1 : 10;
    bot.current_weapon.iAmmo1 = (weapon && sim_ammo_index(weapon) >= 0) ? bot.m_rgAmmo[sim_ammo_index(weapon)] : 0;
    bot.current_weapon.iAmmo2 = 0;
 }
@@ -158,6 +171,7 @@ static void sim_spawn(edict_t *e)
 
    player.spawns++;
    player.next_shot = player.gauss_start = 0;
+   player.satchel_state = 0;
    e->v.oldbuttons = 0;
    e->v.bInDuck = e->v.flDuckTime = 0;
    player.gauss_ammo_used = 0;
@@ -169,12 +183,22 @@ static void sim_spawn(edict_t *e)
    bot.b_longjump = sim_longjump;
    for (int i = 1; i < 32; i++)
       if ((sim_weapons & (1u << i)) && sim_ammo_index(i) >= 0)
-         bot.m_rgAmmo[sim_ammo_index(i)] = SIM_AMMO;
+         bot.m_rgAmmo[sim_ammo_index(i)] = (i == VALVE_WEAPON_SATCHEL) ? SIM_SATCHELS : SIM_AMMO;
    sim_select_weapon(bot, VALVE_WEAPON_MP5);
+}
+
+static void sim_remove_satchels(const edict_t *pOwner)
+{
+   edict_t *pSatchel = NULL;
+
+   while (!FNullEnt(pSatchel = UTIL_FindEntityByClassname(pSatchel, "monster_satchel")))
+      if (pSatchel->v.owner == pOwner)
+         pSatchel->v.classname = 0;
 }
 
 static void sim_kill(edict_t *e)
 {
+   sim_remove_satchels(e);
    e->v.health = 0;
    e->v.deadflag = DEAD_DEAD;
    e->v.solid = SOLID_NOT;
@@ -616,6 +640,68 @@ static void sim_place_tripmine(bot_t &bot)
    sim_select_weapon(bot, 0);
 }
 
+// Stays where it was thrown
+static void sim_throw_satchel(bot_t &bot)
+{
+   sim_player_t &player = sim_player(bot.pEdict);
+   int &ammo = bot.m_rgAmmo[sim_ammo_index(VALVE_WEAPON_SATCHEL)];
+
+   if (ammo <= 0)
+      return;
+
+   edict_t *pSatchel = mock_alloc_edict();
+   mock_set_classname(pSatchel, "monster_satchel");
+   pSatchel->v.owner = bot.pEdict;
+   pSatchel->v.origin = bot.pEdict->v.origin;
+
+   ammo--;
+   player.satchels_thrown++;
+   player.satchel_state = 1;
+   player.next_satchel = gpGlobals->time + 1.0f;
+}
+
+static void sim_detonate_satchels(bot_t &bot)
+{
+   sim_player_t &player = sim_player(bot.pEdict);
+   edict_t *pSatchel = NULL;
+
+   player.satchel_state = 2;
+   player.satchel_idle = gpGlobals->time + 0.5f;
+   if (sim_broken_satchels)
+      return;
+
+   player.detonations++;
+   while (!FNullEnt(pSatchel = UTIL_FindEntityByClassname(pSatchel, "monster_satchel")))
+      for (int i = 1; i <= SIM_MAX_PLAYERS; i++)
+      {
+         const float distance = (mock_edicts[i].v.origin - pSatchel->v.origin).Length();
+         if (pSatchel->v.owner == bot.pEdict && distance < 375.0f)
+            sim_damage(&mock_edicts[i], 150.0f - 0.4f * distance);
+      }
+   sim_remove_satchels(bot.pEdict);
+}
+
+// Secondary attack throws always, and is checked before primary
+static void sim_satchel(bot_t &bot, int buttons)
+{
+   sim_player_t &player = sim_player(bot.pEdict);
+
+   if (!(buttons & (IN_ATTACK | IN_ATTACK2)))
+   {
+      if (player.satchel_state == 2 && player.satchel_idle <= gpGlobals->time)
+         player.satchel_state = 0;
+      return;
+   }
+
+   if (player.satchel_state == 2 || player.next_satchel > gpGlobals->time)
+      return;
+
+   if ((buttons & IN_ATTACK2) || player.satchel_state == 0)
+      sim_throw_satchel(bot);
+   else
+      sim_detonate_satchels(bot);
+}
+
 static void sim_use_gauss_ammo(bot_t &bot)
 {
    sim_player(bot.pEdict).gauss_ammo_used++;
@@ -663,6 +749,15 @@ static void sim_weapon(bot_t &bot, int buttons)
    edict_t *e = bot.pEdict;
    sim_player_t &player = sim_player(e);
    int weapon = bot.current_weapon.iId;
+
+   if (player.deploy_end > gpGlobals->time)
+      return;
+
+   if (weapon == VALVE_WEAPON_SATCHEL)
+   {
+      sim_satchel(bot, buttons);
+      return;
+   }
 
    // shot is released also when there is nothing left to charge
    qboolean has_ammo = bot.m_rgAmmo[sim_ammo_index(VALVE_WEAPON_GAUSS)] > player.gauss_ammo_used;
@@ -953,7 +1048,7 @@ static void sim_reset(void)
    memset(sim_players, 0, sizeof(sim_players));
    memset(&sim_lift, 0, sizeof(sim_lift));
    sim_weapons = (1u << VALVE_WEAPON_CROWBAR) | (1u << VALVE_WEAPON_MP5);
-   sim_longjump = sim_fast_duck_climb = FALSE;
+   sim_longjump = sim_fast_duck_climb = sim_broken_satchels = FALSE;
    sim_frame_time = 1.0f / 30.0f;
 
    for (int i = 1; i <= SIM_MAX_PLAYERS; i++)

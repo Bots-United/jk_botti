@@ -2551,6 +2551,46 @@ static int test_gauss_attack(void)
    return 0;
 }
 
+static int test_gauss_attack_when_detonating(void)
+{
+   TEST("BotCombatJump: no gauss jump while detonating satchel");
+   bot_t &bot = setup_combat(1200, 100);
+
+   bot.b_satchel_detonating = TRUE;
+   ASSERT_FALSE(BotCombatJump(bot));
+   ASSERT_INT(bot.jump_state, JUMP_NONE);
+   bot.b_satchel_detonating = FALSE;
+   bot.f_shoot_time = gpGlobals->time + 1;   // with other weapon
+   ASSERT_TRUE(BotCombatJump(bot));
+
+   // detonation starts during the run-up
+   ASSERT_TRUE(BotFollowJumpLink(bot, TRUE));
+   bot.b_satchel_detonating = TRUE;
+   ASSERT_FALSE(BotFollowJumpLink(bot, TRUE));
+   ASSERT_INT(bot.jump_state, JUMP_NONE);
+
+   PASS();
+   return 0;
+}
+
+static int test_longjump_when_detonating(void)
+{
+   TEST("BotFollowJumpLink: long jump does not wait for detonation");
+   bot_t &bot = setup_platforms(300, 0);
+   find_links();
+   ASSERT_INT(BotJumpSelectRoute(bot, 3), 1);
+
+   const float start = bot.f_jump_state_time;
+   bot.b_satchel_detonating = TRUE;
+   bot.f_frame_time = 0.1f;
+   ASSERT_TRUE(BotFollowJumpLink(bot, FALSE));
+   ASSERT_INT(bot.jump_state, JUMP_RUN_UP);
+   ASSERT_FLOAT_NEAR(bot.f_jump_state_time, start, 0.001f);
+
+   PASS();
+   return 0;
+}
+
 static int test_gauss_flee(void)
 {
    TEST("BotCombatJump: escapes when health is low");
@@ -3088,6 +3128,8 @@ int main(void)
    fail |= test_gauss_jump_enemy();
 
    fail |= test_gauss_attack();
+   fail |= test_gauss_attack_when_detonating();
+   fail |= test_longjump_when_detonating();
    fail |= test_gauss_flee();
    fail |= test_gauss_combat_conditions();
    fail |= test_gauss_combat_gives_up();

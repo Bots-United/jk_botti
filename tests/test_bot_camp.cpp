@@ -374,6 +374,15 @@ static int test_camp_arrive(void)
    ASSERT_TRUE(BotCamp(bot, FALSE));
    ASSERT_TRUE(BotIsHoldingCampPlace(bot));
 
+   // satchel stays in hand for detonation
+   bot.b_satchel_detonating = TRUE;
+   bot.f_camp_look_time = 0;
+   selected_weapon[0] = 0;
+   ASSERT_TRUE(BotCamp(bot, FALSE));
+   ASSERT_INT(selected_weapon[0], 0);
+   ASSERT_TRUE(bot.f_camp_look_time > gpGlobals->time);
+   bot.b_satchel_detonating = FALSE;
+
    for (int i = 0; i < 20; i++)
    {
       bot.f_camp_look_time = 0;

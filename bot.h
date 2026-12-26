@@ -407,6 +407,7 @@ typedef struct
    float f_satchel_detonate_time;  // >0 = satchels deployed, value = deadline for force-detonate, or for giving up when b_satchel_detonating
    float f_satchel_check_time;     // throttle for proximity checks
    qboolean b_satchel_detonating;  // TRUE = committed to detonation, waiting for weapon switch
+   qboolean b_satchel_retried;     // detonation has failed once since the last throw
    float f_enemy_hidden_time;        // >0 = enemy went out of sight, not yet decided whether to throw hand grenade
    float f_handgrenade_ready_time;   // >0 = throwing hand grenade, value = when weapon switch is over
    float f_handgrenade_give_up_time; // when to stop if the pin is not pulled by then

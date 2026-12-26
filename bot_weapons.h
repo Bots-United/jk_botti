@@ -233,4 +233,11 @@ qboolean BotWeaponCanAttack(bot_t &pBot, const qboolean GoodWeaponsOnly);
 qboolean BotIsWeakWeapon(int iId);
 qboolean BotHasOnlyWeakWeapons(bot_t &pBot);
 int BotGetGoodWeaponCount(bot_t &pBot, const int stop_count);
+
+// Weapon must not be changed during detonation, before the next satchel is ready, or at the end of a throw.
+inline qboolean BotIsDetonatingSatchel(const bot_t &pBot)
+{
+   return pBot.b_satchel_detonating || (pBot.current_weapon.iId == VALVE_WEAPON_SATCHEL && pBot.f_shoot_time > gpGlobals->time);
+}
+
 #endif // BOT_WEAPONS_H

@@ -3134,6 +3134,15 @@ static int test_deploy_tripmine_conditions(void)
    ASSERT_INT(BotDeployTripmine(testbot), FALSE);
    PASS();
 
+   TEST("satchel was detonated just before");
+   setup_tripmine_bot(testbot);
+   testbot.current_weapon.iId = VALVE_WEAPON_SATCHEL;
+   testbot.f_shoot_time = gpGlobals->time + 0.5f;
+   ASSERT_INT(BotDeployTripmine(testbot), FALSE);
+   gpGlobals->time += 0.5f;
+   ASSERT_INT(BotDeployTripmine(testbot), TRUE);
+   PASS();
+
    TEST("on ladder");
    setup_tripmine_bot(testbot);
    testbot.b_on_ladder = TRUE;
@@ -6289,7 +6298,9 @@ static int test_satchel_throw(void)
 
    TEST("satchel is detonated and next one is thrown");
    setup_satchel_game(game, testbot, 0.5f);
+   testbot.b_satchel_retried = TRUE;
    run_satchel_game(game, testbot, 3.2f, TRUE);
+   ASSERT_INT(testbot.b_satchel_retried, FALSE);
    ASSERT_INT(game.throws, 1);
    ASSERT_INT(game.detonations, 1);
    ASSERT_INT(testbot.b_satchel_detonating, FALSE);
@@ -6773,7 +6784,7 @@ static int test_handgrenade_conditions(void)
    handgrenade_game_t game;
 
    TEST("not started in wrong situation");
-   for (int i = 0; i < 12; i++)
+   for (int i = 0; i < 13; i++)
    {
       setup_handgrenade_game(game, testbot, 500);
       if (i == 1)
@@ -6798,6 +6809,12 @@ static int test_handgrenade_conditions(void)
          testbot.f_gauss_hold_time = gpGlobals->time + 1.5f;
       else if (i == 11)
          testbot.camp_type = WPT_GOAL_SNIPE;
+      else if (i == 12)
+      {
+         // satchel was detonated just before
+         testbot.current_weapon.iId = game.active = VALVE_WEAPON_SATCHEL;
+         testbot.f_shoot_time = gpGlobals->time + 0.7f;
+      }
       ASSERT_INT(run_handgrenade_game(game, testbot, 1.5f) > 0, i == 0);
       ASSERT_INT(game.throws, i == 0);
    }
@@ -6919,16 +6936,30 @@ static int test_satchel_timeout(void)
    ASSERT_FLOAT_NEAR(testbot.f_shoot_time, 0.0f, 0.001f);
    PASS();
 
-   TEST("detonating: bot gives up when nothing happens");
+   TEST("detonating: bot gives up after two tries");
    setup_satchel_bot(testbot, 5000);
+   testbot.current_weapon.iId = VALVE_WEAPON_SATCHEL;
    testbot.f_satchel_detonate_time = gpGlobals->time;
-   ASSERT_INT(BotDetonateSatchel(testbot), TRUE);
-   gpGlobals->time += 1.0f;
-   ASSERT_INT(BotDetonateSatchel(testbot), TRUE);
-   gpGlobals->time += 1.1f;
+   for (int tries = 1; tries <= 2; tries++)
+   {
+      ASSERT_INT(BotDetonateSatchel(testbot), TRUE);
+      gpGlobals->time += 1.0f;
+      ASSERT_INT(BotDetonateSatchel(testbot), TRUE);
+      gpGlobals->time += 0.9f;
+      ASSERT_INT(BotDetonateSatchel(testbot), TRUE);
+      gpGlobals->time += 0.2f;
+      ASSERT_INT(BotDetonateSatchel(testbot), FALSE);
+      ASSERT_INT(testbot.b_satchel_detonating, FALSE);
+      ASSERT_INT(testbot.f_satchel_detonate_time > 0, tries < 2);
+
+      // other weapons are used for a while
+      if (tries == 1)
+         ASSERT_FALSE(BotIsDetonatingSatchel(testbot));
+      gpGlobals->time += 2.9f;
+      ASSERT_INT(BotDetonateSatchel(testbot), FALSE);
+      gpGlobals->time += 0.2f;
+   }
    ASSERT_INT(BotDetonateSatchel(testbot), FALSE);
-   ASSERT_INT(testbot.b_satchel_detonating, FALSE);
-   ASSERT_FLOAT_NEAR(testbot.f_satchel_detonate_time, 0.0f, 0.001f);
    PASS();
 
    TEST("detonating: bot that moves too close does not detonate");
