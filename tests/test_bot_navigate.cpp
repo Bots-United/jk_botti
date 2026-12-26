@@ -106,6 +106,15 @@ qboolean WaypointPathHurts(int src, int dst, float gravity)
    return dst == mock_WaypointPathHurts_dst;
 }
 
+static int mock_WaypointPathIsBlocked_dst = -1;
+static int mock_WaypointPathIsBlocked_count = 0;
+qboolean WaypointPathIsBlocked(int src, int dst)
+{
+   (void)src;
+   mock_WaypointPathIsBlocked_count++;
+   return dst == mock_WaypointPathIsBlocked_dst;
+}
+
 int WaypointRouteFromTo(int src, int dest)
 {
    (void)src; (void)dest;
@@ -288,6 +297,7 @@ static void reset_navigate_mocks(void)
    mock_WaypointFindNearest_fn = NULL;
    mock_WaypointFindReachable_result = -1;
    mock_WaypointPathHurts_dst = -1;
+   mock_WaypointPathIsBlocked_dst = -1;
    mock_WaypointRouteFromTo_result = WAYPOINT_UNREACHABLE;
    mock_WaypointRouteFromTo_next = NULL;
    mock_breakable = NULL;
@@ -1868,10 +1878,12 @@ static int test_find_waypoint_closest_of_multiple(void)
    ASSERT_INT(bot.curr_waypoint_index, 2); // closest one
    PASS();
 
-   TEST("BotFindWaypoint: fall that hurts only when no others");
-   mock_WaypointPathHurts_dst = 2;
-   for (int count = 3; count >= 1; count -= 2)
+   TEST("BotFindWaypoint: bad path only when no others");
+   for (int i = 0; i < 4; i++)
    {
+      const int count = (i & 1) ? 1 : 3;
+      mock_WaypointPathHurts_dst = (i & 2) ? -1 : 2;
+      mock_WaypointPathIsBlocked_dst = (i & 2) ? 2 : -1;
       bot.curr_waypoint_index = 0;
       bot.prev_waypoint_index[0] = -1;
       mock_WaypointFindPath_results[0] = 2;
@@ -1881,6 +1893,22 @@ static int test_find_waypoint_closest_of_multiple(void)
       ASSERT_INT(BotFindWaypoint(bot), TRUE);
       ASSERT_INT(bot.curr_waypoint_index, (count == 3) ? 3 : 2);
    }
+   PASS();
+
+   TEST("BotFindWaypoint: trains not searched for far waypoints");
+   mock_WaypointPathHurts_dst = mock_WaypointPathIsBlocked_dst = -1;
+   for (int i = 0; i < 20; i++)
+   {
+      setup_waypoint(i + 1, Vector(100 + i * 10, 0, 0));
+      mock_WaypointFindPath_results[i] = i + 1;
+   }
+   bot.curr_waypoint_index = 0;
+   bot.prev_waypoint_index[0] = -1;
+   mock_WaypointFindPath_count = 20;
+   mock_WaypointPathIsBlocked_count = 0;
+   ASSERT_INT(BotFindWaypoint(bot), TRUE);
+   ASSERT_INT(bot.curr_waypoint_index, 1);
+   ASSERT_INT(mock_WaypointPathIsBlocked_count, 3);
    PASS();
    return 0;
 }

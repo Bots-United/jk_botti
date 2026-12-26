@@ -89,6 +89,7 @@ void CheckPlayerChatProtection(edict_t * pPlayer);
 qboolean IsPlayerChatProtected(edict_t * pPlayer);
 
 Vector VecBModelOrigin(edict_t *pEdict);
+qboolean UTIL_IsOnWay(edict_t *pent, const Vector &v_src, const Vector &v_dest, int hull);
 
 qboolean IsAlive(const edict_t *pEdict);
 

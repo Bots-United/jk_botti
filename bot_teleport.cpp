@@ -119,17 +119,7 @@ qboolean TeleportIsOnWay(const teleport_t &teleport, const Vector &v_src, const 
    if (FNullEnt(pent) || pent->free || pent->v.solid == SOLID_NOT || !FIsClassname(pent, "trigger_teleport"))
       return FALSE;
 
-   const Vector v_size(16, 16, (hull == head_hull) ? 18 : 36);
-
-   for (int i = 0; i < 3; i++)
-      if (fmaxf(v_src[i], v_dest[i]) + v_size[i] < pent->v.absmin[i] || fminf(v_src[i], v_dest[i]) - v_size[i] > pent->v.absmax[i])
-         return FALSE;
-
-   // brush does not have to be a box
-   TraceResult tr;
-   g_engfuncs.pfnTraceModel(v_src, v_dest, hull, pent, &tr);
-
-   return tr.fStartSolid || tr.flFraction < 1.0f;
+   return UTIL_IsOnWay(pent, v_src, v_dest, hull);
 }
 
 

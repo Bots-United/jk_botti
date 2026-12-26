@@ -62,7 +62,7 @@ def read_matrix(path, num_wpts):
     array_size = num_wpts * num_wpts
     b_start = 16 + array_size * 2
 
-    if data[:16] not in (b'jkbotti_matrixA\x00', b'jkbotti_matrixC\x00'):
+    if data[:16] not in (b'jkbotti_matrixA\x00', b'jkbotti_matrixC\x00', b'jkbotti_matrixD\x00'):
         raise ValueError(f'{path}: not a jk_botti matrix file')
     if len(data) != 2 * b_start or data[b_start:b_start + 16] != b'jkbotti_matrixB\x00':
         raise ValueError(f'{path}: matrix is not for {num_wpts} waypoints, or file is damaged')

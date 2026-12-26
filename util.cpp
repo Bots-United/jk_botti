@@ -1343,3 +1343,20 @@ qboolean FInViewCone(const Vector & Origin, edict_t *pEdict)
 
    return(DotProduct((Origin - GetGunPosition(pEdict)).Normalize(), UTIL_AnglesToForward(pEdict->v.v_angle)) > fcos(deg2rad(fov_angle)));
 }
+
+
+// Is some part of the way inside the brush entity?
+qboolean UTIL_IsOnWay(edict_t *pent, const Vector &v_src, const Vector &v_dest, int hull)
+{
+   const Vector v_size(16, 16, (hull == head_hull) ? 18 : 36);
+
+   for (int i = 0; i < 3; i++)
+      if (fmaxf(v_src[i], v_dest[i]) + v_size[i] < pent->v.absmin[i] || fminf(v_src[i], v_dest[i]) - v_size[i] > pent->v.absmax[i])
+         return FALSE;
+
+   // brush does not have to be a box
+   TraceResult tr;
+   g_engfuncs.pfnTraceModel(v_src, v_dest, hull, pent, &tr);
+
+   return tr.fStartSolid || tr.flFraction < 1.0f;
+}

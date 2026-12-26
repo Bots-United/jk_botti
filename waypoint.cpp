@@ -54,10 +54,13 @@ WAYPOINT spawnpoints[MAX_WAYPOINTS / 2];
 int num_spawnpoints = 0;
 
 // Has to change when distances are calculated in a new way, old files are then not used.
-#define WAYPOINT_MATRIX_HEADER "jkbotti_matrixC\0"
+#define WAYPOINT_MATRIX_HEADER "jkbotti_matrixD\0"
 
 // Added to length of path where bot gets hurt by falling. There can be no other way, so these paths are still used.
 #define WAYPOINT_FALL_DISTANCE 500
+
+// Added to length of path where train stands on the way. Train can leave, and there can be no other way.
+#define WAYPOINT_TRAIN_DISTANCE 2000
 
 // memory storage for matrix arrays
 unsigned short waypoint_matrix_mem_array_shortest_path[MAX_WAYPOINT_MATRIX];
@@ -242,6 +245,28 @@ static inline int GetReachableFlags(int i1, edict_t * pEntity)
 static inline int WaypointHull(int flags)
 {
    return (flags & W_FL_CROUCH) ? head_hull : human_hull;
+}
+
+
+// Bots do not ride or move trains, so a standing one is in the way.
+static qboolean WaypointIsTrainOnWay(const Vector &v_src, const Vector &v_dest, int hull)
+{
+   edict_t *pent = NULL;
+
+   while (!FNullEnt(pent = UTIL_FindEntityByClassname(pent, "func_tracktrain")))
+      if (pent->v.solid == SOLID_BSP && pent->v.velocity == Vector(0, 0, 0) && UTIL_IsOnWay(pent, v_src, v_dest, hull))
+         return TRUE;
+
+   return FALSE;
+}
+
+
+// Bot cannot get to the waypoint now.
+static qboolean WaypointIsUnusable(int index)
+{
+   const Vector &v_origin = waypoints[index].origin;
+
+   return WaypointIsMissingLift(index) || WaypointIsTrainOnWay(v_origin, v_origin, WaypointHull(waypoints[index].flags));
 }
 
 
@@ -2062,7 +2087,7 @@ static int WaypointFindNearestWithout(int skip_flags, float max_height, const Ve
          else
             UTIL_TraceMove( v_origin + v_offset, waypoints[index].origin, ignore_monsters, pEntity->v.pContainingEntity, &tr );
 
-         if (tr.flFraction > 0.999999f && !WaypointIsMissingLift(index))
+         if (tr.flFraction > 0.999999f && !WaypointIsUnusable(index))
          {
             min_index = index;
             min_distance = distance;
@@ -3713,6 +3738,16 @@ qboolean WaypointPathHurts(int src, int dst, float gravity)
 }
 
 
+// Does a standing train block this path?
+qboolean WaypointPathIsBlocked(int src, int dst)
+{
+   if (waypoints[src].flags & W_FL_TELEPORT)
+      return FALSE;
+
+   return WaypointIsTrainOnWay(waypoints[src].origin, waypoints[dst].origin, WaypointHull(waypoints[src].flags | waypoints[dst].flags));
+}
+
+
 // find the nearest reachable waypoint, one where the fall hurts only when there are no others
 int WaypointFindReachable(edict_t *pEntity, float range)
 {
@@ -3736,7 +3771,7 @@ int WaypointFindReachable(edict_t *pEntity, float range)
                       ignore_monsters, pEntity->v.pContainingEntity, &tr );
 
       const int flags = GetReachableFlags(pEntity, i);
-      if (tr.flFraction <= 0.999999f || WaypointIsMissingLift(i) || !WaypointReachable(pEntity->v.origin, waypoints[i].origin, flags))
+      if (tr.flFraction <= 0.999999f || WaypointIsUnusable(i) || !WaypointReachable(pEntity->v.origin, waypoints[i].origin, flags))
          continue;
 
       if (!WaypointFallHurts(pEntity->v.origin, waypoints[i].origin, flags, gravity))
@@ -4247,6 +4282,9 @@ static void WaypointAddFallDistances(unsigned short *shortest_path, int src)
 
       if (distance != WAYPOINT_UNREACHABLE && WaypointPathHurts(src, dst, gravity))
          distance = MIN(distance + WAYPOINT_FALL_DISTANCE, WAYPOINT_MAX_DISTANCE);
+
+      if (distance != WAYPOINT_UNREACHABLE && WaypointPathIsBlocked(src, dst))
+         distance = MIN(distance + WAYPOINT_TRAIN_DISTANCE, WAYPOINT_MAX_DISTANCE);
    }
 }
 
@@ -4301,6 +4339,10 @@ static int WaypointSlowFloyds(unsigned short *shortest_path, unsigned short *fro
 
    if(slow_floyds.state == 2)
    {
+      // game moves trains to their first stop after the map has started
+      if(gpGlobals->time < 2.0f && !FNullEnt(UTIL_FindEntityByClassname(NULL, "func_tracktrain")))
+         return 0;
+
       // Not done when map is loaded, as floors made of entities do not exist then.
       if(slow_floyds.y < route_num_waypoints)
          WaypointAddFallDistances(shortest_path, slow_floyds.y++);
@@ -4403,6 +4445,7 @@ escape_return:
 }
 
 
+// -1: done, 0: nothing to do in this frame, 1: call again
 int WaypointSlowFloyds(void)
 {
    return WaypointSlowFloyds(shortest_path, from_to);

@@ -6722,6 +6722,92 @@ static int test_fall_distance(void)
    return 0;
 }
 
+// Train stands between waypoints 0 and 1, way around it goes through 2 and 3.
+static edict_t *setup_train(void)
+{
+   setup_ledge(0);
+   setup_waypoint(2, Vector(-100, 150, 36), 0, 0);
+   setup_waypoint(3, Vector(200, 150, 36), 0, 0);
+   setup_path(0, 2);
+   setup_path(2, 3);
+   setup_path(3, 1);
+
+   edict_t *train = setup_entity("func_tracktrain", Vector(50, 0, 20));
+   train->v.solid = SOLID_BSP;
+   train->v.absmin = Vector(0, -40, 5);
+   train->v.absmax = Vector(100, 40, 45);
+   gpGlobals->time = 10;
+   return train;
+}
+
+static int test_train(void)
+{
+   printf("Train on the way:\n");
+
+   TEST("other way is taken");
+   setup_train();
+   calculate_routes();
+   ASSERT_INT(WaypointRouteFromTo(0, 1), 2);
+   ASSERT_INT(WaypointRouteFromTo(2, 3), 3);
+   PASS();
+
+   TEST("way under the train is used when there are no others");
+   setup_train();
+   WaypointDeletePath(2, 3);
+   calculate_routes();
+   ASSERT_INT(WaypointRouteFromTo(0, 1), 1);
+   ASSERT_FLOAT_NEAR(WaypointDistanceFromTo(0, 1), 300 + WAYPOINT_TRAIN_DISTANCE, 1.0f);
+   PASS();
+
+   TEST("moving or passable train and teleport are not avoided");
+   for (int i = 0; i < 3; i++)
+   {
+      edict_t *train = setup_train();
+      if (i == 0)
+         train->v.velocity = Vector(0, 100, 0);
+      else if (i == 1)
+         train->v.solid = SOLID_NOT;
+      else
+         waypoints[0].flags = W_FL_TELEPORT;
+      calculate_routes();
+      ASSERT_INT(WaypointRouteFromTo(0, 1), 1);
+   }
+   PASS();
+
+   TEST("train is not at its first stop when map starts");
+   {
+      edict_t *train = setup_train();
+      const Vector v_offset(0, 1000, 0);
+      train->v.absmin = train->v.absmin + v_offset;
+      train->v.absmax = train->v.absmax + v_offset;
+      gpGlobals->time = 1;
+      WaypointRouteInit(TRUE);
+      for (int i = 0; i < 100; i++)
+         ASSERT_INT(WaypointSlowFloyds(), i == 0);
+      train->v.absmin = train->v.absmin - v_offset;
+      train->v.absmax = train->v.absmax - v_offset;
+      gpGlobals->time = 2;
+      while (WaypointSlowFloyds() != -1) {}
+      ASSERT_INT(WaypointRouteFromTo(0, 1), 2);
+   }
+   PASS();
+
+   TEST("nearest waypoint is not under a standing train");
+   for (int i = 0; i < 2; i++)
+   {
+      edict_t *train = setup_train();
+      waypoints[1].origin = Vector(-10, 0, 36);
+      train->v.velocity.y = i * 100;
+      edict_t *pEntity = mock_alloc_edict();
+      pEntity->v.origin = Vector(-40, 0, 36);
+      ASSERT_INT(WaypointFindNearest(pEntity, REACHABLE_RANGE), i);
+      ASSERT_INT(WaypointFindReachable(pEntity, REACHABLE_RANGE), i);
+   }
+   PASS();
+
+   return 0;
+}
+
 static int test_teleport_cleanup(void)
 {
    TEST("paths through teleport are removed");
@@ -6963,6 +7049,7 @@ int main()
    rc |= test_teleport_cleanup();
    rc |= test_WaypointFallHurts();
    rc |= test_fall_distance();
+   rc |= test_train();
 
    cleanup_temp_dir();
 
