@@ -3972,8 +3972,9 @@ static void WaypointAutowaypointing(int idx, edict_t *pEntity)
    if((pEntity->v.flags & FL_ONGROUND) != FL_ONGROUND && pEntity->v.movetype != MOVETYPE_FLY && pEntity->v.waterlevel == 0)
       return;
 
-   // on moving platform or train?
-   if(!FNullEnt(pEntity->v.groundentity) && (pEntity->v.groundentity->v.speed > 0.0f || pEntity->v.groundentity->v.avelocity != Vector(0, 0, 0)))
+   // on moving platform or train? Speed of func_tracktrain is zero when it stands and negative when it goes backwards
+   if(!FNullEnt(pEntity->v.groundentity) && (pEntity->v.groundentity->v.speed > 0.0f || pEntity->v.groundentity->v.avelocity != Vector(0, 0, 0) ||
+      FIsClassname(pEntity->v.groundentity, "func_tracktrain")))
       return;
 
    // moving with grapple (op4)

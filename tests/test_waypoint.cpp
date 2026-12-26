@@ -3674,6 +3674,26 @@ static int test_WaypointAutowaypointing(void)
    }
    PASS();
 
+   TEST("on train that stands or goes backwards -> no add");
+   for (float speed = 0.0f; speed >= -100.0f; speed -= 100.0f)
+   {
+      reset_waypoint_state();
+      mock_trace_hull_fn = trace_for_reachable;
+      mock_trace_line_fn = trace_for_reachable;
+      edict_t *pEntity = mock_alloc_edict();
+      int idx = g_engfuncs.pfnIndexOfEdict(pEntity) - 1;
+      pEntity->v.origin = Vector(500, 0, 0);
+      pEntity->v.flags = FL_ONGROUND;
+      pEntity->v.movetype = MOVETYPE_WALK;
+      pEntity->v.groundentity = setup_entity("func_tracktrain", Vector(500, 0, -36));
+      pEntity->v.groundentity->v.speed = speed;
+      players[idx].last_waypoint = -1;
+      setup_waypoint(0, Vector(0, 0, 0), 0, 0);
+      WaypointAutowaypointing(idx, pEntity);
+      ASSERT_INT(num_waypoints, 1);
+   }
+   PASS();
+
    TEST("grapple movement -> no add");
    reset_waypoint_state();
    mock_trace_hull_fn = trace_for_reachable;
