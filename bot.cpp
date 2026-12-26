@@ -200,6 +200,8 @@ static void BotSpawnInit_CombatState( bot_t &pBot )
    pBot.f_satchel_detonate_time = 0;
    pBot.f_satchel_check_time = 0;
    pBot.b_satchel_detonating = FALSE;
+   pBot.f_enemy_hidden_time = 0;
+   pBot.f_handgrenade_ready_time = 0;
    pBot.charging_weapon_id = 0;
    pBot.f_tripmine_search_time = gpGlobals->time + 5.0f;
    pBot.f_tripmine_deploy_end = 0;
@@ -2808,6 +2810,9 @@ static qboolean BotThinkHandleEnemy(bot_t &pBot)
    // fighting would keep bot in water
    if (!BotIsLeavingWater(pBot))
       BotThinkHandleEnemy_FindAndAim(pBot);
+
+   if (BotThrowHandGrenade(pBot))
+      return TRUE;
 
    BotDetonateSatchel(pBot);
 

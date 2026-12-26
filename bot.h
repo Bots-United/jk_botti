@@ -407,6 +407,14 @@ typedef struct
    float f_satchel_detonate_time;  // >0 = satchels deployed, value = deadline for force-detonate, or for giving up when b_satchel_detonating
    float f_satchel_check_time;     // throttle for proximity checks
    qboolean b_satchel_detonating;  // TRUE = committed to detonation, waiting for weapon switch
+   float f_enemy_hidden_time;        // >0 = enemy went out of sight, not yet decided whether to throw hand grenade
+   float f_handgrenade_ready_time;   // >0 = throwing hand grenade, value = when weapon switch is over
+   float f_handgrenade_give_up_time; // when to stop if the pin is not pulled by then
+   float f_handgrenade_release_time; // >0 = attack has been released
+   float f_handgrenade_pitch;        // view pitch for the throw
+   Vector v_handgrenade_target;      // floor where enemy was seen
+   int   handgrenade_ammo;           // grenades left before the throw
+   int   handgrenade_prev_weapon_id; // weapon to switch back to
    int   charging_weapon_id;
    own_tripmine_t own_tripmines[MAX_OWN_TRIPMINES];  // not cleared on death, mines stay in the map
    float f_tripmine_search_time;   // next time to look for a place for tripmine

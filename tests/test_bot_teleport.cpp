@@ -267,6 +267,8 @@ static int test_check(void)
    TEST("what bot was doing is interrupted");
    setup_bot();
    bot.f_tripmine_deploy_end = 101;
+   bot.f_enemy_hidden_time = 100;
+   bot.f_handgrenade_give_up_time = 101;
    bot.f_ladder_jump_time = 100;
    bot.pLiftControl = bot.pEdict;
    bot.b_use_button = bot.b_use_health_station = bot.b_use_HEV_station = TRUE;
@@ -277,6 +279,9 @@ static int test_check(void)
    BotCheckTeleport(bot);
    ASSERT_INT(num_interrupts, 1);
    ASSERT_FLOAT(bot.f_tripmine_deploy_end, 100.0f);
+   ASSERT_FLOAT(bot.f_enemy_hidden_time, 0.0f);
+   ASSERT_FLOAT(bot.f_handgrenade_give_up_time, 100.0f);
+   ASSERT_FLOAT(bot.v_handgrenade_target.x, 1500.0f);
    ASSERT_FLOAT(bot.f_ladder_jump_time, -1.0f);
    ASSERT_PTR_NULL(bot.pLiftControl);
    ASSERT_FALSE(bot.b_use_button || bot.b_use_health_station || bot.b_use_HEV_station);

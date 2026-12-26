@@ -44,6 +44,7 @@ float mock_RANDOM_FLOAT2(float low, float high)
 // Test infrastructure
 #include "engine_mock.h"
 #include "test_common.h"
+#include "box_world.h"
 
 // ============================================================
 // Test helpers
@@ -6375,6 +6376,450 @@ static int test_satchel_detonate_in_hand(void)
    return 0;
 }
 
+// Hand grenade of the game in a world of boxes, messages reach bot in the next frame
+typedef struct
+{
+   int active;
+   int ammo;
+   qboolean is_fast;       // throw speed of newer versions of the game
+   qboolean is_broken;     // attack does nothing
+   int ignored_selects;    // weapon changes that do nothing
+   int other_attacks;      // frames of attack with other weapon
+   float next_attack;
+   float next_idle;
+   float start_throw;
+   int throws;
+   float throw_time;
+   Vector v_explosion;
+} handgrenade_game_t;
+
+static edict_t *setup_handgrenade_game(handgrenade_game_t &game, bot_t &pBot, float distance)
+{
+   setup_weapon_bot(pBot, distance);
+   edict_t *pEnemy = pBot.pBotEnemy;
+
+   box_world_reset();
+   add_box(-4000, -4000, -100, 4000, 4000, -36);
+
+   carry_weapon(pBot, VALVE_WEAPON_HANDGRENADE, 3, 2, -1, 0);
+   carry_weapon(pBot, VALVE_WEAPON_MP5, 4, 50, -1, 0);
+   safe_strcopy(weapon_defs[VALVE_WEAPON_MP5].szClassname, sizeof(weapon_defs[0].szClassname), "weapon_9mmAR");
+   pBot.current_weapon.iId = VALVE_WEAPON_MP5;
+   pBot.b_on_ground = TRUE;
+
+   memset(&game, 0, sizeof(game));
+   game.active = VALVE_WEAPON_MP5;
+   game.ammo = 2;
+   game.is_fast = handgrenade_is_fast = TRUE;
+
+   // enemy goes out of sight
+   pBot.f_bot_see_enemy_time = gpGlobals->time;
+   pBot.v_bot_see_enemy_origin = pEnemy->v.origin;
+   BotRemoveEnemy(pBot, TRUE, "test");
+   pBot.f_enemy_hidden_time = gpGlobals->time;
+   last_selected_item[0] = 0;
+
+   return pEnemy;
+}
+
+// Where grenade stops with small steps and friction of the engine
+static Vector fly_handgrenade(Vector v_origin, Vector v_velocity, float time)
+{
+   const float frame_time = 0.005f;
+
+   for (; time > 0; time -= frame_time)
+   {
+      TraceResult tr;
+
+      v_velocity.z -= 400.0f * frame_time;
+      UTIL_TraceLine(v_origin, v_origin + v_velocity * frame_time, ignore_monsters, NULL, &tr);
+      v_origin = tr.vecEndPos;
+      if (tr.flFraction >= 1.0f)
+         continue;
+
+      v_velocity = v_velocity - tr.vecPlaneNormal * (DotProduct(v_velocity, tr.vecPlaneNormal) * 1.2f);
+      if (tr.vecPlaneNormal.z > 0.7f && v_velocity.z < 800.0f * frame_time)
+         v_velocity = Vector(v_velocity.x * 0.64f, v_velocity.y * 0.64f, 0);
+   }
+
+   return v_origin;
+}
+
+static void throw_handgrenade(handgrenade_game_t &game, bot_t &pBot)
+{
+   const edict_t *pEdict = pBot.pEdict;
+   Vector v_angle = pEdict->v.v_angle;
+
+   v_angle.x = -10.0f + v_angle.x * ((v_angle.x < 0) ? 80.0f / 90.0f : 100.0f / 90.0f);
+   const float speed = game.is_fast ? fminf((90.0f - v_angle.x) * 6.5f, 1000.0f) : fminf((90.0f - v_angle.x) * 4.0f, 500.0f);
+   const float fuse = 3.0f - (gpGlobals->time - game.start_throw);
+
+   edict_t *pGrenade = mock_alloc_edict();
+   mock_set_classname(pGrenade, "grenade");
+   pGrenade->v.owner = pBot.pEdict;
+   pGrenade->v.dmgtime = gpGlobals->time + fuse;
+   pGrenade->v.origin = GetGunPosition(pBot.pEdict) + UTIL_AnglesToForward(v_angle) * 16.0f;
+   pGrenade->v.velocity = UTIL_AnglesToForward(v_angle) * speed + pEdict->v.velocity;
+
+   game.v_explosion = fly_handgrenade(pGrenade->v.origin, pGrenade->v.velocity, fuse);
+   game.ammo--;
+   game.throws++;
+   game.throw_time = gpGlobals->time;
+   game.start_throw = 0;
+   game.next_attack = game.next_idle = 0.5f;
+}
+
+// Returns how many frames bot was busy with the throw
+static int run_handgrenade_game(handgrenade_game_t &game, bot_t &pBot, float duration)
+{
+   const float frame_time = 0.01f;
+   edict_t *pEdict = pBot.pEdict;
+   int busy = 0;
+
+   pBot.f_frame_time = frame_time;
+   for (int i = 0; i < (int)(duration / frame_time + 0.5f); i++)
+   {
+      gpGlobals->time += frame_time;
+      pEdict->v.button = 0;
+      last_selected_item[0] = 0;
+
+      if (BotThrowHandGrenade(pBot))
+         busy++;
+
+      if (last_selected_item[0])
+      {
+         const int id = (strcmp(last_selected_item, "weapon_handgrenade") == 0) ? VALVE_WEAPON_HANDGRENADE : VALVE_WEAPON_MP5;
+
+         // pulled pin would be forgotten, or explode in the hand later
+         if (game.start_throw > 0)
+         {
+            printf("FAIL\n    weapon was changed with pulled pin\n");
+            exit(1);
+         }
+         if (game.ignored_selects > 0)
+            game.ignored_selects--;
+         else
+         {
+            if (id != game.active)
+               game.next_attack = 0.5f;
+            game.active = id;
+         }
+      }
+      if (game.active != VALVE_WEAPON_HANDGRENADE && (pEdict->v.button & IN_ATTACK))
+         game.other_attacks++;
+
+      BotAimPre(pBot);
+      pBot.m_rgAmmo[3] = game.ammo;
+      pBot.current_weapon.iId = game.active;
+
+      if (game.active == VALVE_WEAPON_HANDGRENADE && game.next_attack <= 0.0f && !game.is_broken)
+      {
+         if (pEdict->v.button & IN_ATTACK)
+         {
+            if (game.start_throw <= 0 && game.ammo > 0)
+            {
+               game.start_throw = gpGlobals->time;
+               game.next_idle = 0.5f;
+            }
+         }
+         else if (game.start_throw > 0 && game.next_idle <= 0.0f)
+            throw_handgrenade(game, pBot);
+      }
+      BotAimPost(pBot);
+
+      game.next_attack -= frame_time;
+      game.next_idle -= frame_time;
+   }
+
+   return busy;
+}
+
+static int test_handgrenade_throw(void)
+{
+   printf("BotThrowHandGrenade at enemy that went out of sight:\n");
+
+   bot_t testbot;
+   handgrenade_game_t game;
+   edict_t *pEnemy;
+
+   TEST("lands near the enemy with both throw speeds of the game");
+   for (int is_fast = 0; is_fast < 2; is_fast++)
+   for (int distance = 400; distance <= (is_fast ? 900 : 600); distance += 50)
+   for (int throws = 0; throws < 2; throws++)
+   {
+      const qboolean learned = handgrenade_is_fast;
+
+      pEnemy = setup_handgrenade_game(game, testbot, distance);
+      game.is_fast = is_fast;
+      if (throws == 1)
+         handgrenade_is_fast = learned;
+      run_handgrenade_game(game, testbot, 2.0f);
+      ASSERT_INT(game.throws, 1);
+      ASSERT_INT(handgrenade_is_fast, is_fast);
+      ASSERT_INT(game.active, VALVE_WEAPON_MP5);
+      ASSERT_TRUE(testbot.f_handgrenade_ready_time <= 0);
+
+      // speed is known after the first one
+      if (throws == 1)
+         ASSERT_TRUE((game.v_explosion - pEnemy->v.origin).Length() < 100.0f);
+   }
+   PASS();
+
+   TEST("thrown over a low wall");
+   pEnemy = setup_handgrenade_game(game, testbot, 500);
+   add_box(200, -500, -36, 220, 500, 20);
+   game.is_fast = handgrenade_is_fast = FALSE;
+   run_handgrenade_game(game, testbot, 2.0f);
+   ASSERT_INT(game.throws, 1);
+   ASSERT_TRUE((game.v_explosion - pEnemy->v.origin).Length() < 100.0f);
+   PASS();
+
+   TEST("not thrown at a wall, too near or too far");
+   for (int i = 0; i < 3; i++)
+   {
+      const float distances[3] = { 500, 300, 1100 };
+      setup_handgrenade_game(game, testbot, distances[i]);
+      if (i == 0)
+         add_box(200, -500, -36, 220, 500, 2000);
+      ASSERT_INT(run_handgrenade_game(game, testbot, 2.0f), 0);
+      ASSERT_INT(game.throws, 0);
+      ASSERT_TRUE(testbot.f_enemy_hidden_time <= 0);
+   }
+   PASS();
+
+   TEST("near enemy before the pin is pulled stops it");
+   for (int is_near = 0; is_near < 2; is_near++)
+   {
+      pEnemy = setup_handgrenade_game(game, testbot, 600);
+      run_handgrenade_game(game, testbot, 0.6f);
+      ASSERT_INT(game.active, VALVE_WEAPON_HANDGRENADE);
+      testbot.pBotEnemy = pEnemy;
+      if (is_near)
+         pEnemy->v.origin = Vector(400, 0, 0);
+      ASSERT_INT(run_handgrenade_game(game, testbot, 1.0f) == 0, is_near);
+      ASSERT_INT(game.throws, !is_near);
+      ASSERT_INT(game.active, VALVE_WEAPON_MP5);
+   }
+   PASS();
+
+   TEST("enemy that comes back later gets the grenade");
+   for (int is_near = 0; is_near < 2; is_near++)
+   {
+      pEnemy = setup_handgrenade_game(game, testbot, 500);
+      run_handgrenade_game(game, testbot, 0.9f);
+      ASSERT_TRUE(game.start_throw > 0);
+      testbot.pBotEnemy = pEnemy;
+      pEnemy->v.origin = is_near ? Vector(100, 0, 0) : Vector(400, 150, 0);
+      run_handgrenade_game(game, testbot, 1.5f);
+      ASSERT_INT(game.throws, 1);
+      ASSERT_INT(game.active, VALVE_WEAPON_MP5);
+      // near one would take bot with it
+      ASSERT_TRUE((game.v_explosion - (is_near ? Vector(500, 0, 0) : pEnemy->v.origin)).Length() < 110.0f);
+   }
+   PASS();
+
+   TEST("bot turning too slowly throws before the explosion");
+   setup_handgrenade_game(game, testbot, 500);
+   testbot.pEdict->v.v_angle.y = 180;
+   for (int i = 0; i < 5; i++)
+      skill_settings[i].turn_slowness = 1000.0f;
+   run_handgrenade_game(game, testbot, 3.0f);
+   ASSERT_INT(game.throws, 1);
+   // not at its feet, although that would be nearest to the target
+   ASSERT_TRUE((game.v_explosion - testbot.pEdict->v.origin).Length() > 250.0f);
+   PASS();
+
+   TEST("game does not change weapon, or changes it to another");
+   for (int i = 0; i < 3; i++)
+   {
+      setup_handgrenade_game(game, testbot, 500);
+      if (i != 1)
+         game.ignored_selects = (i == 0) ? 1 : 100;
+      run_handgrenade_game(game, testbot, 0.6f);
+      if (i == 1)
+         game.active = VALVE_WEAPON_MP5;
+      run_handgrenade_game(game, testbot, 2.4f);
+      ASSERT_INT(game.throws, i < 2);
+      ASSERT_INT(game.other_attacks, 0);
+      ASSERT_INT(game.active, VALVE_WEAPON_MP5);
+      ASSERT_TRUE(testbot.f_handgrenade_ready_time <= 0);
+   }
+   PASS();
+
+   TEST("target behind walls after the pin was pulled");
+   for (int is_room = 0; is_room < 2; is_room++)
+   {
+      setup_handgrenade_game(game, testbot, 500);
+      run_handgrenade_game(game, testbot, 0.9f);
+      ASSERT_TRUE(game.start_throw > 0);
+      add_box(200, -500, -36, 220, 500, is_room ? 2000 : 60);
+      add_box(450, -500, -36, 460, 500, 2000);
+      run_handgrenade_game(game, testbot, 1.5f);
+      ASSERT_INT(game.throws, 1);
+      // as far as possible when it cannot get out of the room
+      ASSERT_TRUE((game.v_explosion - testbot.pEdict->v.origin).Length() > (is_room ? 195.0f : 250.0f));
+   }
+   PASS();
+
+   TEST("bot is teleported before and after the pin was pulled");
+   for (int is_pulled = 0; is_pulled < 2; is_pulled++)
+   {
+      setup_handgrenade_game(game, testbot, 500);
+      run_handgrenade_game(game, testbot, is_pulled ? 0.9f : 0.6f);
+      ASSERT_INT(game.start_throw > 0, is_pulled);
+
+      const Vector v_new_place(-3000, 2000, 0);
+      testbot.pEdict->v.origin = v_new_place;
+      testbot.pEdict->v.v_angle.y = testbot.pEdict->v.ideal_yaw = 90;
+      // as BotCheckTeleport() does
+      testbot.f_handgrenade_give_up_time = gpGlobals->time;
+      testbot.v_handgrenade_target = v_new_place + Vector(0, 500, 0);
+      run_handgrenade_game(game, testbot, 1.5f);
+      ASSERT_INT(game.throws, is_pulled);
+      ASSERT_INT(game.active, VALVE_WEAPON_MP5);
+      if (is_pulled)
+         ASSERT_TRUE((game.v_explosion - (v_new_place + Vector(0, 500, 0))).Length() < 100.0f);
+   }
+   PASS();
+
+   TEST("speed is learned from the last grenade only");
+   setup_handgrenade_game(game, testbot, 500);
+   for (int is_old = 0; is_old < 2; is_old++)
+   {
+      edict_t *pGrenade = mock_alloc_edict();
+      mock_set_classname(pGrenade, "grenade");
+      pGrenade->v.owner = testbot.pEdict;
+      pGrenade->v.dmgtime = gpGlobals->time + (is_old ? 1.4f : 2.5f);
+      pGrenade->v.velocity = HandGrenadeVelocity(0, 0, !is_old) * (is_old ? 0.5f : 1.0f);
+   }
+   BotLearnHandGrenadeSpeed(testbot);
+   ASSERT_INT(handgrenade_is_fast, TRUE);
+   PASS();
+
+   TEST("nothing is learned from a throw that bot did not make");
+   setup_handgrenade_game(game, testbot, 500);
+   run_handgrenade_game(game, testbot, 0.6f);
+   testbot.f_handgrenade_pitch = 80;
+   game.active = VALVE_WEAPON_HANDGRENADE;
+   game.start_throw = gpGlobals->time;
+   throw_handgrenade(game, testbot);
+   run_handgrenade_game(game, testbot, 0.1f);
+   ASSERT_TRUE(testbot.f_handgrenade_ready_time <= 0);
+   ASSERT_INT(handgrenade_is_fast, TRUE);
+   PASS();
+
+   TEST("grenade picked up during the throw");
+   setup_handgrenade_game(game, testbot, 500);
+   run_handgrenade_game(game, testbot, 0.9f);
+   game.ammo++;
+   run_handgrenade_game(game, testbot, 1.0f);
+   ASSERT_INT(game.throws, 1);
+   ASSERT_INT(game.active, VALVE_WEAPON_MP5);
+   PASS();
+
+   TEST("bot gives up when game does not throw");
+   setup_handgrenade_game(game, testbot, 500);
+   game.is_broken = TRUE;
+   run_handgrenade_game(game, testbot, 5.0f);
+   ASSERT_INT(game.throws, 0);
+   ASSERT_INT(game.active, VALVE_WEAPON_MP5);
+   ASSERT_TRUE(testbot.f_handgrenade_ready_time <= 0);
+   PASS();
+
+   TEST("weapon is lost during the throw");
+   setup_handgrenade_game(game, testbot, 500);
+   run_handgrenade_game(game, testbot, 0.6f);
+   testbot.pEdict->v.weapons &= ~(1u << VALVE_WEAPON_HANDGRENADE);
+   ASSERT_INT(run_handgrenade_game(game, testbot, 1.0f), 0);
+   ASSERT_INT(game.active, VALVE_WEAPON_MP5);
+   PASS();
+
+   return 0;
+}
+
+static int test_handgrenade_conditions(void)
+{
+   printf("BotThrowHandGrenade conditions:\n");
+
+   bot_t testbot;
+   handgrenade_game_t game;
+
+   TEST("not started in wrong situation");
+   for (int i = 0; i < 12; i++)
+   {
+      setup_handgrenade_game(game, testbot, 500);
+      if (i == 1)
+         testbot.pEdict->v.weapons &= ~(1u << VALVE_WEAPON_HANDGRENADE);
+      else if (i == 2)
+         testbot.m_rgAmmo[3] = game.ammo = 0;
+      else if (i == 3)
+         testbot.weapon_skill = 5;
+      else if (i == 4)
+         testbot.b_in_water = TRUE;
+      else if (i == 5)
+         testbot.jump_state = JUMP_RUN_UP;
+      else if (i == 6)
+         testbot.f_satchel_throw_time = gpGlobals->time + 1.0f;
+      else if (i == 7)
+         testbot.pBotEnemy = create_enemy_player(Vector(500, 0, 0));
+      else if (i == 8)
+         testbot.f_primary_charging = gpGlobals->time + 1.0f;
+      else if (i == 9)
+         testbot.f_secondary_charging = gpGlobals->time + 1.0f;
+      else if (i == 10)
+         testbot.f_gauss_hold_time = gpGlobals->time + 1.5f;
+      else if (i == 11)
+         testbot.camp_type = WPT_GOAL_SNIPE;
+      ASSERT_INT(run_handgrenade_game(game, testbot, 1.5f) > 0, i == 0);
+      ASSERT_INT(game.throws, i == 0);
+   }
+   PASS();
+
+   TEST("bot in the air waits for landing, but not long");
+   for (int is_long = 0; is_long < 2; is_long++)
+   {
+      setup_handgrenade_game(game, testbot, 500);
+      testbot.b_on_ground = FALSE;
+      ASSERT_INT(run_handgrenade_game(game, testbot, is_long ? 1.2f : 0.8f), 0);
+      testbot.b_on_ground = TRUE;
+      ASSERT_INT(run_handgrenade_game(game, testbot, 1.5f) > 0, !is_long);
+      ASSERT_INT(game.throws, !is_long);
+   }
+   PASS();
+
+   TEST("only enemy behind a wall is hidden");
+   for (int i = 0; i < 4; i++)
+   {
+      setup_handgrenade_game(game, testbot, 500);
+      if (i < 2)
+         add_box(200, -500, -36, 220, 500, 2000);
+      testbot.pBotEnemy = create_enemy_player(Vector(i == 2 ? -500 : 500, 0, 0));
+      testbot.f_enemy_hidden_time = testbot.f_reaction_target_time = 0;
+      if (i == 0 || i == 2)
+         BotFindEnemyMaintainCurrent_TrackVisibility(testbot);
+      else if (i == 1)
+         BotShootAtEnemy(testbot);
+      else
+         BotRemoveEnemy(testbot, TRUE, "drop_ahead");
+      ASSERT_PTR_NULL(testbot.pBotEnemy);
+      ASSERT_INT(testbot.f_enemy_hidden_time > 0, i < 2);
+   }
+   PASS();
+
+   TEST("breakable is not hidden");
+   setup_handgrenade_game(game, testbot, 500);
+   add_box(200, -500, -36, 220, 500, 2000);
+   testbot.pBotEnemy = create_breakable(Vector(500, 0, 0), 50);
+   mock_add_breakable(testbot.pBotEnemy, TRUE);
+   testbot.f_enemy_hidden_time = testbot.f_reaction_target_time = 0;
+   BotShootAtEnemy(testbot);
+   ASSERT_PTR_NULL(testbot.pBotEnemy);
+   ASSERT_TRUE(testbot.f_enemy_hidden_time <= 0);
+   PASS();
+
+   return 0;
+}
+
 static edict_t *setup_satchel_bot(bot_t &pBot, float satchel_distance)
 {
    mock_reset();
@@ -6789,6 +7234,10 @@ int main(void)
    rc |= test_satchel_detonate_in_hand();
    printf("\n");
    rc |= test_satchel_timeout();
+   printf("\n");
+   rc |= test_handgrenade_throw();
+   printf("\n");
+   rc |= test_handgrenade_conditions();
    printf("\n");
    rc |= test_shoot_tripmine_pitch();
    printf("\n");

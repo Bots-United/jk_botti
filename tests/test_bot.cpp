@@ -142,6 +142,8 @@ void BotShootAtEnemy(bot_t &pBot)
 static qboolean mock_BotShootTripmine_ret_early = FALSE;
 qboolean BotShootTripmine(bot_t &pBot) { (void)pBot; return mock_BotShootTripmine_ret_early; }
 qboolean BotDetonateSatchel(bot_t &pBot) { (void)pBot; return FALSE; }
+static qboolean mock_BotThrowHandGrenade_ret = FALSE;
+qboolean BotThrowHandGrenade(bot_t &pBot) { (void)pBot; return mock_BotThrowHandGrenade_ret; }
 static edict_t *mock_own_tripmine = NULL;
 static qboolean mock_BotDeployTripmine_ret = FALSE;
 qboolean BotIsTeamTripmine(bot_t &pBot, const edict_t *pMine) { (void)pBot; return pMine == mock_own_tripmine; }
@@ -424,6 +426,7 @@ static void setup_engine_funcs(void)
    mock_BotFindEnemy_count = 0;
    mock_BotIsLeavingWater_ret = FALSE;
    mock_BotShootAtEnemy_count = 0;
+   mock_BotThrowHandGrenade_ret = FALSE;
 
    // Mark all potential player-slot edicts (1..32) as free so
    // BotPickName/GetSpecificTeam etc. don't iterate uninitialized edicts.
@@ -6177,6 +6180,36 @@ static int test_BotThink_low_health_attacked_seeks(void)
    return 0;
 }
 
+static int test_BotThink_handgrenade_throw(void)
+{
+   TEST("BotThink: no other weapon during hand grenade throw");
+   for (int is_throwing = 0; is_throwing < 2; is_throwing++)
+   {
+      setup_engine_funcs();
+
+      edict_t *e = mock_alloc_edict();
+      edict_t *enemy = mock_alloc_edict();
+      enemy->v.origin = Vector(200, 0, 0);
+      enemy->v.flags = FL_CLIENT;
+      enemy->v.health = 100;
+
+      bot_t bot;
+      setup_alive_bot(bot, e);
+      e->v.weapons = (1u << VALVE_WEAPON_SHOTGUN);
+      bot.m_rgAmmo[weapon_defs[VALVE_WEAPON_SHOTGUN].iAmmo1] = 50;
+      bot.pBotEnemy = enemy;
+      bot.current_weapon_index = 0;
+      bot.current_weapon.iId = VALVE_WEAPON_SHOTGUN;
+      bot.current_weapon.iClip = 8;
+      mock_BotThrowHandGrenade_ret = is_throwing;
+
+      BotThink(bot);
+      ASSERT_INT(mock_BotShootAtEnemy_count, !is_throwing);
+   }
+   PASS();
+   return 0;
+}
+
 // ============================================================
 // Phase 6c: BotThink weak weapon behavior
 // ============================================================
@@ -6757,6 +6790,7 @@ int main(void)
    // Phase 6b: f_last_time_attacked retreat logic
    fail |= test_BotThink_low_health_not_attacked_no_seek();
    fail |= test_BotThink_low_health_attacked_seeks();
+   fail |= test_BotThink_handgrenade_throw();
    fail |= test_BotThink_leaving_water();
    fail |= test_crouch_waypoint_in_water();
 
