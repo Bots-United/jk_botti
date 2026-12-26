@@ -247,6 +247,15 @@ static qboolean mock_backward_edge = FALSE;   // drop on the -x side
 qboolean BotEdgeForward(bot_t &pBot, const Vector &v) { (void)pBot; return mock_BotEdgeForward_ret || (mock_backward_edge && v.x < -1.0f); }
 qboolean BotJumpHurtsAtEdge(const bot_t &pBot, const Vector &v) { (void)pBot; (void)v; return mock_BotJumpHurtsAtEdge_ret; }
 
+// Landing hurts on the +x side
+static qboolean mock_hurting_landing = FALSE;
+static int mock_landing_hull;
+qboolean JumpFallHurts(const Vector &, const Vector &v_velocity, int hull, edict_t *)
+{
+   mock_landing_hull = hull;
+   return mock_hurting_landing && v_velocity.x > 1.0f;
+}
+
 static qboolean mock_BotEdgeRight_ret = FALSE;
 qboolean BotEdgeRight(bot_t &pBot, const Vector &v) { (void)pBot; (void)v; return mock_BotEdgeRight_ret; }
 
@@ -474,6 +483,7 @@ static void setup_engine_funcs(void)
    mock_BotCheckWallOnBack_ret = FALSE;
    mock_BotEdgeForward_ret = FALSE;
    mock_BotJumpHurtsAtEdge_ret = FALSE;
+   mock_hurting_landing = FALSE;
    mock_BotEdgeRight_ret = FALSE;
    mock_BotEdgeLeft_ret = FALSE;
    mock_WaypointFindNearest_ret = -1;
@@ -4064,6 +4074,7 @@ static int test_BotJustWanderAround_edge_jump(void)
    e->v.velocity = Vector(100, 0, 0);
    bot.curr_waypoint_index = 3;
    waypoints[3].flags = 0;
+   waypoints[3].origin = Vector(200, 0, 0);
    for (int i = 0; i < 2; i++)
    {
       e->v.button = 0;
@@ -4075,6 +4086,30 @@ static int test_BotJustWanderAround_edge_jump(void)
       bot.curr_waypoint_index = 3;
    }
    mock_BotEdgeForward_ret = FALSE;
+   PASS();
+
+   TEST("wander: jumps only over edges that are on the way");
+   for (int i = 0; i < 4; i++)
+   {
+      static const Vector targets[] = { Vector(200, 50, 0), Vector(200, 200, 0), Vector(0, 200, 0), Vector(-200, 0, 0) };
+
+      for (int is_item = 0; is_item < 2; is_item++)
+      {
+         e->v.button = 0;
+         bot.jump_goal = bot.jump_launch_waypoint = -1;
+         bot.curr_waypoint_index = 3;
+         bot.pBotPickupItem = is_item ? mock_alloc_edict() : NULL;
+         if (is_item)
+            bot.pBotPickupItem->v.origin = targets[i];
+         bot.f_last_item_found = gpGlobals->time;
+         waypoints[3].origin = is_item ? Vector(200, 0, 0) : targets[i];
+         mock_BotEdgeForward_ret = TRUE;
+         BotJustWanderAround(bot, 10.0f);
+         ASSERT_INT(FBitSet(e->v.button, IN_JUMP) != 0, i == 0);
+      }
+   }
+   bot.pBotPickupItem = NULL;
+   waypoints[3].origin = Vector(200, 0, 0);
    PASS();
 
    TEST("wander: no jump at an edge where it makes landing hurt");
@@ -4089,6 +4124,38 @@ static int test_BotJustWanderAround_edge_jump(void)
       ASSERT_INT(FBitSet(e->v.button, IN_JUMP) != 0, i == 0);
    }
    mock_BotEdgeForward_ret = mock_BotJumpHurtsAtEdge_ret = FALSE;
+   PASS();
+
+   TEST("wander: jump for an item has to land safely");
+   bot.pBotPickupItem = mock_alloc_edict();
+   bot.pBotPickupItem->v.origin = Vector(200, 0, 0);
+   bot.f_last_item_found = gpGlobals->time;
+   mock_BotEdgeForward_ret = TRUE;
+   for (int i = 0; i < 2; i++)
+   {
+      e->v.button = 0;
+      mock_hurting_landing = i;
+      BotJustWanderAround(bot, 10.0f);
+      ASSERT_PTR_NOT_NULL(bot.pBotPickupItem);
+      ASSERT_INT(FBitSet(e->v.button, IN_JUMP) != 0, i == 0);
+   }
+   mock_hurting_landing = FALSE;
+   PASS();
+
+   TEST("wander: item that was just taken is not on the way");
+   for (int i = 0; i < 2; i++)
+   {
+      e->v.button = 0;
+      bot.pBotPickupItem = mock_alloc_edict();
+      bot.pBotPickupItem->v.origin = Vector(200, 0, 0);
+      bot.pBotPickupItem->v.effects = i ? EF_NODRAW : 0;
+      bot.pBotPickupItem->v.solid = i ? SOLID_NOT : SOLID_TRIGGER;
+      bot.f_last_item_found = gpGlobals->time;
+      waypoints[3].origin = Vector(0, 200, 0);
+      BotJustWanderAround(bot, 10.0f);
+      ASSERT_INT(FBitSet(e->v.button, IN_JUMP) != 0, i == 0);
+   }
+   mock_BotEdgeForward_ret = FALSE;
    PASS();
    return 0;
 }
@@ -4442,6 +4509,33 @@ static int test_BotDoRandom_jump_start(void)
    ASSERT_TRUE(FBitSet(e->v.button, IN_JUMP));
    ASSERT_INT(bot.prev_random_type, 1);
    ASSERT_TRUE(bot.f_random_jump_time >= gpGlobals->time + 0.3f);
+   PASS();
+
+   TEST("BotDoRandom: no random jump where landing hurts");
+   e->v.button = 0;
+   e->v.velocity = Vector(300, 0, 0);
+   bot.prev_random_type = 0;
+   bot.f_random_jump_time = 0.0f;
+   mock_hurting_landing = TRUE;
+   BotDoRandomJumpingAndDucking(bot, 10.0f);
+   ASSERT_FALSE(FBitSet(e->v.button, IN_JUMP));
+   ASSERT_TRUE(bot.f_random_jump_time >= gpGlobals->time + 0.3f);
+   e->v.velocity = Vector(-300, 0, 0);
+   bot.f_random_jump_time = 0.0f;
+   BotDoRandomJumpingAndDucking(bot, 10.0f);
+   ASSERT_TRUE(FBitSet(e->v.button, IN_JUMP));
+   ASSERT_INT(mock_landing_hull, human_hull);
+   mock_hurting_landing = FALSE;
+   PASS();
+
+   TEST("BotDoRandom: ducked bot checks landing with ducked hull");
+   e->v.button = 0;
+   e->v.flags |= FL_DUCKING;
+   bot.prev_random_type = 0;
+   bot.f_random_jump_time = 0.0f;
+   BotDoRandomJumpingAndDucking(bot, 10.0f);
+   ASSERT_INT(mock_landing_hull, head_hull);
+   e->v.flags &= ~FL_DUCKING;
    PASS();
 
    TEST("BotDoRandom: no random jump on the way to jump over a gap");

@@ -40,6 +40,7 @@ qboolean JumpLinksThink(double end_time);
 void JumpLinksShow(edict_t *pPlayer, int waypoint);
 
 float JumpFlightTime(float up_speed, float height);
+qboolean JumpFallHurts(const Vector &v_start, const Vector &v_velocity, int hull, edict_t *pSkip);
 qboolean JumpFindLanding(const Vector &v_start, const Vector &v_velocity, IGNORE_MONSTERS igmon, edict_t *pSkip, Vector &v_land, qboolean must_stay = FALSE);
 qboolean JumpFlightIsClear(const Vector &v_start, const Vector &v_velocity, float time, IGNORE_MONSTERS igmon, edict_t *pSkip);
 

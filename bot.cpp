@@ -2287,6 +2287,30 @@ static void BotJustWander_HandleStationsAndLifts(bot_t &pBot, float moved_distan
 }
 
 
+// Is this the direction to the place where bot wants to go?
+static qboolean BotIsOnItsWay(const bot_t &pBot, const Vector &v_velocity)
+{
+   if (pBot.pBotPickupItem == NULL && pBot.curr_waypoint_index == -1)
+      return TRUE;
+
+   const Vector v_target = pBot.pBotPickupItem != NULL ? UTIL_GetOrigin(pBot.pBotPickupItem) : waypoints[pBot.curr_waypoint_index].origin;
+   const Vector v_way = v_target - pBot.pEdict->v.origin;
+
+   return DotProduct(v_way.Make2D().Normalize(), v_velocity.Make2D().Normalize()) > 0.8f;
+}
+
+
+static qboolean BotJumpHurts(const bot_t &pBot)
+{
+   edict_t *pEdict = pBot.pEdict;
+   Vector v_velocity = pEdict->v.velocity;
+
+   v_velocity.z = JUMP_UP_SPEED;
+
+   return JumpFallHurts(pEdict->v.origin + Vector(0, 0, 1), v_velocity, FBitSet(pEdict->v.flags, FL_DUCKING) ? head_hull : human_hull, pEdict);
+}
+
+
 static void BotJustWanderAround(bot_t &pBot, float moved_distance)
 {
    edict_t *pEdict = pBot.pEdict;
@@ -2296,16 +2320,18 @@ static void BotJustWanderAround(bot_t &pBot, float moved_distance)
    // logo spraying...
    BotCheckLogoSpraying(pBot);
 
+   BotFindItem_CheckTimeout(pBot);
+
    // Check if walking to edge.. jump for it!
    if(!FBitSet(pEdict->v.button, IN_DUCK) && !FBitSet(pEdict->v.button, IN_JUMP) && pBot.b_on_ground && !pBot.b_on_ladder &&
        !(pBot.curr_waypoint_index != -1 && waypoints[pBot.curr_waypoint_index].flags & (W_FL_LADDER | W_FL_LIFT_START | W_FL_LIFT_END | W_FL_TELEPORT)) &&
        !BotIsGoingToJumpLaunch(pBot) &&
-       pEdict->v.velocity.Length() > 50 && BotEdgeForward(pBot, pEdict->v.velocity) && !BotJumpHurtsAtEdge(pBot, pEdict->v.velocity))
+       pEdict->v.velocity.Length() > 50 && BotIsOnItsWay(pBot, pEdict->v.velocity) &&
+       BotEdgeForward(pBot, pEdict->v.velocity) && !BotJumpHurtsAtEdge(pBot, pEdict->v.velocity) &&
+       (pBot.pBotPickupItem == NULL || !BotJumpHurts(pBot)))
    {
       pEdict->v.button |= IN_JUMP;
    }
-
-   BotFindItem_CheckTimeout(pBot);
 
    // check if bot should look for items now or not...
    if (!BotIsLeavingWater(pBot) && pBot.f_find_item <= gpGlobals->time)
@@ -2649,6 +2675,12 @@ static void BotDoRandomJumpingAndDucking(bot_t &pBot, float moved_distance)
 
    if (BotDoRandomMovement_SelectAction(pBot, jump, duck))
       return;
+
+   if (jump && BotJumpHurts(pBot))
+   {
+      pBot.f_random_jump_time = gpGlobals->time + RANDOM_FLOAT2(0.3, 0.5); // don't try too often
+      return;
+   }
 
    BotDoRandomMovement_ExecuteAction(pBot, jump, duck);
 }
