@@ -1278,6 +1278,9 @@ static float BotJumpChargeGauss(bot_t &pBot)
 {
    int ammo = BotGaussAmmo(pBot);
 
+   if (BotIsDetonatingSatchel(pBot))
+      return 0.0f;
+
    if (pBot.current_weapon.iId != VALVE_WEAPON_GAUSS)
    {
       UTIL_SelectItem(pBot.pEdict, "weapon_gauss");
@@ -1456,7 +1459,7 @@ static qboolean BotStartCombatGaussJump(bot_t &pBot)
    edict_t *pEdict = pBot.pEdict;
    int type;
 
-   if (pBot.f_combat_gaussjump_time > gpGlobals->time || !BotCanGaussJump(pBot, GAUSS_FLEE_CHARGE))
+   if (pBot.f_combat_gaussjump_time > gpGlobals->time || BotIsDetonatingSatchel(pBot) || !BotCanGaussJump(pBot, GAUSS_FLEE_CHARGE))
       return FALSE;
 
    float distance = (pBot.pBotEnemy->v.origin - pEdict->v.origin).Length();
@@ -1852,10 +1855,16 @@ static void BotJumpRunUp(bot_t &pBot)
    {
       if (pBot.f_jump_state_time + 2.5f < gpGlobals->time)
          BotAbortJump(pBot, "no room");
+      else if (BotIsDetonatingSatchel(pBot))
+         BotAbortJump(pBot, "interrupted");
       else
          BotGaussCombatRunUp(pBot);
       return;
    }
+
+   // charging starts after the detonation
+   if (link.type == JUMP_LINK_GAUSS && BotIsDetonatingSatchel(pBot))
+      pBot.f_jump_state_time += pBot.f_frame_time;
 
    if (pBot.f_jump_state_time + 4.0f + link.f_charge < gpGlobals->time || fabs(link.v_launch.z - pEdict->v.origin.z) > 60.0f)
    {

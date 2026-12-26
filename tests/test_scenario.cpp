@@ -814,6 +814,224 @@ static int test_gauss_jump(void)
 }
 
 // ============================================================
+// Satchel is detonated while bot wants to jump with gauss
+// ============================================================
+
+static qboolean has_detonated(void) { return sim_player(bot_edict).detonations > 0; }
+static qboolean has_forgotten_satchels(void) { return bot.f_satchel_detonate_time <= 0; }
+static qboolean is_detonating(void) { return bot.b_satchel_detonating; }
+static qboolean is_not_detonating(void) { return !bot.b_satchel_detonating; }
+static qboolean is_using_other_weapon(void) { return bot.current_weapon.iId != VALVE_WEAPON_SATCHEL && (bot_edict->v.button & (IN_ATTACK | IN_ATTACK2)); }
+static qboolean is_satchel_ready(void) { return sim_player(bot_edict).satchel_state == 0; }
+
+// As if bot had thrown it before
+static void deploy_satchel(const Vector &v_origin, float time_left)
+{
+   sim_throw_satchel(bot);
+
+   edict_t *pSatchel = UTIL_FindEntityByClassname(NULL, "monster_satchel");
+   pSatchel->v.origin = v_origin;
+   bot.f_satchel_detonate_time = gpGlobals->time + time_left;
+   bot.f_satchel_check_time = gpGlobals->time;
+}
+
+static int test_satchel_deadline_in_jump(void)
+{
+   static qboolean (*const moments[])(void) = { is_alive, is_running_up, is_charging, is_flying };
+
+   for (int seed = 0; seed < SEEDS; seed++)
+      for (int i = 0; i < 4; i++)
+      {
+         TEST("ledge: satchel deadline before and during gauss jump");
+         setup_ledge(seed);
+         sim_weapons |= 1u << VALVE_WEAPON_SATCHEL;
+         start_bot(Vector(-500, 0, 37));
+         ASSERT_TRUE(run_until(moments[i], 20));
+         deploy_satchel(Vector(0, -600, 10), 0);
+         ASSERT_TRUE(run_until(has_detonated, 4));
+         if (moments[i] == is_charging)
+            ASSERT_INT(sim_player(bot_edict).shots, 1);   // jump is ready sooner
+         ASSERT_TRUE(run_until(is_satchel_ready, 2));
+         ASSERT_TRUE(run_until(is_at_goal, 15));
+         ASSERT_INT(bot.stats.jumps, 1);
+         ASSERT_INT(bot.stats.jumps_failed, 0);
+         ASSERT_INT(sim_player(bot_edict).shots, 1);
+         ASSERT_INT(sim_player(bot_edict).satchels_thrown, 1);
+         ASSERT_INT(sim_player(bot_edict).spawns, 1);
+         PASS();
+      }
+   return 0;
+}
+
+static int test_satchel_and_waiting_jump(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+      for (int i = 0; i < 4; i++)
+      {
+         TEST("ledge: waiting for detonation is not a failed jump");
+         setup_ledge(seed);
+         sim_weapons |= 1u << VALVE_WEAPON_SATCHEL;
+         start_bot(Vector(-500, 0, 37));
+         ASSERT_TRUE(run_until(is_charging, 20));
+         sim_broken_satchels = TRUE;
+         run_for(0.15f * i);
+         bot.f_jump_state_time -= 1.0f;   // slow start
+         ASSERT_TRUE(is_charging());
+         sim_move_enemy(Vector(0, -700, 36));
+         deploy_satchel(Vector(0, -600, 10), 30);
+         ASSERT_TRUE(run_until(is_detonating, 0.1f));
+         ASSERT_TRUE(run_until(is_at_goal, 20));
+         ASSERT_INT(bot.stats.jumps, 1);
+         ASSERT_INT(bot.stats.jumps_failed, 0);
+         PASS();
+      }
+   return 0;
+}
+
+static int test_satchel_enemy_when_charging(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      TEST("ledge: enemy at satchel is not ignored when charging");
+      setup_ledge(seed);
+      sim_weapons |= 1u << VALVE_WEAPON_SATCHEL;
+      start_bot(Vector(-500, 0, 37));
+      ASSERT_TRUE(run_until(is_charging, 20));
+      sim_move_enemy(Vector(0, -700, 36));
+      deploy_satchel(Vector(0, -600, 10), 0);
+      ASSERT_TRUE(run_until(has_detonated, 1));
+      ASSERT_INT(sim_player(bot_edict).shots, 0);
+      ASSERT_TRUE(enemy_edict->v.health < 100);
+      PASS();
+   }
+   return 0;
+}
+
+// Enemy is far away beside the satchel
+static qboolean start_with_enemy_at_satchel(int seed)
+{
+   setup_world(seed);
+   sim_weapons |= (1u << VALVE_WEAPON_GAUSS) | (1u << VALVE_WEAPON_SATCHEL);
+   add_box(-2500, -600, -64, 2500, 600, 0);
+   for (int i = 0; i < 6; i++)
+   {
+      add_waypoint(i, 300 * i - 1500, 0, 36);
+      if (i > 0)
+         add_path(i - 1, i);
+   }
+   start_bot(Vector(-1200, 0, 37));
+   if (!run_until(is_alive, 10))
+      return FALSE;
+
+   // bots do not attack right after spawn
+   run_for(2.5f);
+   sim_move_enemy(Vector(bot_edict->v.origin.x + 1400, 0, 36));
+   deploy_satchel(enemy_edict->v.origin + Vector(50, 50, -30), 30);
+   return TRUE;
+}
+
+static qboolean run_until_with_enemy(qboolean (*done)(void), float seconds)
+{
+   for (float end = gpGlobals->time + seconds; gpGlobals->time < end; )
+   {
+      enemy_edict->v.health = 100;
+      sim_frame();
+      if (done())
+         return TRUE;
+   }
+   return FALSE;
+}
+
+static int test_satchel_and_combat_gaussjump(void)
+{
+   for (int seed = 0; seed < 4 * SEEDS; seed++)
+   {
+      TEST("enemy at satchel: detonated before gauss jump to enemy");
+      ASSERT_TRUE(start_with_enemy_at_satchel(seed));
+      bot.f_satchel_check_time += 0.05f * seed;
+      ASSERT_TRUE(run_until_with_enemy(has_detonated, 3.5f));
+      ASSERT_TRUE(enemy_edict->v.health < 100);
+      ASSERT_TRUE(run_until_with_enemy(is_satchel_ready, 2));
+      ASSERT_INT(sim_player(bot_edict).satchels_thrown, 1);
+      PASS();
+   }
+   return 0;
+}
+
+
+static int test_satchel_and_held_gauss(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      TEST("ledge: charge of interrupted jump does not throw satchel");
+      setup_ledge(seed);
+      sim_weapons |= 1u << VALVE_WEAPON_SATCHEL;
+      start_bot(Vector(-500, 0, 37));
+      ASSERT_TRUE(run_until(is_charging, 20));
+      run_for(0.1f);
+      ASSERT_TRUE(is_charging());
+      sim_move_enemy(Vector(-500, 0, 36));
+      bot.f_grenade_found_time = gpGlobals->time;
+      deploy_satchel(Vector(-550, 50, 10), 30);
+      ASSERT_TRUE(run_until_with_enemy(has_detonated, 1));
+      ASSERT_INT(sim_player(bot_edict).satchels_thrown, 1);
+      PASS();
+   }
+   return 0;
+}
+
+static qboolean is_holding_charge(void) { return bot.f_gauss_hold_time > gpGlobals->time && bot.f_secondary_charging > 0; }
+
+static int test_satchel_after_held_gauss(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      TEST("ledge: held charge does not throw satchel");
+      setup_ledge(seed);
+      sim_weapons |= 1u << VALVE_WEAPON_SATCHEL;
+      start_bot(Vector(-500, 0, 37));
+      ASSERT_TRUE(run_until(is_charging, 20));
+      run_for(0.1f);
+      bot.f_grenade_found_time = gpGlobals->time;
+      ASSERT_TRUE(run_until(is_holding_charge, 1));
+      sim_move_enemy(Vector(-500, 0, 36));
+      deploy_satchel(Vector(-550, 50, 10), 30);
+      ASSERT_TRUE(run_until_with_enemy(has_detonated, 1));
+      ASSERT_INT(sim_player(bot_edict).satchels_thrown, 1);
+      PASS();
+   }
+   return 0;
+}
+
+static int test_broken_satchel(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      TEST("enemy at satchel that does not explode: bot gives up");
+      ASSERT_TRUE(start_with_enemy_at_satchel(seed));
+      sim_broken_satchels = TRUE;
+      ASSERT_TRUE(run_until_with_enemy(is_detonating, 5));
+      ASSERT_TRUE(run_until_with_enemy(is_not_detonating, 3));
+      ASSERT_FALSE(has_forgotten_satchels());
+      ASSERT_TRUE(run_until_with_enemy(is_using_other_weapon, 3));
+      ASSERT_TRUE(run_until_with_enemy(is_detonating, 5));
+      ASSERT_TRUE(run_until_with_enemy(has_forgotten_satchels, 60));
+      PASS();
+
+      TEST("satchel explodes at the second try");
+      ASSERT_TRUE(start_with_enemy_at_satchel(seed));
+      sim_broken_satchels = TRUE;
+      ASSERT_TRUE(run_until_with_enemy(is_detonating, 5));
+      ASSERT_TRUE(run_until_with_enemy(is_not_detonating, 3));
+      sim_broken_satchels = FALSE;
+      sim_player(bot_edict).satchel_state = 1;
+      ASSERT_TRUE(run_until_with_enemy(has_detonated, 6));
+      PASS();
+   }
+   return 0;
+}
+
+// ============================================================
 // Upper floor that is left by walking off its edge, or by long stairs
 // ============================================================
 
@@ -2434,6 +2652,13 @@ int main(void)
    fail |= test_teleport_basic();
    fail |= test_teleported_with_tripmine();
    fail |= test_gauss_jump();
+   fail |= test_satchel_deadline_in_jump();
+   fail |= test_satchel_and_waiting_jump();
+   fail |= test_satchel_enemy_when_charging();
+   fail |= test_satchel_and_combat_gaussjump();
+   fail |= test_satchel_and_held_gauss();
+   fail |= test_satchel_after_held_gauss();
+   fail |= test_broken_satchel();
    fail |= test_drop();
    fail |= test_path_down();
    fail |= test_death_in_jump();

@@ -2156,6 +2156,9 @@ void BotShootAtEnemy( bot_t &pBot )
 // how long bot tries to detonate satchels, weapon switch takes 0.5 seconds
 #define SATCHEL_DETONATING_TIME 2.0f
 
+// other weapons are used before the second and last try
+#define SATCHEL_RETRY_TIME 3.0f
+
 // next satchel is ready 0.5 seconds after detonation, but only if weapon is not switched before that
 #define SATCHEL_RELOAD_TIME 0.7f
 
@@ -2227,10 +2230,19 @@ static qboolean BotDetonateSatchel_HandleDetonating(bot_t &pBot)
    qboolean is_safe;
 
    // Satchels are gone, or bot is not able to detonate them
-   if (pBot.f_satchel_detonate_time <= gpGlobals->time || !BotIsCarryingWeapon(pBot, VALVE_WEAPON_SATCHEL) ||
-       !BotHasDeployedSatchel(pBot, is_safe))
+   if (!BotIsCarryingWeapon(pBot, VALVE_WEAPON_SATCHEL) || !BotHasDeployedSatchel(pBot, is_safe) ||
+       (pBot.f_satchel_detonate_time <= gpGlobals->time && pBot.b_satchel_retried))
    {
       BotForgetSatchels(pBot);
+      return FALSE;
+   }
+
+   if (pBot.f_satchel_detonate_time <= gpGlobals->time)
+   {
+      pBot.f_satchel_detonate_time = pBot.f_satchel_check_time = gpGlobals->time + SATCHEL_RETRY_TIME;
+      pBot.f_shoot_time = gpGlobals->time;
+      pBot.b_satchel_detonating = FALSE;
+      pBot.b_satchel_retried = TRUE;
       return FALSE;
    }
 
@@ -2267,6 +2279,11 @@ static qboolean BotDetonateSatchel_CheckAndCommit(bot_t &pBot)
 
    // Throttled proximity check (every 0.5s), also used when timeout elapses
    qboolean timeout_reached = (pBot.f_satchel_detonate_time <= gpGlobals->time);
+
+   // No hurry without an enemy, jump first
+   if (pBot.f_gauss_charge_start > 0.0f)
+      timeout_reached = FALSE;
+
    if (timeout_reached || pBot.f_satchel_check_time <= gpGlobals->time)
    {
       pBot.f_satchel_check_time = gpGlobals->time + 0.5;
@@ -2280,8 +2297,10 @@ static qboolean BotDetonateSatchel_CheckAndCommit(bot_t &pBot)
    if (!should_detonate)
       return FALSE;
 
-   // Commit to detonation
+   // Commit to detonation, weapon change cancels charging
    pBot.b_satchel_detonating = TRUE;
+   pBot.f_secondary_charging = -1;
+   pBot.f_gauss_charge_start = 0;
    pBot.f_satchel_detonate_time = gpGlobals->time + SATCHEL_DETONATING_TIME;
 
    return BotDetonateSatchel_HandleDetonating(pBot);
@@ -2297,6 +2316,7 @@ static void BotWatchSatchelThrow(bot_t &pBot)
       pBot.f_satchel_throw_time = 0;
       pBot.f_satchel_detonate_time = gpGlobals->time + 30.0;  // 30s force-detonate deadline
       pBot.f_satchel_check_time = gpGlobals->time + 2.0;      // first check after throw settles
+      pBot.b_satchel_retried = FALSE;
       pBot.current_weapon_index = -1;  // force re-eval -> switch to better weapon
       return;
    }
