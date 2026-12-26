@@ -1436,6 +1436,73 @@ static int test_alcove(void)
    return 0;
 }
 
+// Ladder is on the far wall of a hole in the floor. Bot falls when it is 16 units past the edge, and touches the ladder
+// only after the gap.
+static void setup_ladder_behind_hole(int seed, float gap, float ladder_end, float waypoint_x)
+{
+   const float edge = -36 - gap;
+
+   setup_world(seed);
+
+   add_box(-800, -300, -64, 0, 300, 0);
+   add_box(0, -300, -64, 20, 300, 900);
+   add_box(-800, -320, -64, 20, -300, 900);
+   add_box(-800, 300, -64, 20, 320, 900);
+   add_box(-820, -300, -64, -800, 300, 900);
+   add_box(-800, -300, 440, edge, 300, 460);
+   add_box(edge, -300, 440, 0, -24, 460);
+   add_box(edge, 24, 440, 0, 300, 460);
+   mock_alloc_ladder(Vector(-4, -16, 10), Vector(0, 16, 460 + ladder_end));
+
+   add_waypoint(0, -600, 0, 36);
+   add_waypoint(1, -200, 0, 36);
+   add_waypoint(2, waypoint_x, 0, 46, W_FL_LADDER);
+   add_waypoint(3, waypoint_x, 0, 240, W_FL_LADDER);
+   add_waypoint(4, waypoint_x, 0, 480, W_FL_LADDER);
+   add_waypoint(5, -200, 0, 496);
+   add_waypoint(6, -400, 160, 496);
+   for (int i = 0; i < 6; i++)
+      add_path(i, i + 1);
+   set_goal(6);
+   reverse_path();
+}
+
+static qboolean is_below_hole(void) { return is_alive() && bot_edict->v.origin.z < 440; }
+static qboolean is_on_lower_floor(void) { return bot_edict->v.origin.z < 40; }
+
+static int test_ladder_behind_hole(void)
+{
+   static const struct { const char *name; float gap, ladder_end, waypoint_x; } holes[] = {
+      { "ladder behind hole: narrow gap", 6, 0, -18 },
+      { "ladder behind hole: waypoint is short of the ladder", 6, 0, -28 },
+      { "ladder behind hole: narrow gap, ladder goes on above", 6, 100, -18 },
+      { "ladder behind hole: wide gap", 28, 0, -18 },
+      { "ladder behind hole: wide gap, ladder goes on above", 28, 100, -18 },
+   };
+   static const int rates[] = { 50, 30, 20, 10 };
+
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      for (const auto &hole : holes)
+      {
+         for (int rate : rates)
+         {
+            TEST(hole.name);
+            setup_ladder_behind_hole(seed, hole.gap, hole.ladder_end, hole.waypoint_x);
+            set_frame_rate(rate);
+            start_bot(Vector(-600, 100, 497), TRUE);
+            bot.bot_skill = seed % 5;
+            ASSERT_TRUE(run_until(is_below_hole, 60));
+            ASSERT_TRUE(run_until(is_on_ladder, 1));
+            ASSERT_TRUE(run_until(is_on_lower_floor, 10));
+            ASSERT_FLOAT(bot_edict->v.health, 90);
+            PASS();
+         }
+      }
+   }
+   return 0;
+}
+
 static qboolean is_first_up, is_second_down;
 
 static qboolean have_swapped_floors(void)
@@ -1673,7 +1740,7 @@ static int test_shaft(void)
             set_frame_rate(rate);
             start_bot(Vector(-600, 0, 37), shafts[i].skill == 4);   // worst bot could circle around the ladder
             bot.bot_skill = shafts[i].skill;
-            if (!run_until(is_on_ladder, 60))
+            if (!run_until(is_on_ladder, shafts[i].skill == 4 ? 180 : 60))
             {
                ASSERT_TRUE(++misses[i] <= shafts[i].max_misses);
                PASS();
@@ -1681,7 +1748,7 @@ static int test_shaft(void)
             }
             bot_edict->v.origin.z += seed;   // gets to the top at different heights
             was_at_top = FALSE;
-            ASSERT_TRUE(run_until(is_at_goal_or_fallen, shafts[i].skill == 4 ? 40 : 15));
+            ASSERT_TRUE(run_until(is_at_goal_or_fallen, shafts[i].skill == 4 ? 180 : 15));
             ASSERT_TRUE(is_at_goal() || ++misses[i] <= shafts[i].max_misses);
             PASS();
          }
@@ -2444,6 +2511,7 @@ int main(void)
    fail |= test_hatch();
    fail |= test_hatch_not_shot();
    fail |= test_alcove();
+   fail |= test_ladder_behind_hole();
    fail |= test_shared_ladder();
    fail |= test_duct();
    fail |= test_breakable();

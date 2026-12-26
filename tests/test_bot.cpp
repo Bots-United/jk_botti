@@ -181,6 +181,8 @@ void BotJumpOffLadder(bot_t &pBot) { pBot.pEdict->v.button |= IN_JUMP; pBot.f_la
 static int mock_BotWaitForLadder_ret = FALSE;
 static qboolean mock_BotIsAboveLadder_ret = FALSE;
 qboolean BotIsAboveLadder(const bot_t &pBot) { (void)pBot; return mock_BotIsAboveLadder_ret; }
+static Vector mock_BotOffsetToLadder_ret;
+Vector BotOffsetToLadder(const bot_t &pBot) { (void)pBot; return mock_BotOffsetToLadder_ret; }
 qboolean BotWaitForLadder(bot_t &pBot) { (void)pBot; return mock_BotWaitForLadder_ret; }
 static int mock_underwater_buttons = 0;
 void BotUnderWater(bot_t &pBot) { pBot.pEdict->v.button |= mock_underwater_buttons; }
@@ -2243,17 +2245,21 @@ static int test_BotFindItem_keeps_turning(void)
    TEST("BotThinkAdjustSpeedForWaypoint: ladder below bot in air");
    bot.pBotPickupItem = NULL;
    bot.b_on_ground = FALSE;
-   for (int i = 0; i < 4; i++)
+   static const struct { qboolean above; float ladder, waypoint, yaw; qboolean forward; } falls[] = {
+      { TRUE, -10, 20, 0, TRUE }, { TRUE, 10, -20, 0, FALSE }, { TRUE, -10, 20, 180, FALSE },   // over its end
+      { FALSE, -10, 20, 0, FALSE }, { FALSE, 30, 20, 0, TRUE }, { FALSE, 30, -5, 0, TRUE },     // beside it
+      { FALSE, 30, 20, 180, FALSE }, { FALSE, 0, 20, 0, FALSE },
+   };
+   for (const auto &c : falls)
    {
-      const qboolean forward = (i == 1);
-
-      mock_BotIsAboveLadder_ret = i & 1;
-      waypoints[0].origin = e->v.origin + Vector(20, 0, 0);
-      e->v.v_angle = Vector(0, (i & 2) ? 180 : 0, 0);
+      mock_BotIsAboveLadder_ret = c.above;
+      mock_BotOffsetToLadder_ret = Vector(c.ladder, 0, 0);
+      waypoints[0].origin = e->v.origin + Vector(c.waypoint, 0, 0);
+      e->v.v_angle = Vector(0, c.yaw, 0);
       bot.waypoint_top_of_ladder = TRUE;
       bot.f_move_speed = bot.f_max_speed;
       BotThinkAdjustSpeedForWaypoint(bot);
-      ASSERT_FLOAT(bot.f_move_speed, forward ? bot.f_max_speed : -bot.f_max_speed);
+      ASSERT_FLOAT(bot.f_move_speed, c.forward ? bot.f_max_speed : -bot.f_max_speed);
    }
    mock_BotIsAboveLadder_ret = FALSE;
    e->v.v_angle = Vector(0, 0, 0);

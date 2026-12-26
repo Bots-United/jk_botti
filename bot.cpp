@@ -2974,11 +2974,12 @@ static void BotThinkAdjustSpeedForWaypoint(bot_t &pBot)
 
                pBot.ladder_dir = LADDER_DOWN;
             }
-            else  // bot must be in mid-air, go back to touch ladder without turning first...
+            else  // bot must be in mid-air, go to touch ladder without turning first...
             {
-               Vector v_offset = waypoints[pBot.curr_waypoint_index].origin - pEdict->v.origin;
+               // over the end of ladder the way down is where the waypoint is
+               const Vector v_offset = BotIsAboveLadder(pBot) ? waypoints[pBot.curr_waypoint_index].origin - pEdict->v.origin : BotOffsetToLadder(pBot);
 
-               if (DotProduct(v_offset, UTIL_AnglesToForward(Vector(0, pEdict->v.v_angle.y, 0))) <= 0.0f || !BotIsAboveLadder(pBot))
+               if (DotProduct(v_offset, UTIL_AnglesToForward(Vector(0, pEdict->v.v_angle.y, 0))) <= 0.0f)
                   pBot.f_move_speed = -pBot.f_max_speed;
             }
          }
