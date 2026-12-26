@@ -5125,6 +5125,7 @@ static int test_head_toward_visibility_hatch(void)
       setup_bot_for_test(bot, pEdict);
 
       pHatch = mock_alloc_edict();
+      mock_set_classname(pHatch, "func_breakable");
 
       setup_waypoint(0, Vector(0, 0, 100), (i == 1) ? 0 : W_FL_LADDER);
       setup_waypoint(1, Vector(0, 0, -100), W_FL_LADDER);
@@ -5145,6 +5146,133 @@ static int test_head_toward_visibility_hatch(void)
 
       ASSERT_TRUE(BotHeadTowardWaypointCheckVisibility(bot));
       ASSERT_INT(bot.curr_waypoint_index, (i == 0) ? 0 : 1);
+      PASS();
+   }
+   return 0;
+}
+
+static edict_t *mock_lift = NULL;
+qboolean LiftIsLift(edict_t *pent) { return pent == mock_lift; }
+
+static int test_head_toward_visibility_door(void)
+{
+   enum { CLOSED, OPEN, MOVING, NO_NAME = 0, NAME, LIFT };
+   static const struct { const char *name, *classname; int spawnflags, special, state; qboolean keeps; } cases[] = {
+      { "door: waypoint behind sliding door is kept", "func_door", 0, NO_NAME, CLOSED, TRUE },
+      { "door: waypoint behind rotating door is kept", "func_door_rotating", 0, NO_NAME, CLOSED, TRUE },
+      { "door: sliding door moves", "func_door", 0, NO_NAME, MOVING, TRUE },
+      { "door: rotating door moves", "func_door_rotating", 0, NO_NAME, MOVING, TRUE },
+      { "door: sliding door is open", "func_door", 0, NO_NAME, OPEN, FALSE },
+      { "door: leaf of open door is on the way", "func_door_rotating", 0, NO_NAME, OPEN, FALSE },
+      { "door: closed door that is normally open", "func_door_rotating", 1, NO_NAME, CLOSED, TRUE },
+      { "door: leaf of door that is normally open", "func_door_rotating", 1, NO_NAME, OPEN, FALSE },
+      { "door: touch would close toggle door", "func_door_rotating", 32, NO_NAME, OPEN, FALSE },
+      { "door: opened with use key", "func_door", 256, NO_NAME, CLOSED, FALSE },
+      { "door: opened by button or trigger", "func_door", 0, NAME, CLOSED, FALSE },
+      { "door: side of a lift", "func_door", 0, LIFT, CLOSED, FALSE },
+      { "door: other entity hides waypoint", "func_wall", 0, NO_NAME, CLOSED, FALSE } };
+
+   for (const auto &c : cases)
+   {
+      TEST(c.name);
+      mock_reset();
+      reset_navigate_mocks();
+      box_world_reset();
+      UTIL_FreeDoors();
+
+      edict_t *pEdict = mock_alloc_edict();
+      bot_t bot;
+      setup_bot_for_test(bot, pEdict);
+
+      edict_t *pDoor = mock_alloc_edict();
+      mock_set_classname(pDoor, c.classname);
+      pDoor->v.angles = Vector(0, 90, 0);
+      UTIL_AddDoor(pDoor);
+      pDoor->v.spawnflags = c.spawnflags;
+      if (c.special == NAME)
+         pDoor->v.targetname = MAKE_STRING("door1");
+      mock_lift = (c.special == LIFT) ? pDoor : NULL;
+
+      const qboolean is_sliding = strcmp(c.classname, "func_door") == 0;
+      if (is_sliding)
+         pDoor->v.angles = Vector(0, 0, 0);   // game does this
+      if (c.state != CLOSED)
+      {
+         if (is_sliding)
+            pDoor->v.origin.y += 40;
+         else
+            pDoor->v.angles.y += 90;
+      }
+      if (c.state == MOVING)
+         (is_sliding ? pDoor->v.velocity : pDoor->v.avelocity).y = 100;
+
+      add_box(-200, -200, -100, 400, 200, -36);
+      add_box(98, -32, -36, 102, 32, 72);
+      box_edicts[1] = pDoor;
+      setup_waypoint(0, Vector(200, 0, 0));
+      setup_waypoint(1, Vector(-100, 0, 0));
+      bot.curr_waypoint_index = 0;
+      bot.f_waypoint_time = gpGlobals->time;
+      bot.f_exit_water_time = 0;
+      mock_WaypointFindReachable_result = 1;
+
+      ASSERT_TRUE(BotHeadTowardWaypointCheckVisibility(bot));
+      ASSERT_INT(bot.curr_waypoint_index, c.keeps ? 0 : 1);
+
+      // wall behind the door
+      bot.curr_waypoint_index = 0;
+      add_box(150, -200, -36, 160, 200, 72);
+      ASSERT_TRUE(BotHeadTowardWaypointCheckVisibility(bot));
+      ASSERT_INT(bot.curr_waypoint_index, 1);
+
+      // door is above the bot
+      bot.curr_waypoint_index = 0;
+      num_boxes = 1;
+      add_box(-32, -32, 72, 32, 32, 76);
+      setup_waypoint(0, Vector(0, 0, 150));
+      ASSERT_TRUE(BotHeadTowardWaypointCheckVisibility(bot));
+      ASSERT_INT(bot.curr_waypoint_index, 1);
+      PASS();
+   }
+   mock_lift = NULL;
+
+   // line goes in through one leaf and out through the other
+   static const struct { const char *name; qboolean other_open, keeps; } doubles[] = {
+      { "door: line crosses both leaves of double door", FALSE, TRUE },
+      { "door: other leaf of double door is open", TRUE, FALSE } };
+
+   for (const auto &c : doubles)
+   {
+      TEST(c.name);
+      mock_reset();
+      reset_navigate_mocks();
+      box_world_reset();
+      UTIL_FreeDoors();
+
+      edict_t *pEdict = mock_alloc_edict();
+      bot_t bot;
+      setup_bot_for_test(bot, pEdict);
+
+      add_box(98, -64, -36, 102, 0, 72);
+      add_box(98, 0, -36, 102, 64, 72);
+      for (int i = 0; i < 2; i++)
+      {
+         box_edicts[i] = mock_alloc_edict();
+         mock_set_classname(box_edicts[i], "func_door_rotating");
+         UTIL_AddDoor(box_edicts[i]);
+      }
+      if (c.other_open)
+         box_edicts[1]->v.angles.y = 90;
+      pEdict->v.origin = Vector(0, -100, 0);
+      setup_waypoint(0, Vector(200, 100, 0));
+      setup_waypoint(1, Vector(-100, -100, 0));
+      bot.curr_waypoint_index = 0;
+      bot.f_waypoint_time = gpGlobals->time;
+      bot.f_exit_water_time = 0;
+      mock_WaypointFindReachable_result = 1;
+
+      ASSERT_TRUE(BotHeadTowardWaypointCheckVisibility(bot));
+      ASSERT_INT(bot.curr_waypoint_index, c.keeps ? 0 : 1);
       PASS();
    }
    return 0;
@@ -5183,6 +5311,7 @@ static int test_head_toward_visibility_ladder(void)
       setup_bot_for_test(bot, pEdict);
 
       pHit = mock_alloc_edict();
+      mock_set_classname(pHit, (c.hit == SHOT_BREAKABLE) ? "func_breakable" : "func_wall");
       mock_breakable = (c.hit == SHOT_BREAKABLE) ? pHit : NULL;
 
       setup_waypoint(0, Vector(100, 0, c.height), c.flags);
@@ -8391,6 +8520,7 @@ int main(void)
    failures += test_head_toward_longjump_to_waypoint();
    failures += test_head_toward_visibility_recheck();
    failures += test_head_toward_visibility_hatch();
+   failures += test_head_toward_visibility_door();
    failures += test_head_toward_visibility_ladder();
    failures += test_head_toward_visibility_recheck_fails();
    failures += test_head_toward_crouch_min_distance();

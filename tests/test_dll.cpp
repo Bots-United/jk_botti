@@ -927,6 +927,52 @@ static int test_spawn_func_door_saves_origin(void)
    return 0;
 }
 
+static int test_spawn_door_knows_when_closed(void)
+{
+   static const struct { const char *name, *classname; qboolean starts_open; } cases[] = {
+      { "Spawn func_door: closed place", "func_door", FALSE },
+      { "Spawn func_door: closed place when it starts open", "func_door", TRUE },
+      { "Spawn func_door_rotating: closed place", "func_door_rotating", FALSE },
+      { "Spawn func_door_rotating: closed place, starts open", "func_door_rotating", TRUE } };
+
+   for (const auto &c : cases)
+   {
+      TEST(c.name);
+      reset_test_state();
+
+      edict_t *pWorld = mock_alloc_edict();
+      mock_set_classname(pWorld, "worldspawn");
+      api_table.pfnSpawn(pWorld);
+
+      edict_t *pDoor = mock_alloc_edict();
+      mock_set_classname(pDoor, c.classname);
+      pDoor->v.angles = Vector(0, 180, 0);
+      ASSERT_FALSE(UTIL_IsDoorClosed(pDoor));
+
+      // game uses angles of sliding door as direction
+      const qboolean is_sliding = strcmp(c.classname, "func_door") == 0;
+      Vector &v_place = is_sliding ? pDoor->v.origin : pDoor->v.angles;
+      const Vector v_closed = is_sliding ? Vector(0, 0, 0) : Vector(0, 180, 0), v_open = v_closed + Vector(0, 90, 0);
+
+      api_table.pfnSpawn(pDoor);
+      if (is_sliding)
+         pDoor->v.angles = Vector(0, 0, 0);
+      v_place = c.starts_open ? v_open : v_closed;
+      api_post_table.pfnSpawn(pDoor);
+
+      ASSERT_INT(UTIL_IsDoorClosed(pDoor), !c.starts_open);
+      v_place = c.starts_open ? v_closed : v_open;
+      ASSERT_INT(UTIL_IsDoorClosed(pDoor), c.starts_open);
+
+      // next map
+      v_place = v_closed;
+      api_table.pfnSpawn(pWorld);
+      ASSERT_FALSE(UTIL_IsDoorClosed(pDoor));
+      PASS();
+   }
+   return 0;
+}
+
 static int test_spawn_deathmatch_0_ignored(void)
 {
    TEST("Spawn: deathmatch=0 -> no initialization");
@@ -3215,6 +3261,7 @@ int main(void)
    fail |= test_spawn_worldspawn_sets_waypoint_time();
    fail |= test_spawn_func_plat_saves_origin();
    fail |= test_spawn_func_door_saves_origin();
+   fail |= test_spawn_door_knows_when_closed();
    fail |= test_spawn_deathmatch_0_ignored();
 
    printf("=== Spawn_Post tests ===\n");

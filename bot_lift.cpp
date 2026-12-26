@@ -29,7 +29,6 @@ extern int num_waypoints;
 #define MAX_TARGET_NAMES      16
 
 #define SF_DOOR_NO_AUTO_RETURN  32
-#define SF_DOOR_USE_ONLY        256
 #define SF_PLAT_TOGGLE          1
 #define SF_BUTTON_TOUCH_ONLY    256
 
@@ -295,6 +294,16 @@ static void LiftFindControls(lift_t &lift)
 static qboolean LiftControlIsValid(const lift_t &lift, edict_t *pent)
 {
    return !FNullEnt(pent) && !pent->free && (pent == lift.pEdict || LiftIsButton(pent) || LiftIsTrigger(pent));
+}
+
+
+qboolean LiftIsLift(edict_t *pent)
+{
+   for (int i = 0; i < num_lifts; i++)
+      if (lifts[i].pEdict == pent && LiftExists(lifts[i]))
+         return TRUE;
+
+   return FALSE;
 }
 
 

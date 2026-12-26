@@ -7,10 +7,13 @@
 #ifndef BOT_LIFT_H
 #define BOT_LIFT_H
 
+#define SF_DOOR_USE_ONLY   256
+
 void LiftsReset(void);
 void LiftAdd(edict_t *pent, const Vector &v_low, const Vector &v_high);
 void LiftAddManagerTarget(edict_t *pManager, const char *target);
 
+qboolean LiftIsLift(edict_t *pent);
 qboolean LiftIsControl(edict_t *pent);
 qboolean LiftCanRideDown(edict_t *pent);
 

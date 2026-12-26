@@ -326,6 +326,8 @@ static int test_controls_direct(void)
    ASSERT_TRUE(LiftIsControl(trigger));
    ASSERT_FALSE(LiftIsControl(other));
    ASSERT_FALSE(LiftIsControl(light));
+   ASSERT_TRUE(LiftIsLift(lifts[0].pEdict));
+   ASSERT_FALSE(LiftIsLift(button));
    PASS();
    return 0;
 }

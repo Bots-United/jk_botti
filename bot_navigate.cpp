@@ -1294,6 +1294,19 @@ static qboolean BotIsDoneWithLadder(const bot_t &pBot)
 }
 
 
+// Door that opens when player walks against it. Touching the leaf of an open door does nothing, or closes the door.
+static qboolean BotOpensDoorByTouch(edict_t *pDoor)
+{
+   if (FNullEnt(pDoor) || !(FIsClassname(pDoor, "func_door") || FIsClassname(pDoor, "func_door_rotating")))
+      return FALSE;
+
+   if ((pDoor->v.spawnflags & SF_DOOR_USE_ONLY) || !FStringNull(pDoor->v.targetname) || LiftIsLift(pDoor))
+      return FALSE;
+
+   return !pDoor->v.velocity.is_zero_vector() || !pDoor->v.avelocity.is_zero_vector() || UTIL_IsDoorClosed(pDoor);
+}
+
+
 static qboolean BotHeadTowardWaypointCheckVisibility(bot_t &pBot)
 {
    edict_t *pEdict = pBot.pEdict;
@@ -1321,6 +1334,19 @@ static qboolean BotHeadTowardWaypointCheckVisibility(bot_t &pBot)
    // check if line of sight to object is not blocked (i.e. visible)
    if (tr.flFraction >= 1.0f)
       return TRUE;
+
+   // only side of a door is on the way, it opens when bot gets there. Line can cross both leaves of a double door.
+   TraceResult tr_leaf = tr;
+
+   for (int leaf = 0; leaf < 2 && fabs(tr_leaf.vecPlaneNormal.z) < 0.7f && BotOpensDoorByTouch(tr_leaf.pHit); leaf++)
+   {
+      const Vector v_leaf = tr_leaf.vecEndPos;
+
+      UTIL_TraceMove( v_leaf, v_dest, ignore_monsters, tr_leaf.pHit, &tr_leaf );
+
+      if (tr_leaf.flFraction >= 1.0f)
+         return TRUE;
+   }
 
    // ladder goes on behind a hatch that this bot shoots open
    if (pBot.b_on_ladder && (waypoints[pBot.curr_waypoint_index].flags & W_FL_LADDER) && BotShootsBreakable(pBot, tr.pHit))
