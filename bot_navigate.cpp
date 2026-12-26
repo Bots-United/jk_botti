@@ -239,19 +239,19 @@ static void BotFindWaypoint_RankByDistance( bot_t &pBot, float *min_distance, in
 
    while (index != -1)
    {
+      // find the distance from the bot to this waypoint
+      distance = (pEdict->v.origin - waypoints[index].origin).Length();
+
       // if index is not a current or recent previous waypoint...
-      if (!BotIsAvoidingLift(pBot, index) && !BotIsAvoidingTeleport(pBot, index) &&
+      if (distance < min_distance[2] && !BotIsAvoidingLift(pBot, index) && !BotIsAvoidingTeleport(pBot, index) &&
           (index != pBot.curr_waypoint_index) &&
           (index != pBot.prev_waypoint_index[0]) &&
           (index != pBot.prev_waypoint_index[1]) &&
           (index != pBot.prev_waypoint_index[2]) &&
           (index != pBot.prev_waypoint_index[3]) &&
           (index != pBot.prev_waypoint_index[4]) &&
-          WaypointPathHurts(pBot.curr_waypoint_index, index, gravity) == is_hurting)
+          (WaypointPathHurts(pBot.curr_waypoint_index, index, gravity) || WaypointPathIsBlocked(pBot.curr_waypoint_index, index)) == is_hurting)
       {
-         // find the distance from the bot to this waypoint
-         distance = (pEdict->v.origin - waypoints[index].origin).Length();
-
          if (distance < min_distance[0])
          {
             min_distance[2] = min_distance[1];
@@ -271,7 +271,7 @@ static void BotFindWaypoint_RankByDistance( bot_t &pBot, float *min_distance, in
             min_distance[1] = distance;
             min_index[1] = index;
          }
-         else if (distance < min_distance[2])
+         else
          {
             min_distance[2] = distance;
             min_index[2] = index;

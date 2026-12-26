@@ -104,6 +104,7 @@ void WaypointSave(void);
 void WaypointAutoSave(void);
 int  WaypointFindReachable(edict_t *pEntity, float range);
 qboolean WaypointPathHurts(int src, int dst, float gravity);
+qboolean WaypointPathIsBlocked(int src, int dst);
 void WaypointThink(edict_t *pEntity);
 void WaypointFloyds(short *shortest_path, short *from_to);
 void CollectMapSpawnItems(edict_t *pSpawn);

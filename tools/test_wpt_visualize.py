@@ -30,10 +30,10 @@ def wpt_data(waypoints=WAYPOINTS, magic=b'jkbotti\0', version=5, count=None):
     return data
 
 
-def matrix_data(paths, count=len(WAYPOINTS)):
+def matrix_data(paths, count=len(WAYPOINTS), version=b'D'):
     from_to = [d if (s, d) in paths else 0xffff for s in range(count) for d in range(count)]
     array = f'<{count * count}H'
-    return (b'jkbotti_matrixC\0' + struct.pack(array, *[0] * (count * count)) +
+    return (b'jkbotti_matrix' + version + b'\0' + struct.pack(array, *[0] * (count * count)) +
             b'jkbotti_matrixB\0' + struct.pack(array, *from_to))
 
 
@@ -136,6 +136,13 @@ class WptVisualizeTest(unittest.TestCase):
         for tool in (SVG, HTML):
             self.draw(tool, wpt, matrix, self.bsp, '--wpt', '0')
 
+    def test_matrix_versions(self):
+        for version in (b'A', b'C', b'D'):
+            matrix = self.write('version.matrix', matrix_data({(0, 1)}, version=version))
+            for tool in (SVG, HTML):
+                with self.subTest(version=version, tool=tool):
+                    self.draw(tool, self.wpt, matrix, '--wpt', '0')
+
     def test_bad_wpt_file(self):
         good = wpt_data()
         for text, data in (('not a jk_botti waypoint file', b''),
@@ -153,6 +160,7 @@ class WptVisualizeTest(unittest.TestCase):
     def test_bad_matrix_file(self):
         good = matrix_data({(0, 1)})
         for text, data in (('not a jk_botti matrix file', b'x' + good[1:]),
+                           ('not a jk_botti matrix file', matrix_data({(0, 1)}, version=b'B')),
                            ('matrix is not for 3 waypoints', good[:-1]),
                            ('matrix is not for 3 waypoints', matrix_data({(0, 1)}, 4))):
             path = self.write('bad.matrix', data)

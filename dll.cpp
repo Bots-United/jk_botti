@@ -915,7 +915,7 @@ static FORCE_STACK_ALIGN void StartFrame( void )
    {
       while(begin_time + 0.010 >= UTIL_GetSecs())
       {
-         if(WaypointSlowFloyds() == -1)
+         if(WaypointSlowFloyds() != 1)
             break;
       }
    }

@@ -177,7 +177,9 @@ static int waypoint_save_floyds_called = 0;
 void WaypointSaveFloydsMatrix(void) { waypoint_save_floyds_called++; }
 
 static int waypoint_slow_floyds_state_ret = -1;
-int WaypointSlowFloyds(void) { return -1; }
+static int waypoint_slow_floyds_ret = -1;
+static int waypoint_slow_floyds_called = 0;
+int WaypointSlowFloyds(void) { waypoint_slow_floyds_called++; return waypoint_slow_floyds_ret; }
 int WaypointSlowFloydsState(void) { return waypoint_slow_floyds_state_ret; }
 
 static int waypoint_think_called = 0;
@@ -446,6 +448,8 @@ static void reset_test_state(void)
    waypoint_add_lift_end = Vector(0, 0, 0);
    waypoint_think_called = 0;
    waypoint_slow_floyds_state_ret = -1;
+   waypoint_slow_floyds_ret = -1;
+   waypoint_slow_floyds_called = 0;
    free_posdata_list_called = 0;
    gather_player_data_called = 0;
    gather_player_data_arg = NULL;
@@ -3077,6 +3081,25 @@ static int test_startframe_waypoint_slow_floyds(void)
    ASSERT_INT(jump_links_think_called, 0);
    ASSERT_INT(camp_spots_think_called, 0);
 
+   PASS();
+
+   TEST("StartFrame: floyds wait does not use up the frame time");
+   waypoint_slow_floyds_state_ret = 2;
+   waypoint_slow_floyds_ret = 0;
+   waypoint_slow_floyds_called = 0;
+   for (int i = 0; i < 5; i++)
+      api_table.pfnStartFrame();
+   ASSERT_TRUE(waypoint_slow_floyds_called > 0 && waypoint_slow_floyds_called <= 5);
+   ASSERT_INT(jump_links_think_called, 0);
+   ASSERT_INT(camp_spots_think_called, 0);
+   PASS();
+
+   TEST("StartFrame: floyds work goes on for the frame time");
+   waypoint_slow_floyds_ret = 1;
+   waypoint_slow_floyds_called = 0;
+   for (int i = 0; i < 5; i++)
+      api_table.pfnStartFrame();
+   ASSERT_TRUE(waypoint_slow_floyds_called > 5);
    PASS();
    return 0;
 }
