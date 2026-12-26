@@ -3184,6 +3184,34 @@ static int test_deploy_tripmine_conditions(void)
    ASSERT_INT(BotDeployTripmine(testbot), FALSE);
    PASS();
 
+   TEST("rotating door turns into the beam");
+   enum { YAW, ROLL };
+   static const struct { Vector v_hinge, v_mins, v_maxs; int axis; qboolean placed; } doors[] = {
+      { Vector(100, -34, 0), Vector(-2, 0, -54), Vector(2, 68, 54), YAW, FALSE },   // beam is at x=60
+      { Vector(20, 100, 0), Vector(-2, 0, -54), Vector(2, 68, 54), YAW, FALSE },
+      { Vector(100, -34, 0), Vector(-2, -68, -54), Vector(2, 0, 54), YAW, FALSE },
+      { Vector(160, -34, 0), Vector(-2, 0, -54), Vector(2, 68, 54), YAW, TRUE },
+      { Vector(60, 200, 0), Vector(-2, 0, -54), Vector(2, 68, 54), YAW, TRUE },
+      { Vector(100, 0, 0), Vector(-2, -34, -54), Vector(2, 34, 54), YAW, TRUE },    // turns around its center
+      { Vector(80, 0, 0), Vector(-2, -34, -54), Vector(2, 34, 54), YAW, FALSE },
+      { Vector(100, -34, -200), Vector(-2, 0, -54), Vector(2, 68, 54), YAW, TRUE },  // other floors
+      { Vector(100, -34, 200), Vector(-2, 0, -54), Vector(2, 68, 54), YAW, TRUE },
+      { Vector(60, -34, -40), Vector(-32, 0, -2), Vector(32, 90, 2), ROLL, FALSE },  // hatch in the floor
+      { Vector(60, -34, -200), Vector(-32, 0, -2), Vector(32, 90, 2), ROLL, TRUE } };
+   for (unsigned int i = 0; i < ARRAYSIZE(doors); i++)
+   {
+      setup_tripmine_bot(testbot);
+      edict_t *pDoor = mock_alloc_edict();
+      mock_set_classname(pDoor, "func_door_rotating");
+      pDoor->v.origin = doors[i].v_hinge;
+      pDoor->v.mins = doors[i].v_mins;
+      pDoor->v.maxs = doors[i].v_maxs;
+      pDoor->v.size = pDoor->v.maxs - pDoor->v.mins;
+      pDoor->v.movedir = (doors[i].axis == YAW) ? Vector(0, -1, 0) : Vector(0, 0, 1);
+      ASSERT_INT(BotDeployTripmine(testbot), doors[i].placed);
+   }
+   PASS();
+
    TEST("floor too low or too high for ducking under");
    setup_tripmine_bot(testbot);
    corridor_floor = -100;

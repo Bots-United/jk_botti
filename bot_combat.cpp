@@ -2348,6 +2348,35 @@ qboolean BotIsTeamTripmine(bot_t &pBot, const edict_t *pMine)
 }
 
 
+// Mine goes off when leaf of the door turns into its beam, bot that opens the door dies then
+static qboolean IsBeamInReachOfDoor(const Vector &v_origin, const Vector &v_end)
+{
+   const Vector v_beam = v_end - v_origin;
+   edict_t *pDoor = NULL;
+
+   while ((pDoor = UTIL_FindEntityByClassname(pDoor, "func_door_rotating")) != NULL)
+   {
+      const Vector &v_hinge = pDoor->v.origin, &v_mins = pDoor->v.mins, &v_maxs = pDoor->v.maxs;
+      const float along = fmaxf(0.0f, fminf(1.0f, DotProduct(v_hinge - v_origin, v_beam) / DotProduct(v_beam, v_beam)));
+      Vector v_offset = v_origin + v_beam * along - v_hinge;
+      Vector v_corner(fmaxf(-v_mins.x, v_maxs.x), fmaxf(-v_mins.y, v_maxs.y), fmaxf(-v_mins.z, v_maxs.z));
+
+      // yaw is second in angles, door that turns around it stays at the same height
+      if (pDoor->v.movedir.y != 0.0f)
+      {
+         if (v_offset.z < v_mins.z || v_offset.z > v_maxs.z)
+            continue;
+         v_offset.z = v_corner.z = 0.0f;
+      }
+
+      if (v_offset.Length() < v_corner.Length())
+         return TRUE;
+   }
+
+   return FALSE;
+}
+
+
 // Check if tripmine placed with this view angle would block a corridor or doorway with its beam
 static qboolean BotGetTripmineBeam(bot_t &pBot, const Vector &v_src, const Vector &v_angle, Vector &v_origin, Vector &v_end)
 {
@@ -2386,7 +2415,7 @@ static qboolean BotGetTripmineBeam(bot_t &pBot, const Vector &v_src, const Vecto
          return FALSE;
    }
 
-   return TRUE;
+   return !IsBeamInReachOfDoor(v_origin, v_end);
 }
 
 
