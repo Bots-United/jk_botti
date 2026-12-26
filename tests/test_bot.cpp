@@ -261,7 +261,13 @@ qboolean JumpFallHurts(const Vector &, const Vector &v_velocity, int hull, edict
 }
 
 static qboolean mock_hurting_fall = FALSE;   // edge on the +x side
-qboolean BotFallHurtsAhead(const bot_t &, const Vector &v_offset, const Vector &) { return mock_hurting_fall && v_offset.x > 10.0f; }
+static Vector mock_fall_offset, mock_fall_velocity;
+qboolean BotFallHurtsAhead(const bot_t &, const Vector &v_offset, const Vector &v_velocity)
+{
+   mock_fall_offset = v_offset;
+   mock_fall_velocity = v_velocity;
+   return mock_hurting_fall && v_offset.x > 10.0f;
+}
 
 static qboolean mock_BotEdgeRight_ret = FALSE;
 qboolean BotEdgeRight(bot_t &pBot, const Vector &v) { (void)pBot; (void)v; return mock_BotEdgeRight_ret; }
@@ -5895,6 +5901,24 @@ static int test_stop_at_edge(void)
       waypoints[3].flags = 0;
       PASS();
    }
+
+   TEST("stop at edge: looks farther ahead at low frame rate");
+   const struct { float rate, time; } frame_rates[] = { { 100, 0.1f }, { 30, 0.1f }, { 15, 0.1f }, { 10, 0.15f } };
+   for (const auto &c : frame_rates)
+   {
+      setup_engine_funcs();
+      edict_t *e = mock_alloc_edict();
+      bot_t bot;
+      setup_alive_bot(bot, e);
+      bot.pBotEnemy = mock_alloc_edict();
+      bot.b_on_ground = TRUE;
+      bot.f_frame_time = 1.0f / c.rate;
+      bot.f_move_speed = 320.0f;
+      e->v.velocity = Vector(320, 0, 0);
+      BotThinkFinalizeMovement(bot);
+      ASSERT_FLOAT_NEAR(mock_fall_offset.x / mock_fall_velocity.x, c.time, 0.0001f);
+   }
+   PASS();
    mock_hurting_fall = FALSE;
    return 0;
 }

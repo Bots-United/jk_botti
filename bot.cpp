@@ -3052,6 +3052,24 @@ static qboolean BotCanBackAway(const bot_t &pBot)
 }
 
 
+// Would this movement take bot over an edge where the fall hurts? v_new is velocity after this frame.
+static qboolean BotMovesOverEdge(const bot_t &pBot, const Vector &v_move, Vector &v_new)
+{
+   const edict_t *pEdict = pBot.pEdict;
+
+   // sv_friction 4 and sv_accelerate 10
+   const Vector v_wish = v_move * (FBitSet(pEdict->v.flags, FL_DUCKING) ? 0.333f : 1.0f);
+   const Vector v_dir = v_wish.Normalize();
+   v_new = Vector(pEdict->v.velocity.x, pEdict->v.velocity.y, 0) * MAX(1.0f - 4.0f * pBot.f_frame_time, 0.0f);
+   const float add_speed = MIN(v_wish.Length() - DotProduct(v_new, v_dir), 10.0f * v_wish.Length() * pBot.f_frame_time);
+   if (add_speed > 0.0f)
+      v_new = v_new + v_dir * add_speed;
+
+   // stopping takes about 0.1 seconds, and can start only on the next frame
+   return v_new.Length() >= 1.0f && BotFallHurtsAhead(pBot, v_new * MAX(0.1f, 1.5f * pBot.f_frame_time), v_new);
+}
+
+
 // Turn back before an edge where the fall hurts.
 static void BotStopAtEdge(bot_t &pBot, float &f_strafe_speed)
 {
@@ -3066,21 +3084,16 @@ static void BotStopAtEdge(bot_t &pBot, float &f_strafe_speed)
 
    const Vector v_angle(0, pEdict->v.v_angle.y, 0);
    const Vector v_forward = UTIL_AnglesToForward(v_angle), v_right = UTIL_AnglesToRight(v_angle);
+   Vector v_new, v_next;
 
-   // velocity after this frame, with sv_friction 4 and sv_accelerate 10
-   const float speed_scale = FBitSet(pEdict->v.flags, FL_DUCKING) ? 0.333f : 1.0f;
-   const Vector v_wish = (v_forward * pBot.f_move_speed + v_right * f_strafe_speed) * speed_scale;
-   const Vector v_dir = v_wish.Normalize();
-   Vector v_new = Vector(pEdict->v.velocity.x, pEdict->v.velocity.y, 0) * MAX(1.0f - 4.0f * pBot.f_frame_time, 0.0f);
-   const float add_speed = MIN(v_wish.Length() - DotProduct(v_new, v_dir), 10.0f * v_wish.Length() * pBot.f_frame_time);
-   if (add_speed > 0.0f)
-      v_new = v_new + v_dir * add_speed;
-
-   // stopping takes about 0.1 seconds
-   if (v_new.Length() < 1.0f || !BotFallHurtsAhead(pBot, v_new * 0.1f, v_new))
+   if (!BotMovesOverEdge(pBot, v_forward * pBot.f_move_speed + v_right * f_strafe_speed, v_new))
       return;
 
-   const Vector v_back = v_new.Normalize() * -pBot.f_max_speed;
+   Vector v_back = v_new.Normalize() * -pBot.f_max_speed;
+
+   // in a corner this can lead over the other edge
+   if (BotMovesOverEdge(pBot, v_back, v_next))
+      v_back = Vector(pEdict->v.velocity.x, pEdict->v.velocity.y, 0).Normalize() * -pBot.f_max_speed;
 
    pBot.f_move_speed = DotProduct(v_back, v_forward);
    f_strafe_speed = DotProduct(v_back, v_right);

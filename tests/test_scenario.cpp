@@ -2702,10 +2702,12 @@ static int test_fall_hurts_ahead(void)
 
 static int test_enemy_below(void)
 {
-   for (int seed = 0; seed < SEEDS; seed++)
+   for (int seed = 0; seed < 4 * SEEDS; seed++)
    {
       TEST("enemy below: bot does not get hurt by falling to it");
       setup_platform(seed);
+      if (seed >= SEEDS)
+         set_frame_rate(10);
       start_bot(Vector(-300, 0, 337));
       bot.bot_skill = seed % 5;
       skill_settings[bot.bot_skill].random_duck_frequency = 0;
