@@ -2225,6 +2225,15 @@ static qboolean BotJustWander_HandleTripmines(bot_t &pBot)
    // check if bot sees a tripmine...
    if (pBot.b_see_tripmine && !FNullEnt(pBot.tripmine_edict))
    {
+      // satchel stays in hand, wait and look at the tripmine
+      if (pBot.b_shoot_tripmine && pBot.pBotEnemy == NULL && BotIsDetonatingSatchel(pBot))
+      {
+         pEdict->v.ideal_yaw = UTIL_VecToAngles(pBot.v_tripmine - pEdict->v.origin).y;
+         BotFixIdealYaw(pEdict);
+         pBot.f_move_speed = 0;
+         return TRUE;
+      }
+
       // check if bot can shoot the tripmine...
       if ((pBot.b_shoot_tripmine) && BotShootTripmine( pBot ))
       {

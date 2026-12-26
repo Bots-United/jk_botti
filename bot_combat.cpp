@@ -2495,7 +2495,7 @@ static qboolean BotIsGoodTimeForHandGrenade(bot_t &pBot)
 
    if (!pBot.b_on_ground || pBot.b_on_ladder || pBot.b_in_water || pBot.jump_state != JUMP_NONE ||
        BotIsGoingToJumpLaunch(pBot) || BotIsUsingLift(pBot) || BotIsUsingTeleport(pBot) ||
-       pBot.f_satchel_throw_time > 0 || pBot.b_satchel_detonating || BotIsCamping(pBot) ||
+       pBot.f_satchel_throw_time > 0 || BotIsDetonatingSatchel(pBot) || BotIsCamping(pBot) ||
        pBot.f_primary_charging > gpGlobals->time || pBot.f_secondary_charging > gpGlobals->time || pBot.f_gauss_hold_time > gpGlobals->time)
       return FALSE;
 
@@ -2770,7 +2770,7 @@ static qboolean BotIsGoodTimeForTripmine(bot_t &pBot)
 
    if (!BotIsCarryingWeapon(pBot, VALVE_WEAPON_TRIPMINE) || pBot.pBotEnemy != NULL ||
        pBot.f_last_time_attacked > gpGlobals->time - 3.0f || pBot.pBotPickupItem != NULL ||
-       pBot.f_pause_time > gpGlobals->time || pBot.f_satchel_detonate_time > 0)
+       pBot.f_pause_time > gpGlobals->time || pBot.f_satchel_detonate_time > 0 || BotIsDetonatingSatchel(pBot))
       return FALSE;
 
    if (!pBot.b_on_ground || pBot.b_on_ladder || pBot.b_in_water || pBot.b_ducking ||

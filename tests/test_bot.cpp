@@ -4214,6 +4214,31 @@ static int test_BotJustWanderAround_tripmine_direction(void)
    return 0;
 }
 
+static int test_BotJustWanderAround_tripmine_satchel(void)
+{
+   TEST("BotJustWanderAround: waits with satchel only at safe tripmine");
+   for (int i = 0; i < 3; i++)
+   {
+      setup_engine_funcs();
+      edict_t *e = mock_alloc_edict();
+      bot_t bot;
+      setup_bot_for_test(bot, e);
+      bot.f_find_item = gpGlobals->time + 999;
+      bot.b_satchel_detonating = TRUE;
+      bot.b_see_tripmine = TRUE;
+      bot.b_shoot_tripmine = (i != 1);   // too close
+      bot.pBotEnemy = (i == 2) ? mock_alloc_edict() : NULL;
+      bot.tripmine_edict = mock_alloc_edict();
+      bot.v_tripmine = Vector(400, 400, 0);
+      BotJustWanderAround(bot, 10.0f);
+      ASSERT_FLOAT_NEAR(e->v.ideal_yaw, (i == 0) ? 45.0f : -135.0f, 0.1f);
+      ASSERT_INT(bot.b_see_tripmine, i == 0);
+      ASSERT_FLOAT(bot.f_move_speed, 0.0f);
+   }
+   PASS();
+   return 0;
+}
+
 static int test_BotJustWanderAround_health_station_active(void)
 {
    TEST("BotJustWanderAround: health station active -> use");
@@ -6886,6 +6911,7 @@ int main(void)
    fail |= test_BotJustWanderAround_edge_jump();
    fail |= test_BotJustWanderAround_tripmine_runaway();
    fail |= test_BotJustWanderAround_tripmine_direction();
+   fail |= test_BotJustWanderAround_tripmine_satchel();
    fail |= test_BotJustWanderAround_health_station_active();
    fail |= test_BotJustWanderAround_looks_at_station();
    fail |= test_BotJustWanderAround_health_station_timeout();

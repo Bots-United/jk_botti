@@ -1031,6 +1031,31 @@ static int test_broken_satchel(void)
    return 0;
 }
 
+static qboolean is_glock_selected(void) { return bot.current_weapon.iId == VALVE_WEAPON_GLOCK; }
+
+static int test_satchel_and_shot_tripmine(void)
+{
+   for (int seed = 0; seed < SEEDS; seed++)
+   {
+      TEST("tripmine is shot after satchel, bot does not turn away");
+      setup_world(seed);
+      sim_weapons |= (1u << VALVE_WEAPON_SATCHEL) | (1u << VALVE_WEAPON_GLOCK);
+      add_box(-2500, -600, -64, 2500, 600, 0);
+      start_bot(Vector(-1200, 0, 37));
+      ASSERT_TRUE(run_until(is_alive, 10));
+      deploy_satchel(bot_edict->v.origin + Vector(0, -400, -26), 0);
+      ASSERT_TRUE(run_until(has_detonated, 4));
+
+      edict_t *pMine = mock_alloc_edict();
+      mock_set_classname(pMine, "monster_tripmine");
+      pMine->v.origin = bot_edict->v.origin + UTIL_AnglesToForward(Vector(0, bot_edict->v.v_angle.y, 0)) * 500;
+      ASSERT_TRUE(run_until(is_glock_selected, 2));
+      ASSERT_INT(sim_player(bot_edict).satchel_state, 0);
+      PASS();
+   }
+   return 0;
+}
+
 // ============================================================
 // Upper floor that is left by walking off its edge, or by long stairs
 // ============================================================
@@ -2659,6 +2684,7 @@ int main(void)
    fail |= test_satchel_and_held_gauss();
    fail |= test_satchel_after_held_gauss();
    fail |= test_broken_satchel();
+   fail |= test_satchel_and_shot_tripmine();
    fail |= test_drop();
    fail |= test_path_down();
    fail |= test_death_in_jump();

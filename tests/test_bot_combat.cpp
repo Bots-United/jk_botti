@@ -3134,6 +3134,15 @@ static int test_deploy_tripmine_conditions(void)
    ASSERT_INT(BotDeployTripmine(testbot), FALSE);
    PASS();
 
+   TEST("satchel was detonated just before");
+   setup_tripmine_bot(testbot);
+   testbot.current_weapon.iId = VALVE_WEAPON_SATCHEL;
+   testbot.f_shoot_time = gpGlobals->time + 0.5f;
+   ASSERT_INT(BotDeployTripmine(testbot), FALSE);
+   gpGlobals->time += 0.5f;
+   ASSERT_INT(BotDeployTripmine(testbot), TRUE);
+   PASS();
+
    TEST("on ladder");
    setup_tripmine_bot(testbot);
    testbot.b_on_ladder = TRUE;
@@ -6775,7 +6784,7 @@ static int test_handgrenade_conditions(void)
    handgrenade_game_t game;
 
    TEST("not started in wrong situation");
-   for (int i = 0; i < 12; i++)
+   for (int i = 0; i < 13; i++)
    {
       setup_handgrenade_game(game, testbot, 500);
       if (i == 1)
@@ -6800,6 +6809,12 @@ static int test_handgrenade_conditions(void)
          testbot.f_gauss_hold_time = gpGlobals->time + 1.5f;
       else if (i == 11)
          testbot.camp_type = WPT_GOAL_SNIPE;
+      else if (i == 12)
+      {
+         // satchel was detonated just before
+         testbot.current_weapon.iId = game.active = VALVE_WEAPON_SATCHEL;
+         testbot.f_shoot_time = gpGlobals->time + 0.7f;
+      }
       ASSERT_INT(run_handgrenade_game(game, testbot, 1.5f) > 0, i == 0);
       ASSERT_INT(game.throws, i == 0);
    }

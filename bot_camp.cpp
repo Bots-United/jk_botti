@@ -510,7 +510,7 @@ qboolean BotCamp(bot_t &pBot, qboolean did_shoot)
    {
       int weapon = BotSnipingWeaponIndex(pBot);
 
-      if (weapon != -1 && pBot.current_weapon.iId != weapon_select[weapon].iId)
+      if (weapon != -1 && pBot.current_weapon.iId != weapon_select[weapon].iId && !BotIsDetonatingSatchel(pBot))
       {
          UTIL_SelectItem(pBot.pEdict, weapon_select[weapon].weapon_name);
          pBot.current_weapon_index = weapon;
