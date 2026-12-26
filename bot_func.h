@@ -78,6 +78,7 @@ qboolean BotCanJumpUp( bot_t &pBot, qboolean *bDuckJump );
 qboolean BotCanDuckUnder( bot_t &pBot );
 qboolean BotEdgeForward( bot_t &pBot, const Vector &v_move_dir );
 qboolean BotJumpHurtsAtEdge(const bot_t &pBot, const Vector &v_move_dir);
+qboolean BotFallHurtsAhead(const bot_t &pBot, const Vector &v_offset, const Vector &v_velocity);
 qboolean BotEdgeRight( bot_t &pBot, const Vector &v_move_dir );
 qboolean BotEdgeLeft( bot_t &pBot, const Vector &v_move_dir );
 void BotRandomTurn( bot_t &pBot );
