@@ -23,6 +23,21 @@ jobs:
       - name: Run valgrind
         run: make valgrind
 
+  test-x87:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CXX: i686-linux-gnu-g++
+      CC: i686-linux-gnu-gcc
+      AR: "i686-linux-gnu-ar rc"
+      RANLIB: i686-linux-gnu-ranlib
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install packages
+        run: .github/scripts/apt_install.sh build-essential g++-i686-linux-gnu libc6:i386 libstdc++6:i386
+      - name: Run tests
+        run: make VARIANT=x87 _test
+
   sanitize:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -118,7 +133,7 @@ jobs:
     uses: ./.github/workflows/build.yml
 
   package:
-    needs: [test, sanitize, test-clang, sanitize-clang, tools, build]
+    needs: [test, test-x87, sanitize, test-clang, sanitize-clang, tools, build]
     uses: ./.github/workflows/package.yml
     with:
       version: snapshot
