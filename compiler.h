@@ -10,6 +10,13 @@
    #define unlikely(x) __builtin_expect((long int)!!(x), false)
 #endif
 
+// GCC does not vectorize all loops at -O2, clang does not know the attribute
+#if defined(__GNUC__) && !defined(__clang__)
+   #define VECTORIZE_LOOPS __attribute__((optimize("tree-vectorize")))
+#else
+   #define VECTORIZE_LOOPS
+#endif
+
 // memccpy is available on POSIX (Linux glibc, mingw)
 #if defined(__linux__) || defined(_WIN32)
    #define HAVE_MEMCCPY 1

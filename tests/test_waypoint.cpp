@@ -1022,37 +1022,131 @@ static int test_WaypointRouteMatrix(void)
    }
    PASS();
 
-   TEST("same distances as plain Floyd-Warshall on random graphs");
+   TEST("same routes as plain Floyd-Warshall on random graphs");
    {
-      const int sizes[] = { 204, 250, 306 };
-      static unsigned short expected[306 * 306];
+      const int sizes[] = { 1, 7, 15, 16, 17, 33, 204, 250, 306 };
+      // with the longest paths many routes are over the maximum distance
+      const int max_distances[] = { 1, 400, 30000, WAYPOINT_MAX_DISTANCE };
+      const int num_sizes = sizeof(sizes) / sizeof(sizes[0]);
+      const int num_max_distances = sizeof(max_distances) / sizeof(max_distances[0]);
+      static unsigned short expected[306 * 306], expected_next[306 * 306];
+      int num_max = 0, num_unreachable = 0;
 
       reset_waypoint_state();
-      for (int size = 0; size < 3; size++)
+      for (int test = 0; test < num_sizes * num_max_distances; test++)
       {
-         const int n = sizes[size];
+         const int n = sizes[test / num_max_distances];
 
          setup_route_matrix(n);
          for (int i = 0; i < 2 * n; i++)
          {
             int src = RANDOM_LONG2(0, n - 1), dst = RANDOM_LONG2(0, n - 1);
             if (src != dst)
-               shortest_path[src * n + dst] = RANDOM_LONG2(16, 400);
+               shortest_path[src * n + dst] = RANDOM_LONG2(0, max_distances[test % num_max_distances]);
          }
 
          memcpy(expected, shortest_path, n * n * sizeof(expected[0]));
+         for (int i = 0; i < n * n; i++)
+            expected_next[i] = i % n;
+
          for (int k = 0; k < n; k++)
+         {
             for (int i = 0; i < n; i++)
+            {
                for (int j = 0; j < n; j++)
-                  if (expected[i * n + k] != WAYPOINT_UNREACHABLE && expected[k * n + j] != WAYPOINT_UNREACHABLE)
-                     expected[i * n + j] = MIN(expected[i * n + j], expected[i * n + k] + expected[k * n + j]);
+               {
+                  if (expected[i * n + k] == WAYPOINT_UNREACHABLE || expected[k * n + j] == WAYPOINT_UNREACHABLE)
+                     continue;
+
+                  const int distance = MIN(expected[i * n + k] + expected[k * n + j], WAYPOINT_MAX_DISTANCE);
+                  if (distance < expected[i * n + j])
+                  {
+                     expected[i * n + j] = distance;
+                     expected_next[i * n + j] = expected_next[i * n + k];
+                  }
+               }
+            }
+         }
+
+         for (int i = 0; i < n * n; i++)
+         {
+            if (expected[i] == WAYPOINT_UNREACHABLE)
+               expected_next[i] = WAYPOINT_UNREACHABLE;
+
+            num_max += expected[i] == WAYPOINT_MAX_DISTANCE;
+            num_unreachable += expected[i] == WAYPOINT_UNREACHABLE;
+         }
 
          slow_floyds.state = 0;
          while (WaypointSlowFloyds() != -1)
             ;
 
          ASSERT_TRUE(memcmp(expected, shortest_path, n * n * sizeof(expected[0])) == 0);
+         ASSERT_TRUE(memcmp(expected_next, from_to, n * n * sizeof(expected_next[0])) == 0);
       }
+
+      ASSERT_TRUE(num_max > 0 && num_unreachable > 0);
+   }
+   PASS();
+
+   TEST("row calculation at limits of distances");
+   {
+      const unsigned short values[] = { 0, 1, 2, WAYPOINT_MAX_DISTANCE - 1, WAYPOINT_MAX_DISTANCE, WAYPOINT_UNREACHABLE };
+      const int num_values = sizeof(values) / sizeof(values[0]);
+      const int num_pairs = num_values * num_values;
+      const int count = 3 * num_pairs + 1;   // all pairs are handled both by SIMD and as the last ones
+      unsigned short middle[count], distances[count], next[count];
+
+      for (int v = 0; v < num_values; v++)
+      {
+         const int to_middle = values[v];
+         if (to_middle == WAYPOINT_UNREACHABLE)
+            continue;
+
+         for (int first = 0; first < num_pairs; first++)
+         {
+            for (int i = 0; i < count; i++)
+            {
+               middle[i] = values[(first + i) % num_pairs / num_values];
+               distances[i] = values[(first + i) % num_values];
+               next[i] = 1000 + i;
+            }
+
+            WaypointFloydsRow(distances, next, middle, to_middle, 7, count);
+
+            for (int i = 0; i < count; i++)
+            {
+               const int from_middle = values[(first + i) % num_pairs / num_values];
+               const int old_distance = values[(first + i) % num_values];
+               const int distance = MIN(to_middle + from_middle, WAYPOINT_MAX_DISTANCE);
+               const qboolean shorter = from_middle != WAYPOINT_UNREACHABLE && distance < old_distance;
+
+               ASSERT_INT(distances[i], shorter ? distance : old_distance);
+               ASSERT_INT(next[i], shorter ? 7 : 1000 + i);
+            }
+         }
+      }
+   }
+   PASS();
+
+   TEST("calculation is split to calls and done in one pass");
+   for (int n = 120; n <= 121; n++)   // last call has all 50 rows, or less
+   {
+      reset_waypoint_state();
+      setup_route_matrix(n);
+      for (int i = 0; i < n - 1; i++)
+         shortest_path[i * n + i + 1] = shortest_path[(i + 1) * n + i] = 10;
+
+      slow_floyds.state = 0;
+      while (WaypointSlowFloyds() == 1 && slow_floyds.state != 1)
+         ;
+
+      int calls = 1;
+      while (WaypointSlowFloyds() != -1)
+         calls++;
+
+      ASSERT_INT(calls, (n * n + 49) / 50);
+      ASSERT_INT(shortest_path[n - 1], 10 * (n - 1));
    }
    PASS();
 
