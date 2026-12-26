@@ -16,6 +16,8 @@
 bot_t bots[32];
 qboolean is_team_play;
 
+// Values are volatile where extra precision of x87 registers would matter: compared functions have to get the same
+// argument, but only some of them are inlined, and results have to be rounded to double for exact comparison.
 #define ASSERT_DOUBLE_NEAR(actual, expected, eps) do { \
    double _a = (actual), _e = (expected), _eps = (eps); \
    if (!(fabs(_a - _e) <= _eps)) { \
@@ -296,7 +298,7 @@ static int test_fsincos_sse_bot_angles(void)
    TEST("sweep -180 to +180 deg (1 deg steps)");
    for (int deg = -180; deg <= 180; deg++)
    {
-      double x = deg * (M_PI * 2 / 360);
+      volatile double x = deg * (M_PI * 2 / 360);
       fsincos_sse(x, s_sse, c_sse);
       fsincos_x87(x, s_x87, c_x87);
       if (!(fabs(s_sse - s_x87) <= eps && fabs(c_sse - c_x87) <= eps))
@@ -315,7 +317,7 @@ static int test_fsincos_sse_bot_angles(void)
    TEST("sweep -360 to +360 deg (0.1 deg steps)");
    for (int i = -3600; i <= 3600; i++)
    {
-      double x = (i * 0.1) * (M_PI * 2 / 360);
+      volatile double x = (i * 0.1) * (M_PI * 2 / 360);
       fsincos_sse(x, s_sse, c_sse);
       fsincos_x87(x, s_x87, c_x87);
       if (!(fabs(s_sse - s_x87) <= eps && fabs(c_sse - c_x87) <= eps))
@@ -400,7 +402,7 @@ static int test_fsincos_sse_max_error(void)
    int n = 10000000;
    for (int i = 0; i < n; i++)
    {
-      double x = (i - n/2) * (10.0 * M_PI / n);
+      volatile double x = (i - n/2) * (10.0 * M_PI / n);
       fsincos_sse(x, s_sse, c_sse);
       fsincos_x87(x, s_x87, c_x87);
       double se = fabs(s_sse - s_x87);
@@ -570,7 +572,7 @@ static int test_fcos_sse_bot_angles(void)
    double max_err = 0;
    for (int deg = -180; deg <= 180; deg++)
    {
-      double x = deg * (M_PI / 180.0);
+      volatile double x = deg * (M_PI / 180.0);
       double got = fcos_sse(x);
       double expected = cos(x);
       double err = fabs(got - expected);
@@ -584,7 +586,7 @@ static int test_fcos_sse_bot_angles(void)
    max_err = 0;
    for (int i = 0; i <= 628; i++)
    {
-      double x = i * 0.01;
+      volatile double x = i * 0.01;
       double got = fcos_sse(x);
       double expected = cos(x);
       double err = fabs(got - expected);
@@ -607,15 +609,16 @@ static int test_fcos_sse_consistency_with_fsincos(void)
    double max_err = 0;
    for (int deg = -360; deg <= 360; deg++)
    {
-      double x = deg * (M_PI / 180.0);
-      double got = fcos_sse(x);
+      volatile double x = deg * (M_PI / 180.0);
+      volatile double got = fcos_sse(x);
       fsincos_sse(x, s, c);
-      double err = fabs(got - c);
+      volatile double expected = c;
+      double err = fabs(got - expected);
       if (err > max_err) max_err = err;
       if (!(err <= 0))
       {
          printf("FAIL at %d deg: fcos=%.15e fsincos.c=%.15e diff=%.2e\n",
-                deg, got, c, err);
+                deg, got, expected, err);
          return 1;
       }
    }
@@ -667,7 +670,7 @@ static int test_fcos_runtime(void)
    double max_err = 0;
    for (int deg = -180; deg <= 180; deg++)
    {
-      double x = deg * (M_PI / 180.0);
+      volatile double x = deg * (M_PI / 180.0);
       double got = fcos_runtime(x);
       double expected = cos(x);
       double err = fabs(got - expected);
@@ -722,7 +725,7 @@ static int test_fatan_sse_special_values(void)
    // error than minimax polynomial at interval boundaries.
    for (int i = -10000; i <= 10000; i++)
    {
-      double x = i * 0.001;
+      volatile double x = i * 0.001;
       double got = fatan_sse(x);
       double expected = atan(x);
       double err = fabs(got - expected);
@@ -808,8 +811,8 @@ static int test_fatan2_sse_bot_angles(void)
    for (int deg = -180; deg < 180; deg++)
    {
       double rad = deg * (M_PI / 180.0);
-      double y = sin(rad);
-      double x = cos(rad);
+      volatile double y = sin(rad);
+      volatile double x = cos(rad);
       double got = fatan2_sse(y, x);
       double expected = atan2(y, x);
       double err = fabs(got - expected);
@@ -827,8 +830,8 @@ static int test_fatan2_sse_bot_angles(void)
       for (int deg = -180; deg < 180; deg += 5)
       {
          double rad = deg * (M_PI / 180.0);
-         double y = sin(rad) * dists[d];
-         double x = cos(rad) * dists[d];
+         volatile double y = sin(rad) * dists[d];
+         volatile double x = cos(rad) * dists[d];
          double got = fatan2_sse(y, x);
          double expected = atan2(y, x);
          double err = fabs(got - expected);
@@ -853,8 +856,8 @@ static int test_fatan2_sse_max_error(void)
       // Use golden ratio to cover (y,x) space well
       double angle = i * 2.399963229728653; // golden angle in radians
       double r = 0.001 + (i % 1000) * 0.1;
-      double y = sin(angle) * r;
-      double x = cos(angle) * r;
+      volatile double y = sin(angle) * r;
+      volatile double x = cos(angle) * r;
       double got = fatan2_sse(y, x);
       double expected = atan2(y, x);
       double err = fabs(got - expected);
@@ -876,8 +879,8 @@ static int test_fatan2_dispatch(void)
    for (int deg = -180; deg < 180; deg++)
    {
       double rad = deg * (M_PI / 180.0);
-      double y = sin(rad);
-      double x = cos(rad);
+      volatile double y = sin(rad);
+      volatile double x = cos(rad);
       double got = fatan2(y, x);
       double expected = atan2(y, x);
       double err = fabs(got - expected);
