@@ -1,4 +1,4 @@
-jk_botti 1.62
+jk_botti 1.70
 -------------
 
 1. Intro
@@ -10,7 +10,7 @@ jk_botti 1.62
 1. Intro
 --------------------
 
-This is 1.62 release of jk_botti, by Jussi Kivilinna <jussi.kivilinna@iki.fi>
+This is 1.70 release of jk_botti, by Jussi Kivilinna <jussi.kivilinna@iki.fi>
 You are free to use code for any of your needs.
 
 jk_botti is computer gamer for multiplayer mode of Half-Life (HLDM) and has 
@@ -94,6 +94,83 @@ Credits:
 --------------------
 2. What's new
 --------------------
+1.70:
+ When updating from earlier version:
+ * Waypoint files of 13 maps have been updated. Keep a copy of yours, if you
+   have changed them. Same for 'jk_botti_names.txt'.
+ * 'normal_strafe' and 'battle_strafe' of 'bot_skill_setup' are now percents
+   as documented. If you have values over 100 in config, change them back to
+   0-100 (#216)
+ * Bots talk less, as 'bot_chat_percent' works again as documented. Raise it
+   if you want more chat (#168)
+ * Bots turn at the same speed with any 'botthinkfps'. If you use other value
+   than the default 30, aiming of bots changes (#257)
+ * Route files (.matrix) are calculated again on first start of each map
+
+ New features:
+ * Bots use lifts: find buttons and triggers of lift, wait for it, ride it
+   and call it back (#146)
+ * Bots use teleports on their routes (#147)
+ * Bots take shortcuts by walking off ledges (#183), with normal jumps over
+   gaps (#185), with long jump (#140) and with gauss jump (#141)
+ * Bots with long jump module use it in combat to dodge, escape and get closer
+   to enemy (#142)
+ * Bots with crossbow or sniper rifle go to places with a long view to snipe,
+   and some bots wait for enemies near tau cannon and gluon gun (#143)
+ * Bots place tripmines beside their routes (#134)
+ * Bots throw hand grenades after enemies that went out of sight (#258)
+ * New skill settings for the features above, see 'bot_skill_setup' in this file
+ * Add 'bot_join_after_player' setting, to have bots on server only when there
+   are human players (Shkarlatov, #120)
+ * Statistics of bot movement in server log when 'bot_trace' is enabled, and
+   server command 'jk_botti bot_stats' (#149)
+
+ Bug fixes:
+ * Fix bots running past enemies after spawn, and backing away from enemies at
+   any distance. Regressions in 1.50 and 1.45 (#131)
+ * Fix bots getting stuck on ladders, falling off from them and blocking each
+   other there (#133, #164, #165, #166, #171, #173, #179, #181, #268)
+ * Fix bots staying in water for long times (#132, #161, #162, #163)
+ * Fix bots jumping and walking off edges where the fall hurts (#190, #259,
+   #266)
+ * Fix bots running to their old waypoint after a fight, and skipping
+   waypoints that they were not near (#157, #160)
+ * Fix routes missing on maps where number of waypoints is divisible by 51,
+   like stalkyard (#228)
+ * Fix bots turning back at doors that open by touch (#260)
+ * Fix bots walking against trains that stand on the way (#261)
+ * Fix MP5 grenades falling short of the enemy (#220)
+ * Fix throwing and detonating of satchels (#225, #247, #267)
+ * Fix ammo checks: bots did not look for more ammo with crossbow, RPG and
+   others, and tried secondary attack without enough ammo for it (#223)
+ * Fix bots not using health and armor chargers and not finding way to them
+   (#229, #236)
+ * Fix bots not shooting breakables that have no material in the map (#226)
+ * Fix crash at map change while routes were still being calculated (#130)
+ * Fix crashes with 'bot_conntimes 1' on Windows (#127, #219)
+ * Fix writing outside of memory with corrupt waypoint files (#229) and with
+   unexpected game messages (#222)
+ * Fix human player handled as bot when joining to slot of a kicked bot, and
+   data of earlier player left in the slot (#130, #217)
+ * Fix duplicate bot names (#168) and player models with long names (#224)
+ * Fix reading of config, chat and logo files: quoted values with spaces, tabs,
+   long lines and line endings (#216, #224, #248)
+
+ Improvements:
+ * Bots hear gunfire and explosions from farther away than footsteps, and
+   prefer to go after them (#187)
+ * Missing ladder, lift, teleport and water exit connections are added to
+   waypoints on map start (#132, #133, #146, #147)
+ * Skill levels 1-4 use both crossbow and sniper rifle (#143)
+ * Replace offensive default bot names (#270)
+
+ Internal:
+ * Add tests that play whole scenarios with simulated players and real bot
+   code (#151)
+ * Add script for comparing bot versions on HLDS servers, also faster than real
+   time (#150, #182)
+ * Limit time of package downloads in CI and retry (#155)
+
 1.62:
  Bug fixes:
  * Fix sendto hook trampoline crash on CPUs with CET/IBT by adding endbr32
