@@ -2702,10 +2702,12 @@ static int test_fall_hurts_ahead(void)
 
 static int test_enemy_below(void)
 {
-   for (int seed = 0; seed < SEEDS; seed++)
+   for (int seed = 0; seed < 4 * SEEDS; seed++)
    {
       TEST("enemy below: bot does not get hurt by falling to it");
       setup_platform(seed);
+      if (seed >= SEEDS)
+         set_frame_rate(10);
       start_bot(Vector(-300, 0, 337));
       bot.bot_skill = seed % 5;
       skill_settings[bot.bot_skill].random_duck_frequency = 0;
@@ -2722,6 +2724,152 @@ static int test_enemy_below(void)
          time += (bot.pBotEnemy == enemy_edict) ? sim_frame_time : 0;
       }
       ASSERT_TRUE(time > 1);
+      PASS();
+   }
+   return 0;
+}
+
+// ============================================================
+// Grenades near edges
+// ============================================================
+
+// Path along a platform that ends this far behind the bot
+static void setup_edge_behind(int seed, float distance)
+{
+   setup_world(seed);
+   add_box(-distance, -300, -1000, 2500, 300, 300);
+   add_box(-3000, -3000, -1000, 4000, 3000, 0);
+   for (int i = 0; i < 9; i++)
+   {
+      add_waypoint(i, 250 * i, 0, 336);
+      if (i > 0)
+         add_path(i - 1, i);
+   }
+   set_goal(8);
+}
+
+static qboolean has_thrown(void) { return sim_player(bot_edict).handgrenades > 0; }
+
+static void add_grenade(const Vector &v_origin, const Vector &v_velocity, float fuse)
+{
+   edict_t *pGrenade = mock_alloc_edict();
+   mock_set_classname(pGrenade, "grenade");
+   pGrenade->v.owner = enemy_edict;
+   pGrenade->v.origin = v_origin;
+   pGrenade->v.velocity = v_velocity;
+   pGrenade->v.dmgtime = gpGlobals->time + fuse;
+}
+
+static int test_own_grenade(void)
+{
+   for (int seed = 0; seed < 2 * SEEDS; seed++)
+   {
+      TEST("own hand grenade: retreat does not go over the edge behind");
+      setup_edge_behind(seed, (seed & 1) ? 60 : 130);
+      start_bot(Vector(0, 0, 337));
+      ASSERT_TRUE(run_until(is_alive, 10));
+      bot_edict->v.weapons |= 1u << VALVE_WEAPON_HANDGRENADE;
+      bot.m_rgAmmo[sim_ammo_index(VALVE_WEAPON_HANDGRENADE)] = 1;
+      bot.v_bot_see_enemy_origin = bot_edict->v.origin + Vector(400 + 30 * seed, 0, 0);
+      bot.f_enemy_hidden_time = gpGlobals->time;
+      ASSERT_TRUE(run_until(has_thrown, 4));
+
+      const float health = bot_edict->v.health;
+      run_for(0.1f);
+      ASSERT_TRUE(bot.f_grenade_found_time + 1.0f > gpGlobals->time);
+      for (float end = gpGlobals->time + 4; gpGlobals->time < end; )
+      {
+         sim_frame();
+         ASSERT_FALSE(has_fallen());
+         ASSERT_TRUE(bot_edict->v.health >= health);
+      }
+      PASS();
+   }
+   return 0;
+}
+
+static int test_grenade_with_edge_behind(void)
+{
+   for (int seed = 0; seed < 4 * SEEDS; seed++)
+   {
+      const qboolean is_flying_at_bot = seed & 1;
+
+      TEST(is_flying_at_bot ? "edge behind: gets away from a flying grenade" : "edge behind: gets away from a grenade on the floor");
+      setup_edge_behind(seed, (seed & 2) ? 60 : 220);
+      start_bot(Vector(0, 0, 337), (seed & 4) != 0);
+      ASSERT_TRUE(run_until(is_alive, 10));
+      run_for(0.2f);
+
+      const Vector v_ahead = bot_edict->v.origin + Vector(80 + 6 * seed, 0, -30);
+      if (is_flying_at_bot)
+         add_grenade(v_ahead + Vector(300, 20, 50), Vector(-350, 0, 0), 2.0f);
+      else
+         add_grenade(v_ahead, Vector(0, 0, 0), 1.5f);
+
+      for (float end = gpGlobals->time + 3; gpGlobals->time < end; )
+      {
+         sim_frame();
+         ASSERT_FALSE(has_fallen());
+      }
+      ASSERT_TRUE(bot_edict->v.health > 80);
+      PASS();
+   }
+   return 0;
+}
+
+static int test_satchel_below(void)
+{
+   const int runs = 6 * SEEDS;
+   int down = 0;
+
+   TEST("satchel below a high ledge: bots go down the path");
+   for (int seed = 0; seed < runs; seed++)
+   {
+      setup_world(seed);
+      add_box(-700, -300, -1000, 0, 300, 260);
+      add_box(-2000, -2000, -1000, 3000, 2000, 0);
+      add_waypoint(0, -500, 0, 296);
+      add_waypoint(1, -100, 0, 296);
+      add_waypoint(2, 200, 0, 36);
+      add_waypoint(3, 700, 0, 36);
+      for (int i = 1; i < 4; i++)
+         add_path(i - 1, i);
+      set_goal(3);
+      start_bot(Vector(-500, 0, 297), (seed & 1) != 0);
+      ASSERT_TRUE(run_until(is_alive, 10));
+
+      edict_t *pSatchel = mock_alloc_edict();
+      mock_set_classname(pSatchel, "monster_satchel");
+      pSatchel->v.origin = Vector(250, 60, 4);
+      pSatchel->v.owner = enemy_edict;
+      down += run_until([]() -> qboolean { return bot_edict->v.origin.z < 60; }, 30);
+   }
+   // some look for another way also without the satchel
+   ASSERT_TRUE(down > runs / 2);
+   PASS();
+   return 0;
+}
+
+static int test_grenade_after_gap(void)
+{
+   for (int seed = 0; seed < 4 * SEEDS; seed++)
+   {
+      const qboolean is_long = seed & 1, is_in_air = (seed & 2) != 0;
+
+      TEST(is_in_air ? "gap: grenade on the other side does not stop the jump" : "gap: bot does not back into it from a grenade");
+      if (is_long)
+         setup_gap(seed);
+      else
+         setup_narrow_gap(seed);
+      start_bot(Vector(-500, 0, 40));
+      if (is_in_air)
+         ASSERT_TRUE(run_until([]() -> qboolean { return is_flying() && bot_edict->v.origin.x > (sim_longjump ? 120 : 30); }, 20));
+      else
+         ASSERT_TRUE(run_until([]() -> qboolean { return bot.stats.runjumps + bot.stats.jumps > 0; }, 20));
+
+      add_grenade(bot_edict->v.origin + Vector(300, 0, 0), Vector(0, 0, 0), 1.6f);
+      ASSERT_TRUE(run_until(is_at_goal, 10));
+      ASSERT_INT(sim_player(bot_edict).spawns, 1);
       PASS();
    }
    return 0;
@@ -2776,6 +2924,10 @@ int main(void)
    fail |= test_black_screen();
    fail |= test_fall_hurts_ahead();
    fail |= test_enemy_below();
+   fail |= test_own_grenade();
+   fail |= test_grenade_with_edge_behind();
+   fail |= test_grenade_after_gap();
+   fail |= test_satchel_below();
    fail |= test_hearing_scenarios();
    fail |= test_random_moves();
 
