@@ -4292,9 +4292,7 @@ static void WaypointAddFallDistances(unsigned short *shortest_path, int src)
 static struct {
    int state;
    unsigned int x, y;
-   int changed;
-   int escaped;
-} slow_floyds = {-1,0,0,0,0};
+} slow_floyds = {-1,0,0};
 
 static void WaypointSlowFloydsStop(void)
 {
@@ -4306,11 +4304,38 @@ int WaypointSlowFloydsState(void)
    return(slow_floyds.state);
 }
 
+static_assert(WAYPOINT_UNREACHABLE == USHRT_MAX && WAYPOINT_MAX_DISTANCE == WAYPOINT_UNREACHABLE - 1,
+              "WaypointFloydsRow calculates with these values");
+
+// Use routes through middle waypoint where they are shorter. Rows of source and middle have to be different, and
+// middle reachable from source.
+// Compilers use SIMD only when loop has 16-bit values, no branches and all loads before the comparisons.
+// Not inlined, as caller is compiled without the attribute.
+static VECTORIZE_LOOPS __attribute__((noinline))
+void WaypointFloydsRow(unsigned short * __restrict src_distances, unsigned short * __restrict src_next,
+                       const unsigned short * __restrict middle_distances,
+                       const unsigned short to_middle, const unsigned short next, const int count)
+{
+   const unsigned short max_from_middle = WAYPOINT_MAX_DISTANCE - to_middle;
+
+   for (int i = 0; i < count; i++)
+   {
+      const unsigned short from_middle = middle_distances[i];
+      const unsigned short old_distance = src_distances[i];
+      const unsigned short old_next = src_next[i];
+
+      // unreachable: max_from_middle + to_middle + 1 is WAYPOINT_UNREACHABLE
+      const unsigned short distance = MIN(from_middle, max_from_middle) + to_middle + (from_middle == WAYPOINT_UNREACHABLE);
+      const unsigned short new_distance = MIN(distance, old_distance);
+
+      src_next[i] = (new_distance == old_distance) ? old_next : next;
+      src_distances[i] = new_distance;
+   }
+}
+
 static int WaypointSlowFloyds(unsigned short *shortest_path, unsigned short *from_to)
 {
    unsigned int x, y, z;
-   int changed;
-   int distance;
 
    if(slow_floyds.state == -1)
       return -1;
@@ -4321,8 +4346,6 @@ static int WaypointSlowFloyds(unsigned short *shortest_path, unsigned short *fro
       wp_matrix_initialized = FALSE;
       slow_floyds.x = 0;
       slow_floyds.y = 0;
-      slow_floyds.changed = 1;
-      slow_floyds.escaped = 0;
 
       slow_floyds.state = 2;
 
@@ -4357,87 +4380,46 @@ static int WaypointSlowFloyds(unsigned short *shortest_path, unsigned short *fro
 
    if(slow_floyds.state == 1)
    {
-      // middle, the slowest part
-      int max_count = 50;
-
-      x = slow_floyds.x;
-      y = slow_floyds.y;
-      changed = slow_floyds.changed;
-
-      if(slow_floyds.escaped)
+      // middle, the slowest part. One pass is enough, as distances are never negative.
+      for (int max_count = 50; max_count > 0 && slow_floyds.x < route_num_waypoints; max_count--)
       {
-         slow_floyds.escaped = 0;
-         goto escape_return;
-      }
+         x = slow_floyds.x;
+         y = slow_floyds.y;
 
-      while(changed)
-      {
-         changed = 0;
+         const unsigned short to_middle = shortest_path[y * route_num_waypoints + x];
 
-         for (x=0; x < route_num_waypoints; x++)
+         if (x != y && to_middle != WAYPOINT_UNREACHABLE)
+            WaypointFloydsRow(&shortest_path[y * route_num_waypoints], &from_to[y * route_num_waypoints],
+                              &shortest_path[x * route_num_waypoints],
+                              to_middle, from_to[y * route_num_waypoints + x], route_num_waypoints);
+
+         if (++slow_floyds.y >= route_num_waypoints)
          {
-            for (y=0; y < route_num_waypoints; y++)
-            {
-               if(max_count-- <= 0)
-               {
-                  slow_floyds.x = x;
-                  slow_floyds.y = y;
-                  slow_floyds.changed = changed;
-                  slow_floyds.escaped = 1;
-                  return 1;
-               }
-escape_return:
-
-               for (z=0; z < route_num_waypoints; z++)
-               {
-                  if ((shortest_path[y * route_num_waypoints + x] == WAYPOINT_UNREACHABLE) ||
-                      (shortest_path[x * route_num_waypoints + z] == WAYPOINT_UNREACHABLE))
-                     continue;
-
-                  distance = shortest_path[y * route_num_waypoints + x] +
-                             shortest_path[x * route_num_waypoints + z];
-
-                  if (distance > WAYPOINT_MAX_DISTANCE)
-                     distance = WAYPOINT_MAX_DISTANCE;
-
-                  if ((distance < shortest_path[y * route_num_waypoints + z]) ||
-                      (shortest_path[y * route_num_waypoints + z] == WAYPOINT_UNREACHABLE))
-                  {
-                     shortest_path[y * route_num_waypoints + z] = distance;
-                     from_to[y * route_num_waypoints + z] = from_to[y * route_num_waypoints + x];
-                     changed = 1;
-                  }
-               }
-            }
+            slow_floyds.y = 0;
+            slow_floyds.x++;
          }
       }
 
-      if(changed == 0)
+      if (slow_floyds.x < route_num_waypoints)
+         return 1;
+
+      // we have hit the end
+      slow_floyds.state = -1;
+
+      for (x=0; x < route_num_waypoints; x++)
       {
-         // we have hit the end
-         slow_floyds.state = -1;
-
-         for (x=0; x < route_num_waypoints; x++)
-         {
-            for (y=0; y < route_num_waypoints; y++)
-               if (shortest_path[x * route_num_waypoints + y] == WAYPOINT_UNREACHABLE)
-                  from_to[x * route_num_waypoints + y] = WAYPOINT_UNREACHABLE;
-         }
-
-         // matrix file must match with the waypoint file
-         wp_matrix_initialized = TRUE;
-         wp_matrix_save_on_mapend = !g_waypoint_repaired;
-
-         UTIL_ConsolePrintf("[matrix calc] - waypoint path calculations complete!\n");
-
-         return -1;
+         for (y=0; y < route_num_waypoints; y++)
+            if (shortest_path[x * route_num_waypoints + y] == WAYPOINT_UNREACHABLE)
+               from_to[x * route_num_waypoints + y] = WAYPOINT_UNREACHABLE;
       }
 
-      slow_floyds.x = x;
-      slow_floyds.y = y;
-      slow_floyds.changed = changed;
+      // matrix file must match with the waypoint file
+      wp_matrix_initialized = TRUE;
+      wp_matrix_save_on_mapend = !g_waypoint_repaired;
 
-      return 1;
+      UTIL_ConsolePrintf("[matrix calc] - waypoint path calculations complete!\n");
+
+      return -1;
    }
 
    slow_floyds.state = -1;
