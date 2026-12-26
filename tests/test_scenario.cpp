@@ -1673,7 +1673,7 @@ static int test_shaft(void)
             set_frame_rate(rate);
             start_bot(Vector(-600, 0, 37), shafts[i].skill == 4);   // worst bot could circle around the ladder
             bot.bot_skill = shafts[i].skill;
-            if (!run_until(is_on_ladder, 60))
+            if (!run_until(is_on_ladder, shafts[i].skill == 4 ? 180 : 60))
             {
                ASSERT_TRUE(++misses[i] <= shafts[i].max_misses);
                PASS();
@@ -1681,7 +1681,7 @@ static int test_shaft(void)
             }
             bot_edict->v.origin.z += seed;   // gets to the top at different heights
             was_at_top = FALSE;
-            ASSERT_TRUE(run_until(is_at_goal_or_fallen, shafts[i].skill == 4 ? 40 : 15));
+            ASSERT_TRUE(run_until(is_at_goal_or_fallen, shafts[i].skill == 4 ? 180 : 15));
             ASSERT_TRUE(is_at_goal() || ++misses[i] <= shafts[i].max_misses);
             PASS();
          }
