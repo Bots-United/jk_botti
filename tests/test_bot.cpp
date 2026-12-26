@@ -253,20 +253,23 @@ qboolean BotJumpHurtsAtEdge(const bot_t &pBot, const Vector &v) { (void)pBot; (v
 
 // Landing hurts on the +x side
 static qboolean mock_hurting_landing = FALSE;
+static qboolean mock_hurting_air = FALSE;   // straight below the bot
 static int mock_landing_hull;
 qboolean JumpFallHurts(const Vector &, const Vector &v_velocity, int hull, edict_t *)
 {
    mock_landing_hull = hull;
-   return mock_hurting_landing && v_velocity.x > 1.0f;
+   return (mock_hurting_landing && v_velocity.x > 1.0f) || mock_hurting_air;
 }
 
-static qboolean mock_hurting_fall = FALSE;   // edge on the +x side
+enum { EDGE_FRONT = 1, EDGE_BACK = 2, EDGE_LEFT = 4, EDGE_RIGHT = 8 };   // for bot that looks to +x
+static int mock_hurting_fall = 0;
 static Vector mock_fall_offset, mock_fall_velocity;
 qboolean BotFallHurtsAhead(const bot_t &, const Vector &v_offset, const Vector &v_velocity)
 {
    mock_fall_offset = v_offset;
    mock_fall_velocity = v_velocity;
-   return mock_hurting_fall && v_offset.x > 10.0f;
+   return ((mock_hurting_fall & EDGE_FRONT) && v_offset.x > 10.0f) || ((mock_hurting_fall & EDGE_BACK) && v_offset.x < -10.0f) ||
+          ((mock_hurting_fall & EDGE_LEFT) && v_offset.y > 10.0f) || ((mock_hurting_fall & EDGE_RIGHT) && v_offset.y < -10.0f);
 }
 
 static qboolean mock_BotEdgeRight_ret = FALSE;
@@ -498,7 +501,7 @@ static void setup_engine_funcs(void)
    mock_BotEdgeForward_ret = FALSE;
    mock_BotJumpHurtsAtEdge_ret = FALSE;
    mock_hurting_landing = FALSE;
-   mock_hurting_fall = FALSE;
+   mock_hurting_fall = 0;
    mock_BotEdgeRight_ret = FALSE;
    mock_BotEdgeLeft_ret = FALSE;
    mock_WaypointFindNearest_ret = -1;
@@ -4673,6 +4676,144 @@ static int test_BotThink_recently_attacked_resets_pause(void)
    return 0;
 }
 
+static int test_BotThink_retreat_direction(void)
+{
+   const struct { const char *name; int edges; float strafe; qboolean left_wall, right_wall; int moves_to; } cases[] = {
+      { "retreat: floor behind -> back",                  EDGE_FRONT | EDGE_LEFT | EDGE_RIGHT, 1, FALSE, FALSE, EDGE_BACK },
+      { "retreat: edge behind -> right",                  EDGE_BACK,                           1, FALSE, FALSE, EDGE_RIGHT },
+      { "retreat: edge behind -> left",                   EDGE_BACK,                          -1, FALSE, FALSE, EDGE_LEFT },
+      { "retreat: edges behind and right -> left",        EDGE_BACK | EDGE_RIGHT,              1, FALSE, FALSE, EDGE_LEFT },
+      { "retreat: edges behind and left -> right",        EDGE_BACK | EDGE_LEFT,              -1, FALSE, FALSE, EDGE_RIGHT },
+      { "retreat: edge behind, wall on right -> left",    EDGE_BACK,                           1, FALSE, TRUE,  EDGE_LEFT },
+      { "retreat: edge behind, wall on left -> right",    EDGE_BACK,                          -1, TRUE,  FALSE, EDGE_RIGHT },
+      { "retreat: edges behind and beside -> forward",    EDGE_BACK | EDGE_LEFT | EDGE_RIGHT,  1, FALSE, FALSE, EDGE_FRONT },
+   };
+
+   for (const auto &c : cases)
+   {
+      TEST(c.name);
+      setup_engine_funcs();
+      edict_t *e = mock_alloc_edict();
+      bot_t bot;
+      setup_alive_bot(bot, e);
+      bot.f_grenade_found_time = gpGlobals->time;
+      bot.f_grenade_search_time = gpGlobals->time + 10.0f;
+      bot.f_strafe_direction = c.strafe;
+      mock_hurting_fall = c.edges;
+      mock_BotCheckWallOnLeft_ret = c.left_wall;
+      mock_BotCheckWallOnRight_ret = c.right_wall;
+      BotThink(bot);
+      mock_hurting_fall = 0;
+      mock_BotCheckWallOnLeft_ret = mock_BotCheckWallOnRight_ret = FALSE;
+
+      const float move = (c.moves_to == EDGE_BACK) ? -mock_forwardmove : (c.moves_to == EDGE_FRONT) ? mock_forwardmove :
+                         (c.moves_to == EDGE_LEFT) ? -mock_sidemove : mock_sidemove;
+      ASSERT_FLOAT_NEAR(move, 320.0f, 1.0f);
+      PASS();
+   }
+
+   TEST("retreat: does not stop a jump over a drop");
+   for (int i = 0; i < 2; i++)
+   {
+      setup_engine_funcs();
+      edict_t *e = mock_alloc_edict();
+      bot_t bot;
+      setup_alive_bot(bot, e);
+      bot.f_grenade_found_time = gpGlobals->time;
+      bot.f_grenade_search_time = gpGlobals->time + 10.0f;
+      e->v.flags &= ~FL_ONGROUND;
+      mock_hurting_air = i;
+      BotThink(bot);
+      mock_hurting_air = FALSE;
+      ASSERT_INT(mock_forwardmove > 0.0f, i);
+   }
+   PASS();
+
+   TEST("retreat: bot that stands still does not start to move");
+   setup_engine_funcs();
+   edict_t *e = mock_alloc_edict();
+   bot_t bot;
+   setup_alive_bot(bot, e);
+   bot.b_on_ground = TRUE;
+   bot.f_move_speed = 0.0f;
+   mock_hurting_fall = EDGE_BACK;
+   BotBackAway(bot);
+   mock_hurting_fall = 0;
+   ASSERT_FLOAT(bot.f_move_speed, 0.0f);
+   PASS();
+
+   TEST("retreat: sideways at full speed, but not on narrow path");
+   for (int is_narrow = 0; is_narrow < 2; is_narrow++)
+   {
+      setup_engine_funcs();
+      e = mock_alloc_edict();
+      setup_alive_bot(bot, e);
+      num_waypoints = 1;
+      waypoints[0].flags = 0;
+      waypoints[0].origin = Vector(500, 0, 0);
+      bot.curr_waypoint_index = 0;
+      bot.v_prev_waypoint_origin = Vector(-100, 0, 0);
+      bot.b_on_ground = bot.b_not_maxspeed = TRUE;
+      bot.b_narrow_path = is_narrow;
+      bot.f_move_speed = 250.0f;
+      mock_hurting_fall = EDGE_BACK;
+      BotBackAway(bot);
+      num_waypoints = 0;
+      ASSERT_FLOAT(bot.f_move_speed, is_narrow ? 250.0f : 1.0f);
+      ASSERT_FLOAT(fabsf(bot.f_strafe_direction), is_narrow ? 0.0f : 1.0f);
+      ASSERT_INT(bot.b_not_maxspeed, is_narrow);
+   }
+   PASS();
+
+   TEST("retreat: in the air not sideways, that stops the jump too");
+   setup_engine_funcs();
+   e = mock_alloc_edict();
+   setup_alive_bot(bot, e);
+   e->v.v_angle = Vector(0, 180, 0);
+   bot.b_on_ground = bot.b_on_ladder = bot.b_in_water = bot.b_narrow_path = FALSE;
+   bot.f_move_speed = 250.0f;
+   mock_hurting_landing = TRUE;
+   BotBackAway(bot);
+   mock_hurting_landing = FALSE;
+   ASSERT_FLOAT(bot.f_move_speed, 250.0f);
+   PASS();
+
+   TEST("retreat: straight past the grenade between edges");
+   setup_engine_funcs();
+   e = mock_alloc_edict();
+   setup_alive_bot(bot, e);
+   bot.b_on_ground = TRUE;
+   bot.b_narrow_path = FALSE;
+   bot.f_move_speed = 250.0f;
+   bot.f_strafe_direction = 0.5f;
+   mock_hurting_fall = EDGE_BACK | EDGE_LEFT | EDGE_RIGHT;
+   BotBackAway(bot);
+   mock_hurting_fall = 0;
+   ASSERT_FLOAT(bot.f_move_speed, 250.0f);
+   ASSERT_FLOAT(bot.f_strafe_direction, 0.0f);
+   PASS();
+
+   TEST("retreat: strafing ends with it");
+   setup_engine_funcs();
+   e = mock_alloc_edict();
+   setup_alive_bot(bot, e);
+   bot.f_grenade_found_time = gpGlobals->time;
+   bot.f_grenade_search_time = gpGlobals->time + 10.0f;
+   bot.f_strafe_direction = 1.0f;
+   mock_hurting_fall = EDGE_BACK;
+   BotThink(bot);
+   ASSERT_TRUE(mock_sidemove > 300.0f);
+   gpGlobals->time += 1.0f;
+   BotThink(bot);
+   gpGlobals->time += 0.05f;
+   BotThink(bot);
+   mock_hurting_fall = 0;
+   ASSERT_TRUE(mock_forwardmove > 300.0f);
+   ASSERT_FLOAT_NEAR(mock_sidemove, 0.0f, 2.0f);
+   PASS();
+   return 0;
+}
+
 static int test_BotThink_using_lift(void)
 {
    TEST("BotThink: does not wander, strafe or jump while using lift");
@@ -5838,7 +5979,7 @@ static int test_stop_at_edge(void)
       TEST(c.name);
       setup_engine_funcs();
       g_engfuncs.pfnRunPlayerMove = capture_RunPlayerMove;
-      mock_hurting_fall = TRUE;
+      mock_hurting_fall = EDGE_FRONT;
 
       edict_t *e = mock_alloc_edict();
       bot_t bot;
@@ -5873,8 +6014,9 @@ static int test_stop_at_edge(void)
       { "stop at edge: on ladder",                 [](bot_t &b) { b.b_on_ladder = TRUE; },                                        FALSE },
       { "stop at edge: in water",                  [](bot_t &b) { b.b_in_water = TRUE; },                                         FALSE },
       { "stop at edge: going to a teleport",       [](bot_t &b) { b.curr_waypoint_index = 3; waypoints[3].flags = W_FL_TELEPORT; }, FALSE },
-      { "stop at edge: gets away from a grenade",  [](bot_t &b) { b.f_grenade_found_time = gpGlobals->time - 0.5f; },             FALSE },
-      { "stop at edge: grenade was long ago",      [](bot_t &b) { b.f_grenade_found_time = gpGlobals->time - 1.5f; },             TRUE },
+      { "stop at edge: enemy and a grenade",       [](bot_t &b) { b.f_grenade_found_time = gpGlobals->time - 0.5f; },             TRUE },
+      { "stop at edge: gets away from a grenade",  [](bot_t &b) { b.pBotEnemy = NULL; b.f_grenade_found_time = gpGlobals->time - 0.5f; }, TRUE },
+      { "stop at edge: grenade was long ago",      [](bot_t &b) { b.pBotEnemy = NULL; b.f_grenade_found_time = gpGlobals->time - 1.5f; }, FALSE },
    };
 
    for (const auto &c : states)
@@ -5882,7 +6024,7 @@ static int test_stop_at_edge(void)
       TEST(c.name);
       setup_engine_funcs();
       g_engfuncs.pfnRunPlayerMove = capture_RunPlayerMove;
-      mock_hurting_fall = TRUE;
+      mock_hurting_fall = EDGE_FRONT;
 
       edict_t *e = mock_alloc_edict();
       bot_t bot;
@@ -5919,7 +6061,7 @@ static int test_stop_at_edge(void)
       ASSERT_FLOAT_NEAR(mock_fall_offset.x / mock_fall_velocity.x, c.time, 0.0001f);
    }
    PASS();
-   mock_hurting_fall = FALSE;
+   mock_hurting_fall = 0;
    return 0;
 }
 
@@ -6260,6 +6402,62 @@ static int test_BotThink_grenade_found(void)
    // f_prev_speed should be negative (moving backward)
    ASSERT_TRUE(bot.f_prev_speed < 0.0f);
 
+   PASS();
+   return 0;
+}
+
+static int test_BotLookForGrenades_satchel(void)
+{
+   // times when bot looks, last one is checked
+   const struct { const char *name, *classname; float looks[4]; qboolean is_danger; } cases[] = {
+      { "satchel: bot retreats when it sees one",            "monster_satchel", { 0.0f },                   TRUE },
+      { "satchel: retreats again when it comes back",        "monster_satchel", { 0.0f, 3.0f },             TRUE },
+      { "satchel: goes past instead of third retreat",       "monster_satchel", { 0.0f, 3.0f, 6.0f },       FALSE },
+      { "satchel: goes on past it",                          "monster_satchel", { 0.0f, 3.0f, 6.0f, 6.5f }, FALSE },
+      { "satchel: same retreat is not counted twice",        "monster_satchel", { 0.0f, 0.9f, 1.8f },       TRUE },
+      { "satchel: does not retreat for longer than 3 s",     "monster_satchel", { 0.0f, 1.0f, 2.0f, 3.0f }, FALSE },
+      { "satchel: danger again after 8 s without one",       "monster_satchel", { 0.0f, 3.0f, 6.0f, 14.1f }, TRUE },
+      { "satchel: other grenades are still a danger",        "grenade",         { 0.0f, 3.0f, 6.0f },       TRUE },
+   };
+
+   for (const auto &c : cases)
+   {
+      TEST(c.name);
+      setup_engine_funcs();
+      edict_t *e = mock_alloc_edict();
+      bot_t bot;
+      setup_alive_bot(bot, e);
+      edict_t *pent = mock_alloc_edict();
+      mock_set_classname(pent, "monster_satchel");
+      pent->v.origin = e->v.origin + Vector(100, 0, 0);
+
+      int last = 0;
+      while (last < 3 && c.looks[last + 1] > 0.0f)
+         last++;
+      for (int i = 0; i < last; i++)
+      {
+         gpGlobals->time = 200.0f + c.looks[i];
+         BotLookForGrenades(bot);
+      }
+      gpGlobals->time = 200.0f + c.looks[last];
+      mock_set_classname(pent, c.classname);
+      ASSERT_INT(BotLookForGrenades(bot), c.is_danger);
+      PASS();
+   }
+
+   TEST("satchel: danger again after spawn");
+   setup_engine_funcs();
+   edict_t *e = mock_alloc_edict();
+   bot_t bot;
+   setup_alive_bot(bot, e);
+   edict_t *pent = mock_alloc_edict();
+   mock_set_classname(pent, "monster_satchel");
+   pent->v.origin = e->v.origin + Vector(100, 0, 0);
+   bot.f_satchel_seen_time = gpGlobals->time - 2.0f;
+   bot.satchel_retreats = 3;
+   ASSERT_FALSE(BotLookForGrenades(bot));
+   BotSpawnInit(bot);
+   ASSERT_TRUE(BotLookForGrenades(bot));
    PASS();
    return 0;
 }
@@ -6930,6 +7128,7 @@ int main(void)
    fail |= test_BotThink_sets_need_init_on_alive();
    fail |= test_BotThink_sets_flags();
    fail |= test_BotThink_grenade_reverse();
+   fail |= test_BotThink_retreat_direction();
    fail |= test_BotThink_moves_back_slowly();
    fail |= test_BotThink_crouch_waypoint();
    fail |= test_BotThink_recently_attacked_resets_pause();
@@ -7022,6 +7221,7 @@ int main(void)
    fail |= test_BotThink_enemy_eagle_spot_off();
    fail |= test_BotThink_enemy_cant_attack_runaway();
    fail |= test_BotThink_grenade_found();
+   fail |= test_BotLookForGrenades_satchel();
    fail |= test_BotThink_grenade_on_lift();
    fail |= test_BotThink_stats();
    fail |= test_BotThink_drop_check();

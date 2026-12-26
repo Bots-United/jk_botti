@@ -208,6 +208,7 @@ static void BotSpawnInit_CombatState( bot_t &pBot )
    pBot.tripmine_prev_weapon_id = 0;
    pBot.f_grenade_search_time = 0.0;
    pBot.f_grenade_found_time = 0.0;
+   pBot.satchel_retreats = 0;
    pBot.current_weapon_index = -1;
    pBot.current_opt_distance = 99999.0;
 
@@ -1779,6 +1780,23 @@ static void BotFindItem( bot_t &pBot )
 }
 
 
+// Satchel can stay there for minutes, so bot has to go past it when it comes back to it again and again.
+static qboolean BotHasRetreatedFromSatchel(bot_t &pBot)
+{
+   if (pBot.f_satchel_seen_time + 8.0f <= gpGlobals->time)
+      pBot.satchel_retreats = 0;
+
+   if (pBot.satchel_retreats == 0 || pBot.f_satchel_seen_time + 1.0f < gpGlobals->time)
+   {
+      pBot.satchel_retreats++;
+      pBot.f_satchel_retreat_start = gpGlobals->time;
+   }
+   pBot.f_satchel_seen_time = gpGlobals->time;
+
+   return pBot.satchel_retreats >= 3 || pBot.f_satchel_retreat_start + 3.0f <= gpGlobals->time;
+}
+
+
 static qboolean BotLookForGrenades( bot_t &pBot )
 {
    static const char * grenade_names[] = {
@@ -1805,7 +1823,8 @@ static qboolean BotLookForGrenades( bot_t &pBot )
          const char ** p_grna = grenade_names;
 
          while(*p_grna) {
-            if (FIsClassname(*p_grna, pent))
+            if (FIsClassname(*p_grna, pent) &&
+                !(FIsClassname("monster_satchel", pent) && BotHasRetreatedFromSatchel(pBot)))
                return TRUE;
             p_grna++;
          }
@@ -3075,11 +3094,11 @@ static void BotStopAtEdge(bot_t &pBot, float &f_strafe_speed)
 {
    const edict_t *pEdict = pBot.pEdict;
 
-   if (pBot.pBotEnemy == NULL || !pBot.b_on_ground || pBot.b_on_ladder || pBot.b_in_water || FBitSet(pEdict->v.button, IN_JUMP) || BotIsUsingTeleport(pBot))
+   if (!pBot.b_on_ground || pBot.b_on_ladder || pBot.b_in_water || FBitSet(pEdict->v.button, IN_JUMP) || BotIsUsingTeleport(pBot))
       return;
 
-   // grenade is worse than most falls
-   if (pBot.f_grenade_found_time + 1.0f > gpGlobals->time)
+   // otherwise bot follows its path
+   if (pBot.pBotEnemy == NULL && pBot.f_grenade_found_time + 1.0f <= gpGlobals->time)
       return;
 
    const Vector v_angle(0, pEdict->v.v_angle.y, 0);
@@ -3099,6 +3118,59 @@ static void BotStopAtEdge(bot_t &pBot, float &f_strafe_speed)
    f_strafe_speed = DotProduct(v_back, v_right);
    pBot.f_move_direction = (pBot.f_move_speed < 0.0f) ? -1.0f : 1.0f;
    pBot.f_strafe_direction = copysignf(pBot.f_strafe_direction, f_strafe_speed);
+}
+
+
+// Would moving there take bot over an edge where the fall hurts?
+static qboolean BotRetreatHurts(const bot_t &pBot, const Vector &v_dir)
+{
+   edict_t *pEdict = pBot.pEdict;
+
+   // in the air this stops a jump, but gives only a little speed to the new direction
+   if (!pBot.b_on_ground && !pBot.b_on_ladder && !pBot.b_in_water)
+   {
+      const Vector v_velocity = pEdict->v.velocity + v_dir * MAX(30.0f - DotProduct(pEdict->v.velocity, v_dir), 0.0f);
+
+      return JumpFallHurts(pEdict->v.origin, v_velocity, FBitSet(pEdict->v.flags, FL_DUCKING) ? head_hull : human_hull, pEdict);
+   }
+
+   // running bot needs about this much to turn
+   return BotFallHurtsAhead(pBot, v_dir * 96.0f, v_dir * pBot.f_max_speed);
+}
+
+
+// Move backwards from a grenade, or sideways when there is an edge behind. Past the grenade is better than staying there.
+static void BotBackAway(bot_t &pBot)
+{
+   const Vector v_angle(0, pBot.pEdict->v.v_angle.y, 0);
+   const Vector v_forward = UTIL_AnglesToForward(v_angle), v_right = UTIL_AnglesToRight(v_angle);
+
+   if (pBot.f_move_speed == 0.0f || !BotCanBackAway(pBot))
+      return;
+
+   if (!BotRetreatHurts(pBot, v_forward * copysignf(1.0f, -pBot.f_move_speed)))
+   {
+      pBot.f_move_speed = -pBot.f_move_speed;
+      return;
+   }
+
+   if (!pBot.b_on_ground || pBot.b_narrow_path)
+      return;
+
+   float side = copysignf(1.0f, pBot.f_strafe_direction);
+
+   for (int i = 0; i < 2; i++, side = -side)
+   {
+      if ((side > 0.0f ? BotCheckWallOnRight(pBot) : BotCheckWallOnLeft(pBot)) || BotRetreatHurts(pBot, v_right * side))
+         continue;
+
+      pBot.f_strafe_direction = side;
+      pBot.f_move_speed = 1.0f;
+      pBot.b_not_maxspeed = FALSE;
+      return;
+   }
+
+   pBot.f_strafe_direction = 0.0f;
 }
 
 
@@ -3324,12 +3396,11 @@ void BotThink( bot_t &pBot )
    if (pBot.f_grenade_found_time + 1.0 > gpGlobals->time && !BotIsHoldingForLift(pBot))
    {
       // move backwards for 1.0 second after seeing a grenade...
-      if (BotCanBackAway(pBot))
-         pBot.f_move_speed = -pBot.f_move_speed;
       pBot.f_strafe_direction = pBot.b_narrow_path ? 0.0f : RANDOM_FLOAT2(0, 1) * (pBot.f_strafe_direction>=0?1:-1);
+      BotBackAway(pBot);
 
-      // disable normal strafe code until we have cleared grenade
-      pBot.f_strafe_time = gpGlobals->time + 2.0f;
+      // disable normal strafe code until we have cleared grenade, but not longer: this direction can lead off the path
+      pBot.f_strafe_time = gpGlobals->time + 0.1f;
    }
 
    if (pBot.jump_state == JUMP_NONE && !BotIsHoldingForLift(pBot))

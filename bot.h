@@ -423,6 +423,9 @@ typedef struct
    int   tripmine_prev_weapon_id;  // weapon to switch back to
    float f_grenade_search_time;
    float f_grenade_found_time;
+   float f_satchel_seen_time;
+   float f_satchel_retreat_start;
+   int   satchel_retreats;         // in a row
    int current_weapon_index;
    float current_opt_distance;
 
