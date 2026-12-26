@@ -24,6 +24,14 @@ extern qboolean is_team_play;
 static breakable_list_t *g_breakable_list = NULL;
 static breakable_list_t breakable_list_memarray[BREAKABLE_LIST_MAX];
 
+// Doors of the map and their places when closed
+#define MAX_DOORS 512
+
+typedef struct { edict_t *pEdict; Vector v_origin, v_angles; } door_t;
+
+static door_t doors[MAX_DOORS];
+static int num_doors = 0;
+
 // Custom team model mapping: maps model names to team names.
 // Configured via "set_team <teamname> model1;model2;..." in jk_botti.cfg.
 // Models not in the table fall through to using model name as team name.
@@ -647,6 +655,39 @@ void UTIL_FreeFuncBreakables(void)
 {
    memset(breakable_list_memarray, 0, sizeof(breakable_list_memarray));
    g_breakable_list = NULL;
+}
+
+void UTIL_FreeDoors(void)
+{
+   num_doors = 0;
+}
+
+// Map has the door closed, game moves doors that start open when it spawns them. So this is called before that.
+void UTIL_AddDoor(edict_t *pDoor)
+{
+   if (num_doors >= MAX_DOORS)
+      return;
+
+   door_t &door = doors[num_doors++];
+
+   door.pEdict = pDoor;
+   door.v_origin = pDoor->v.origin;
+   door.v_angles = pDoor->v.angles;
+}
+
+qboolean UTIL_IsDoorClosed(edict_t *pDoor)
+{
+   for (int i = 0; i < num_doors; i++)
+   {
+      if (doors[i].pEdict != pDoor)
+         continue;
+
+      // angles of sliding door in the map are direction of movement
+      return (pDoor->v.origin - doors[i].v_origin).Length() < 1.0f &&
+             (!FIsClassname(pDoor, "func_door_rotating") || (pDoor->v.angles - doors[i].v_angles).Length() < 1.0f);
+   }
+
+   return FALSE;
 }
 
 //

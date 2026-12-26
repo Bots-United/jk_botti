@@ -572,6 +572,7 @@ __attribute__((weak)) void BotStartCamping(bot_t &pBot) { pBot.camp_type = pBot.
 __attribute__((weak)) void LiftsReset(void) {}
 __attribute__((weak)) void LiftAdd(edict_t *pent, const Vector &v_low, const Vector &v_high) { (void)pent; (void)v_low; (void)v_high; }
 __attribute__((weak)) void LiftAddManagerTarget(edict_t *pManager, const char *target) { (void)pManager; (void)target; }
+__attribute__((weak)) qboolean LiftIsLift(edict_t *pent) { (void)pent; return FALSE; }
 __attribute__((weak)) qboolean LiftIsControl(edict_t *pent) { (void)pent; return FALSE; }
 __attribute__((weak)) qboolean LiftCanRideDown(edict_t *pent) { (void)pent; return TRUE; }
 __attribute__((weak)) qboolean BotIsAvoidingLift(const bot_t &pBot, int lift_end) { (void)pBot; (void)lift_end; return FALSE; }

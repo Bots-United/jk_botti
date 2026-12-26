@@ -81,6 +81,9 @@ breakable_list_t * UTIL_FindBreakable(breakable_list_t * pbreakable);
 breakable_list_t * UTIL_LookupBreakable(edict_t *pEdict);
 void UTIL_FreeFuncBreakables(void);
 void UTIL_UpdateFuncBreakable(edict_t *pEdict, const char * setting, const char * value);
+void UTIL_FreeDoors(void);
+void UTIL_AddDoor(edict_t *pDoor);
+qboolean UTIL_IsDoorClosed(edict_t *pDoor);
 
 void SaveAliveStatus(edict_t * pPlayer);
 float UTIL_GetTimeSinceRespawn(edict_t * pPlayer);

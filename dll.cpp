@@ -223,6 +223,7 @@ static void SpawnInitWorld(void)
 
    // do level initialization stuff here...
    UTIL_FreeFuncBreakables();  // ServerDeactivate is not called if loading of previous map failed
+   UTIL_FreeDoors();
    LiftsReset();
    TeleportsReset();
    EventIndicesReset();
@@ -284,6 +285,9 @@ static FORCE_STACK_ALIGN int Spawn( edict_t *pent )
       {
          m_origin = pent->v.origin;
       }
+
+      if (FIsClassname(pent, "func_door") || FIsClassname(pent, "func_door_rotating"))
+         UTIL_AddDoor(pent);
    }
 
    RETURN_META_VALUE (MRES_IGNORED, 0);
